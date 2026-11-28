@@ -61,7 +61,7 @@ export function showRouteMap(el: HTMLElement, plan: Planned) {
   shown = plan; fitted = "";
   if (!map || map.getContainer() !== el) {
     map?.remove();
-    map = L.map(el, { zoomControl: true, attributionControl: true, scrollWheelZoom: false }).setView([48, 10], 4);
+    map = L.map(el, { zoomControl: false, attributionControl: true, scrollWheelZoom: false }).setView([48, 10], 4);
     L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }).addTo(map);
     layer = L.layerGroup().addTo(map);
     el.addEventListener("click", () => map?.scrollWheelZoom.enable(), { once: true });

@@ -25,6 +25,8 @@
 .item.must::before { border-color: var(--accent); background: var(--panel); box-shadow: inset 0 0 0 2px var(--panel), inset 0 0 0 6px var(--accent); }
 .item-top { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
 .item time { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 12px; min-width: 40px; }
+/* (A stop without a time, like a drive between two stays: no empty room where the time would be.) */
+.item time:empty { display: none; }
 .item .n { display: inline-grid; place-items: center; min-width: 18px; height: 18px; border-radius: 50%; background: var(--c); color: #fff; font-size: 10px; font-weight: 700; align-self: center; }
 /* The number is the handle for dragging a stop onto another day (itinerary/move-stops.ts). */
 .item .n[draggable="true"] { cursor: grab; }

@@ -10,6 +10,8 @@ export interface AppPrefs {
   clock: "24" | "12";
   dates: "auto" | "dmy" | "mdy";
   mapNames: "local" | "english";
+  /** The satellite map close up: a country's own aerial photos where it publishes them (sharper, may be older), or always the newest pictures (may be blurrier). */
+  satPhotos: "sharp" | "new";
   showPlaces: boolean;
   showRoutes: boolean;
   mapsApp: "google" | "apple" | "bing";
@@ -31,7 +33,7 @@ export interface AppPrefs {
 }
 
 export const APP_DEFAULTS: AppPrefs = {
-  units: "km", temp: "c", clock: "24", dates: "auto", mapNames: "local", showPlaces: true, showRoutes: true, mapsApp: "google", startWith: "last", autoSave: false, liveSave: true, placePictures: false,
+  units: "km", temp: "c", clock: "24", dates: "auto", mapNames: "local", satPhotos: "sharp", showPlaces: true, showRoutes: true, mapsApp: "google", startWith: "last", autoSave: false, liveSave: true, placePictures: false,
   transitLines: false, linesDownload: true, linesRadius: 10, displayCurrency: "",
   newTrip: { currency: "EUR", travelers: 1, dailyBudget: 100, pace: "balanced (3-5 stops per day)" },
 };

@@ -376,8 +376,8 @@ export const EXTRAS_SCRIPT = `
     const payer = e.each ? "__each" : e.paidBy || "";
     sheet.innerHTML = '<form class="ph-form">'
       + '<div class="ph-form-head"><button type="button" class="ph-round" data-close aria-label="Close">×</button><h2>' + (was ? "Change expense" : "Add an expense") + "</h2></div>"
-      + (!many && X.travelers > 1 ? '<div class="ph-card ph-names"><b>Who is travelling?</b><span class="ph-note">Name the travelers to say who paid, who it was for and how each stands.</span>'
-        + Array.from({ length: Math.min(12, X.travelers) }).map((_, i) => '<input data-name placeholder="Traveler ' + (i + 1) + '" maxlength="40" autocomplete="off">').join("")
+      + (!many && X.travelers > 1 ? '<div class="ph-card ph-names"><b>Who is travelling?</b><span class="ph-note">Name everyone, with commas between, to say who paid, who it was for and how each stands.</span>'
+        + '<input data-name placeholder="e.g. Me, Anna, Ben" maxlength="500" autocomplete="off">'
         + '<button type="button" class="ph-btn" data-names>Use these names</button></div>' : "")
       + '<label class="f">From the plan<select name="link"><option value="">— Something else —</option>' + linkOpts + "</select></label>"
       + '<label class="f">What<input name="what" value="' + esc(e.what) + '" placeholder="e.g. Ramen for everyone" maxlength="120" autocomplete="off"></label>'
@@ -437,8 +437,10 @@ export const EXTRAS_SCRIPT = `
     $$("[data-share]", f).forEach((el) => el.addEventListener("input", parts));
     const useNames = $("[data-names]", sheet);
     if (useNames) useNames.onclick = () => {
-      const names = $$("[data-name]", sheet).map((b) => b.value.trim()), err = $(".ph-err", f);
-      if (names.some((n) => !n) || new Set(names.map((n) => n.toLowerCase())).size < names.length) { err.textContent = "Give each traveler a name of their own."; err.hidden = false; return; }
+      // One field, names apart by commas (as in the app): however many travel.
+      const names = [], err = $(".ph-err", f);
+      for (const v of $("[data-name]", sheet).value.split(/[,;]/)) { const n = v.trim().slice(0, 40); if (n && !names.some((o) => o.toLowerCase() === n.toLowerCase())) names.push(n); }
+      if (names.length < 2) { err.textContent = "Name everyone who travels, with commas between the names."; err.hidden = false; return; }
       S.people = names; P = names; many = true; last.paidBy = P[0]; persist();
       sheet.close(); openSheet(id, preset);
     };

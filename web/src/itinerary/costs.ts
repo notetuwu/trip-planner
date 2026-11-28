@@ -294,6 +294,10 @@ function draw(scrollTo?: string) {
   }
   if (tab === "spent") wireSpent(pane);
   if (tab === "owe") wireOwe(pane);
+  // The tab's buttons (already wired) become the window's footer, under the part that scrolls.
+  const dlg = body.parentElement!, tools = pane.querySelector<HTMLElement>(".cx-tools");
+  dlg.querySelector(":scope > .cx-tools")?.remove();
+  if (tools?.children.length) dlg.append(tools); else tools?.remove();
   meta();
   if (scrollTo) { body.querySelector(`#${scrollTo}`)?.scrollIntoView({ block: "start" }); return; }
   body.scrollTop = top;

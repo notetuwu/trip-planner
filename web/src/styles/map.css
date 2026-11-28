@@ -43,7 +43,7 @@
 /* The live map: a few tiles placed so the middle of the view is in the middle of the button. */
 .lp-live { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
 .lp-live img { position: absolute; max-width: none; user-select: none; }
-:root[data-theme="dark"] .lp-live { filter: invert(1) hue-rotate(180deg) brightness(.9) contrast(.9) saturate(.6); }
+:root[data-theme="dark"] .lp-live:not(.sat) { filter: invert(1) hue-rotate(180deg) brightness(.9) contrast(.9) saturate(.6); }
 /* The kinds of line that are on: short stripes in their colours, top left. */
 .lp-on { position: absolute; top: 6px; left: 6px; display: flex; gap: 3px; }
 .lp-on i { width: 10px; height: 4px; border-radius: 2px; background: var(--c); box-shadow: 0 0 0 1px rgba(255, 255, 255, .8); }
@@ -72,8 +72,11 @@
 .lp-badge { position: absolute; top: 4px; right: 4px; width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; background: var(--c); color: #fff; box-shadow: 0 0 0 1.5px #fff; }
 .lp-badge svg { width: 11px; height: 11px; }
 .lp-panel .hint { margin: 12px 2px 0; font-size: 11.5px; line-height: 1.4; }
+/* The satellite map's line (bottom right, above the credits): whose photos are in the middle, or when they were taken. */
+.sat-note { margin: 0 6px 6px 0 !important; padding: 3px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 600; color: #fff; background: rgba(0, 0, 0, .6); pointer-events: none; }
+.sat-note[hidden] { display: none; }
 #map { height: 420px; background: var(--bg); }
-:root[data-theme="dark"] #map .leaflet-tile-pane, :root[data-theme="dark"] .route-map .leaflet-tile-pane, :root[data-theme="dark"] .pp-map .leaflet-tile-pane, :root[data-theme="dark"] .rv-map .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.9) contrast(.9) saturate(.6); }
+:root[data-theme="dark"] #map:not(.satellite) .leaflet-tile-pane,:root[data-theme="dark"] .route-map .leaflet-tile-pane, :root[data-theme="dark"] .pp-map .leaflet-tile-pane, :root[data-theme="dark"] .rv-map .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.9) contrast(.9) saturate(.6); }
 /* Around and between the tiles (zoomed out past the edge, or while they load): the land's colour as the filter above
    makes it, not Leaflet's light grey. */
 :root[data-theme="dark"] .leaflet-container { background: #1b1917; }
@@ -117,8 +120,8 @@
 .ms-r.err { color: var(--warn); background: color-mix(in srgb, var(--warn) 15%, transparent); }
 @media (prefers-reduced-motion: reduce) { .ms-panel { transition: opacity .15s; } .ms-dot { animation: none; } }
 .map-wrap { position: relative; }
-/* The main map's search bar (place-search.ts), right of the zoom buttons. */
-.map-search { position: absolute; top: 10px; left: 54px; width: min(400px, calc(100% - 64px)); z-index: 800; cursor: default; }
+/* The main map's search bar and sidebar (place-search.ts), at its left edge. */
+.map-search { position: absolute; top: 10px; left: 10px; width: min(400px, calc(100% - 20px)); z-index: 800; cursor: default; }
 .leaflet-container { font: 13px/1.4 Inter, system-ui, sans-serif; }
 .leaflet-popup-content-wrapper, .leaflet-popup-tip { background: var(--panel); color: var(--ink); box-shadow: var(--shadow); }
 .leaflet-popup-content { margin: 10px 12px; }
@@ -132,6 +135,8 @@
 .leaflet-popup-content .pop-actions a { white-space: nowrap; font-size: 12px; color: var(--accent); text-decoration: none; font-weight: 600; }
 .leaflet-popup-content .pop-actions button.on { background: var(--ok); border-color: var(--ok); color: #fff; }
 .leaflet-container { cursor: crosshair; }
+/* (Over one of the map's own places, which a click opens: poi-layer.ts.) */
+#map.on-place:not(.picking) { cursor: pointer; }
 .leaflet-interactive, .leaflet-marker-icon { cursor: pointer; }
 /* Chromium (the desktop app) draws a focus box around a clicked SVG line or area. */
 .leaflet-container path.leaflet-interactive:focus { outline: none; }
@@ -454,43 +459,200 @@
 .pp-map.over { box-shadow: inset 0 0 0 3px var(--accent); }
 .pp-map.aim, .pp-map.aim .leaflet-interactive { cursor: crosshair; }
 .pp-search { position: absolute; left: 12px; top: 12px; z-index: 1000; width: min(400px, calc(100% - 140px)); }
-/* A map's search bar (place-search.ts), like a maps app's. */
-.place-search { border-radius: 24px; background: var(--panel); box-shadow: 0 2px 6px rgba(0, 0, 0, .25), 0 1px 2px rgba(0, 0, 0, .12); overflow: hidden; }
+/* A map's search bar (place-search.ts), like a maps app's: a round box; with results or a place to show, the top of a
+   sidebar down the map's left edge (.open), or over a narrow map a sheet along its bottom (.ps-tight.open). */
+.place-search { display: flex; flex-direction: column; max-height: calc(100% - 20px); border-radius: 24px; background: var(--panel); box-shadow: 0 2px 6px rgba(0, 0, 0, .25), 0 1px 2px rgba(0, 0, 0, .12); overflow: hidden; }
 .place-search:focus-within { box-shadow: 0 4px 16px rgba(0, 0, 0, .3); }
-.ps-box { display: flex; align-items: center; gap: 8px; height: 46px; padding: 0 8px 0 16px; color: var(--muted); }
-.ps-box > svg { width: 18px; height: 18px; flex: none; }
+.ps-top { flex: none; display: flex; flex-direction: column; min-height: 0; max-height: 100%; }
+.ps-box { flex: none; display: flex; align-items: center; gap: 2px; height: 46px; padding: 0 7px 0 18px; color: var(--muted); }
+/* (With the arrow back to the results at its left.) */
+.ps-box:has(.ps-backbtn:not([hidden])) { padding-left: 7px; }
+.ps-btn { all: unset; flex: none; width: 32px; height: 32px; display: grid; place-items: center; border-radius: 50%; cursor: pointer; color: var(--muted); }
+.ps-btn[hidden] { display: none; }
+.ps-btn:hover, .ps-btn:focus-visible { background: var(--line); color: var(--ink); }
+.ps-btn svg { width: 17px; height: 17px; }
+.ps-backbtn { margin-right: 4px; color: var(--ink); }
 .ps-box input { flex: 1; min-width: 0; height: 100%; border: 0 !important; outline: 0; background: transparent !important; box-shadow: none !important; color: var(--ink); font-size: 14.5px; padding: 0; }
 .ps-box input::-webkit-search-cancel-button { display: none; }
+.ps-sheet { flex: 1; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid var(--line); }
+.ps-sheet[hidden] { display: none; }
+.place-search.open { z-index: 1001; left: 0; top: 0; bottom: 0; width: min(408px, 100%); max-height: none; border-radius: 0 18px 18px 0; box-shadow: 2px 0 10px rgba(0, 0, 0, .3); }
+.place-search.open .ps-sheet { border-radius: 0 0 18px 0; overflow: hidden; }
+.place-search.open .ps-top { margin: 10px 10px 8px; max-height: calc(100% - 18px); border-radius: 24px; background: var(--field); box-shadow: inset 0 0 0 1px var(--line); overflow: hidden; }
+.place-search.open:focus-within .ps-top { box-shadow: inset 0 0 0 1px var(--line-strong); }
+/* (The bar lies over the sidebar's top, so its suggestions open over what's shown instead of pushing it away.) */
+.place-search.open:not(.ps-tight) .ps-top { position: absolute; left: 10px; right: 10px; top: 10px; z-index: 5; margin: 0; max-height: calc(100% - 20px); }
+.place-search.open:not(.ps-tight) .ps-sheet { margin-top: 66px; }
+.place-search.open .ps-top:has(ul:not([hidden])) { box-shadow: inset 0 0 0 1px var(--line-strong), 0 6px 18px rgba(0, 0, 0, .4); }
+.place-search.ps-tight.open { left: 0; top: 0; bottom: 0; right: 0; width: auto; border-radius: 0; background: none; box-shadow: none; overflow: visible; pointer-events: none; }
+.place-search.ps-tight.open .ps-top { pointer-events: auto; width: min(400px, calc(100% - 20px)); margin: 10px; background: var(--panel); box-shadow: 0 2px 6px rgba(0, 0, 0, .25), 0 1px 2px rgba(0, 0, 0, .12); }
+.place-search.ps-tight.open .ps-sheet { pointer-events: auto; position: absolute; left: 0; right: 0; bottom: 0; max-height: 46%; flex: none; border-top: 0; border-radius: 18px 18px 0 0; background: var(--panel); box-shadow: 0 -2px 10px rgba(0, 0, 0, .3); overflow: hidden; }
+/* (The map's own buttons in its lower left corner move out from under the sidebar.) */
+.map-wrap:has(> .place-search.open:not(.ps-tight)) .leaflet-bottom.leaflet-left, .pp-right:has(> .place-search.open:not(.ps-tight)) .leaflet-bottom.leaflet-left { left: 408px; }
 /* Searching: a spinner in the list of results. */
 .ps-spin { flex: none; width: 18px; height: 18px; box-sizing: border-box; border-radius: 50%; border: 2px solid var(--line-strong); border-top-color: var(--accent); animation: ps-spin .7s linear infinite; }
 @keyframes ps-spin { to { transform: rotate(360deg); } }
-.place-search li.ps-area-head .ps-spin { display: inline-block; width: 12px; height: 12px; margin-right: 7px; vertical-align: -2px; }
-.place-search li.ps-wait { display: flex; align-items: center; gap: 10px; }
+.ps-top li.ps-wait { display: flex; align-items: center; gap: 10px; }
 .ps-clear { all: unset; width: 32px; height: 32px; display: grid; place-items: center; border-radius: 50%; cursor: pointer; color: var(--muted); }
 .ps-clear[hidden] { display: none; }
-.ps-clear:hover { background: var(--field); color: var(--ink); }
-.place-search ul { list-style: none; margin: 0; padding: 6px 0; border-top: 1px solid var(--line); max-height: min(380px, 55vh); overflow: auto; }
-.place-search ul[hidden] { display: none; }
-.place-search li { display: flex; align-items: center; gap: 14px; padding: 8px 16px; cursor: pointer; }
-.place-search li > svg { width: 32px; height: 32px; box-sizing: border-box; flex: none; padding: 7px; border-radius: 50%; background: var(--field); color: var(--muted); }
-.place-search li > div { min-width: 0; display: grid; }
-.place-search li b { font-weight: 500; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.place-search li span { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.place-search li:hover, .place-search li.active { background: var(--field); }
-.place-search li.muted { cursor: default; color: var(--muted); font-size: 13px; }
-.place-search li.muted:hover { background: none; }
-/* The area search: its row, the list's heading, the red pins, and "Search this area" after the map moved. */
-.place-search li.ps-area-row > svg { background: color-mix(in srgb, var(--accent) 16%, var(--field)); color: var(--accent); }
-.place-search li.ps-area-head { display: block; cursor: default; padding: 6px 16px 8px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line); }
-.place-search li.ps-area-head:hover { background: none; }
-.place-search li.ps-area-head span { color: var(--accent); }
-.place-search li.ps-area-head em { display: block; font-style: normal; color: var(--warn); }
-.ps-pin { width: 16px; height: 16px; box-sizing: border-box; border-radius: 50%; background: #ea4335; border: 2.5px solid #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, .45); cursor: pointer; }
-.ps-pin:hover { transform: scale(1.25); }
+.ps-clear:hover { background: var(--line); color: var(--ink); }
+/* The suggestions under the field. */
+.ps-top ul { list-style: none; margin: 0; padding: 6px 0; border-top: 1px solid var(--line); min-height: 0; max-height: min(420px, 60vh); overflow: auto; }
+.ps-top ul[hidden] { display: none; }
+.ps-top ul li { display: flex; align-items: center; gap: 14px; padding: 8px 16px; cursor: pointer; }
+.ps-top ul li > svg { width: 32px; height: 32px; box-sizing: border-box; flex: none; padding: 7px; border-radius: 50%; background: var(--field); color: var(--muted); }
+.place-search.open .ps-top ul li > svg { background: var(--panel); }
+.ps-top ul li > div { min-width: 0; flex: 1; display: grid; }
+.ps-top ul li b { font-weight: 500; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ps-top ul li b mark { background: none; color: inherit; font-weight: 700; }
+.ps-top ul li span { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ps-top ul li small { flex: none; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ps-top ul li:hover, .ps-top ul li.active { background: color-mix(in srgb, var(--ink) 6%, transparent); }
+.ps-top ul li.muted { cursor: default; color: var(--muted); font-size: 13px; }
+.ps-top ul li.muted:hover { background: none; }
+.ps-top li.ps-area-row > svg { background: color-mix(in srgb, var(--accent) 16%, var(--field)); color: var(--accent); }
+/* Under an empty field: the last searches (each can be taken off), and the common kinds of place. */
+.ps-forget { all: unset; flex: none; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 50%; color: var(--muted); cursor: pointer; opacity: 0; }
+.ps-top ul li:hover .ps-forget, .ps-top ul li.active .ps-forget, .ps-forget:focus-visible { opacity: 1; }
+.ps-forget:hover { background: var(--line); color: var(--ink); }
+.ps-top ul li.ps-kinds { flex-wrap: wrap; gap: 6px; padding: 8px 14px 10px; cursor: default; }
+.ps-top ul li.ps-kinds:hover { background: none; }
+.ps-kinds button { all: unset; display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px 0 10px; border-radius: 15px; border: 1px solid var(--line); font-size: 12.5px; font-weight: 500; color: var(--ink); cursor: pointer; }
+.ps-kinds button svg { width: 14px; height: 14px; color: var(--muted); }
+.ps-kinds button:hover, .ps-kinds button:focus-visible { background: color-mix(in srgb, var(--ink) 6%, transparent); border-color: var(--line-strong); }
+/* The results of a search in the map's view: a list that stays open, a card per place. */
+.ps-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.ps-panel[hidden] { display: none; }
+.ps-panel-head { flex: none; display: flex; align-items: center; gap: 8px; padding: 10px 8px 8px 16px; }
+.ps-panel-head b { font-size: 15px; font-weight: 600; }
+.ps-count { flex: 1; min-width: 0; display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ps-count .ps-spin, .ps-note .ps-spin { display: inline-block; width: 12px; height: 12px; }
+.ps-note .ps-spin { margin-right: 6px; vertical-align: -2px; }
+.ps-fold { all: unset; flex: none; width: 30px; height: 30px; display: grid; place-items: center; border-radius: 50%; color: var(--muted); cursor: pointer; }
+.ps-fold:hover { background: var(--field); color: var(--ink); }
+.ps-fold svg { width: 16px; height: 16px; }
+.ps-panel-head .ps-fold svg { transform: rotate(180deg); transition: transform .15s; }
+.ps-panel.folded .ps-fold svg { transform: none; }
+.ps-panel.folded .ps-cards, .ps-panel.folded .ps-live, .ps-panel.folded .ps-note { display: none; }
+.ps-note { flex: none; padding: 0 16px 10px; font-size: 12.5px; color: var(--muted); }
+.ps-note[hidden] { display: none; }
+.ps-note em { font-style: normal; color: var(--warn); }
+.ps-cards { flex: 1; min-height: 0; list-style: none; margin: 0; padding: 0; overflow: auto; overscroll-behavior: contain; border-top: 1px solid var(--line); }
+.ps-cards:empty { display: none; }
+.ps-cards li { display: flex; align-items: flex-start; gap: 10px; padding: 12px 12px 12px 16px; cursor: pointer; border-left: 3px solid transparent; }
+.ps-cards li + li { border-top: 1px solid var(--line); }
+.ps-cards li:hover, .ps-cards li.on { background: var(--field); }
+.ps-cards li.picked { border-left-color: #d93025; background: var(--field); }
+.ps-card { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.ps-card b { font-size: 14.5px; font-weight: 600; line-height: 1.3; }
+.ps-card span { font-size: 12.5px; line-height: 1.4; color: var(--muted); overflow-wrap: anywhere; }
+.ps-hours em, .plc-hours em, .plc-rows em { font-style: normal; font-weight: 500; }
+.ps-hours em.open, .plc-hours em.open, .plc-rows em.open { color: var(--ok); }
+.ps-hours em.closed, .plc-hours em.closed, .plc-rows em.closed { color: #d93025; }
+.ps-acts { flex: none; display: flex; gap: 2px; }
+.ps-act { display: grid; justify-items: center; gap: 4px; width: 52px; padding: 2px 0; text-decoration: none; color: var(--accent); font-size: 11px; font-weight: 500; }
+.ps-act svg { width: 34px; height: 34px; box-sizing: border-box; padding: 9px; border-radius: 50%; background: color-mix(in srgb, var(--accent) 13%, var(--panel)); }
+.ps-act:hover svg { background: color-mix(in srgb, var(--accent) 24%, var(--panel)); }
+.ps-live { flex: none; display: flex; align-items: center; gap: 9px; padding: 9px 16px 11px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--ink); cursor: pointer; }
+.ps-live input { margin: 0; accent-color: var(--accent); }
+/* A result's pin: a red dot with an icon for what it is, its name beside it where there's room; pointed at (it or its
+   card) or picked, a drop pin with its point on the place and a label over it. */
+.ps-pin-box { overflow: visible; }
+.ps-pin { position: absolute; left: 0; top: 0; cursor: pointer; }
+.ps-dot { position: absolute; left: -11px; top: -11px; width: 22px; height: 22px; box-sizing: border-box; display: grid; place-items: center; border-radius: 50%; background: #e8453c; border: 1.5px solid #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .5); color: #fff; }
+.ps-dot svg { width: 12px; height: 12px; stroke-width: 2.5; }
+.ps-pin > svg { display: none; position: absolute; left: -17px; top: -47px; width: 34px; height: 47px; overflow: visible; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .45)); }
+.ps-pin > svg path { fill: #e8453c; stroke: #a52714; stroke-width: 1; }
+.ps-pin > svg circle { fill: #fff; }
+.ps-pin.on > svg, .ps-pin.picked > svg { display: block; }
+.ps-pin.on .ps-dot, .ps-pin.picked .ps-dot { display: none; }
+.ps-pin.picked > svg circle { fill: #7a1410; }
+.ps-pin > span { display: none; position: absolute; left: 15px; top: -9px; max-width: 150px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font: 600 12px/18px Inter, system-ui, sans-serif; color: var(--ink); text-shadow: 0 0 2px var(--panel), 0 0 2px var(--panel), 0 0 3px var(--panel), 0 0 3px var(--panel), 0 0 4px var(--panel); pointer-events: none; }
+.ps-pin.named > span { display: block; }
+.ps-pin.on > span, .ps-pin.picked > span { display: none; }
+.leaflet-tooltip.ps-tip { display: grid; gap: 1px; width: max-content; max-width: 240px; padding: 7px 11px; border: 0; border-radius: 4px; background: var(--panel); color: var(--ink); box-shadow: 0 1px 5px rgba(0, 0, 0, .45); font: 13px/1.35 Inter, system-ui, sans-serif; white-space: normal; }
+.leaflet-tooltip.ps-tip::before { display: none; }
+.ps-tip b { font-weight: 500; font-size: 13.5px; }
+.ps-tip span { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ps-again { position: absolute; z-index: 1000; left: 50%; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 14px; border: 0; border-radius: 17px; background: var(--panel); color: var(--accent); font: 600 13px Inter, system-ui, sans-serif; cursor: pointer; box-shadow: 0 2px 8px rgba(0, 0, 0, .3); }
 .ps-again[hidden] { display: none; }
 .map-wrap .ps-again { top: 66px; }
 .pp-right .ps-again { top: 68px; }
+.place-search.open:not(.ps-tight) + .ps-again { left: calc(50% + 204px); top: 12px; }
+/* A place in the sidebar (the main map's place panel: map/add.ts): a bar to go back or close, then the place. */
+.ps-place { flex: 1; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.ps-place[hidden] { display: none; }
+.place-search.open:not(.ps-tight) .ps-sheet:has(> .ps-place:not([hidden])) { margin-top: 0; border-top: 0; }
+.plc { display: grid; gap: 14px; padding-bottom: 18px; }
+/* The picture's place, always there (so nothing jumps when it arrives): a drawing until, or instead of, the picture. */
+.plc-hero { position: relative; height: 270px; margin: 0; overflow: hidden; background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 34%, var(--panel)), color-mix(in srgb, var(--accent) 14%, var(--panel))); color: color-mix(in srgb, var(--accent) 70%, var(--panel)); }
+.ps-tight .plc-hero { height: 120px; }
+.plc-ph { position: absolute; inset: 0; width: 100%; height: 100%; fill: currentColor; }
+.plc-hero.loading .plc-ph { animation: plc-wait 1.3s ease-in-out infinite alternate; }
+@keyframes plc-wait { from { opacity: .45; } to { opacity: 1; } }
+.plc-photos[hidden], .plc-about[hidden], .plc-pics-on[hidden], .plc-hours[hidden], .plc-act[hidden], .plc-now[hidden] { display: none; }
+.plc-hero button { all: unset; position: absolute; inset: 0; cursor: zoom-in; }
+.plc-hero img { display: block; width: 100%; height: 100%; object-fit: cover; animation: plc-in .25s ease-out; }
+@keyframes plc-in { from { opacity: 0; } }
+.ps-tight .plc { gap: 10px; }
+.plc-hero a { position: absolute; right: 6px; bottom: 6px; max-width: calc(100% - 12px); padding: 1px 7px; border-radius: 9px; background: rgba(0, 0, 0, .6); color: #fff; font-size: 10.5px; text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.plc-head { display: flex; gap: 12px; align-items: flex-start; padding: 2px 16px 0; }
+.plc-head > div:first-child { flex: 1; min-width: 0; display: grid; gap: 4px; }
+/* Right now there: the weather and the time. */
+.plc-now { flex: none; display: grid; justify-items: end; gap: 1px; font-size: 12.5px; color: var(--muted); text-align: right; }
+.plc-now svg { width: 22px; height: 22px; color: var(--ink); }
+@media (prefers-reduced-motion: reduce) { .plc-hero.loading .plc-ph, .plc-hero img { animation: none; } }
+.plc-title { font-size: 21px; font-weight: 600; line-height: 1.25; overflow-wrap: anywhere; }
+.plc-sub { font-size: 13px; color: var(--muted); }
+.plc-sub:empty { display: none; }
+.plc-acts { display: flex; gap: 4px; padding: 0 12px; }
+.plc-act { all: unset; display: grid; justify-items: center; gap: 5px; width: 64px; padding: 2px 0; color: var(--accent); font-size: 11.5px; font-weight: 500; cursor: pointer; }
+.plc-act svg { width: 38px; height: 38px; box-sizing: border-box; padding: 10px; border-radius: 50%; border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.plc-act:hover svg, .plc-act:focus-visible svg { background: color-mix(in srgb, var(--accent) 12%, var(--panel)); }
+.plc-act.main svg { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.plc-act.main:hover svg { filter: brightness(1.08); background: var(--accent); }
+.plc-rows { list-style: none; margin: 0; padding: 0 16px; display: grid; gap: 11px; }
+.plc-rows:empty { display: none; }
+.plc-rows li { display: flex; gap: 14px; align-items: flex-start; font-size: 13px; line-height: 1.45; }
+.plc-rows li > svg { flex: none; width: 17px; height: 17px; margin-top: 1px; color: var(--accent); }
+.plc-rows li > div { min-width: 0; overflow-wrap: anywhere; }
+.plc-rows a { color: inherit; }
+.plc-rows a:hover { color: var(--accent); }
+.plc-sel { user-select: text; -webkit-user-select: text; cursor: text; }
+.plc-dim { color: var(--muted); font-size: 12.5px; }
+.plc-about { margin: 0; padding: 12px 16px 0; border-top: 1px solid var(--line); font-size: 13px; line-height: 1.5; }
+.plc-photos { display: grid; gap: 10px; padding: 12px 16px 0; border-top: 1px solid var(--line); }
+.plc-photos b { font-size: 13px; font-weight: 600; }
+.plc-photos > div { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; border-radius: 12px; overflow: hidden; }
+.plc-photos > div.n1 { grid-template-columns: 1fr; }
+.plc-photos > div.n2 { grid-template-columns: repeat(2, 1fr); }
+.plc-photos button { all: unset; position: relative; display: block; cursor: zoom-in; }
+.plc-photos img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; background: var(--field); }
+.plc-photos > div.n1 img { aspect-ratio: 16 / 9; }
+.plc-photos button:hover img { filter: brightness(1.08); }
+.plc-photos button span { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(0, 0, 0, .55); color: #fff; font-size: 16px; font-weight: 600; }
+.plc-pics-on { all: unset; display: inline-flex; align-items: center; gap: 8px; margin: 0 16px; padding: 8px 12px; border: 1px dashed var(--line-strong); border-radius: 10px; font-size: 12.5px; color: var(--muted); cursor: pointer; }
+.plc-pics-on:hover { color: var(--ink); border-color: var(--accent); }
+/* While its details are looked up: a spinner in the middle of the room under what's there already. */
+.plc-loading { display: grid; place-items: center; min-height: 150px; }
+.plc-loading[hidden] { display: none; }
+.plc-loading .ps-spin { width: 36px; height: 36px; border-width: 3px; }
+/* A clicked spot: the things it can be taken as. */
+.plc-as { padding: 0 16px; gap: 6px; }
+.plc-as button { padding: 4px 12px; font-size: 12.5px; }
+/* Opening hours: whether it's open, and under the arrow the week (today in bold) and the rules for other times. */
+.plc-hours-btn { all: unset; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; border-radius: 6px; }
+.plc-hours-btn:hover { color: var(--accent); }
+.plc-hours-btn svg { width: 15px; height: 15px; color: var(--muted); transition: transform .15s; }
+.plc-hours-btn[aria-expanded="true"] svg { transform: rotate(180deg); }
+.plc-hours-more { display: grid; gap: 8px; margin-top: 6px; }
+.plc-hours-more[hidden] { display: none; }
+.plc-week { border-collapse: collapse; font-size: 12.5px; }
+.plc-week th { padding: 2px 18px 2px 0; text-align: left; font-weight: 400; color: var(--muted); }
+.plc-week td { padding: 2px 0; font-variant-numeric: tabular-nums; }
+.plc-week tr.today th, .plc-week tr.today td { font-weight: 600; color: var(--ink); }
+.plc-rules { display: grid; gap: 2px; font-size: 12.5px; color: var(--muted); }
+.plc-rules b { font-weight: 600; color: var(--ink); }
 .pp-layers-btn { position: absolute; right: 12px; top: 12px; z-index: 1000; display: inline-flex; align-items: center; gap: 6px; height: 40px; padding: 0 14px; border: 0; border-radius: 20px; background: var(--panel); color: var(--ink); font: 600 13px Inter, system-ui, sans-serif; cursor: pointer; box-shadow: 0 2px 6px rgba(0, 0, 0, .25); }
 .pp-layers-btn:hover, .pp-layers-btn.on { color: var(--accent); }
 .pp-layers { position: absolute; right: 12px; top: 60px; z-index: 1001; width: 240px; display: grid; gap: 7px; padding: 12px 14px 14px; border-radius: 14px; background: var(--panel); color: var(--ink); box-shadow: 0 6px 24px rgba(0, 0, 0, .3); font-size: 12.5px; }
@@ -705,3 +867,77 @@
   .photos-dialog .pl-head > h2 { font-size: 0; }
   .photos-dialog .pl-head > h2 .i { font-size: 18px; }
 }
+
+/* The place panel's Add dialog (map/add.ts). */
+.add-dialog .add-form { display: grid; gap: 10px; min-width: min(380px, 80vw); }
+.add-dialog .ask-label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+.add-dialog .add-row { display: grid; grid-template-columns: 1fr 110px; gap: 8px; }
+.add-dialog select, .add-dialog input { width: 100%; box-sizing: border-box; padding: 7px 9px; font-size: 13.5px; }
+
+/* The satellite map in 3D (map/satellite-3d.ts): a tilting map laid over the flat one, under the map's own buttons. */
+#map .sat3d-view { position: absolute; inset: 0; z-index: 500; background: #1a2430; }
+.sat3d-view .maplibregl-canvas { outline: none; }
+/* Its buttons, in the corner like Google Maps': the compass (in 3D) over the 3D / 2D switch. */
+.sat3d-ctl { margin: 0 8px 8px 0 !important; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.sat3d-ctl[hidden], .sat3d-ctl [hidden] { display: none; }
+.sat3d-btn, .sat3d-compass { width: 38px; height: 38px; padding: 0; display: grid; place-items: center; border: 1px solid var(--line); background: var(--panel); color: var(--ink); font: inherit; font-size: 12.5px; font-weight: 700; cursor: pointer; box-shadow: var(--shadow); }
+.sat3d-btn { border-radius: 10px; }
+.sat3d-compass { border-radius: 50%; }
+.sat3d-compass svg { display: block; }
+.sat3d-btn:hover, .sat3d-compass:hover { border-color: var(--accent); }
+/* (The flat map underneath isn't painted while this one covers it.) */
+#map.sat3d .leaflet-map-pane { visibility: hidden; }
+.sat3d-view.on-place .maplibregl-canvas { cursor: pointer; }
+.sat3d-pins { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.sat3d-pin { position: absolute; left: 0; top: 0; will-change: transform; }
+.sat3d-label { position: absolute; transform: translateY(-50%); white-space: nowrap; padding: 2px 7px; border-radius: 6px; background: var(--panel); color: var(--ink); font-size: 12px; font-weight: 600; box-shadow: var(--shadow); pointer-events: none; }
+.sat3d-pop .maplibregl-popup-content { padding: 0; border-radius: 12px; background: var(--panel); color: var(--ink); box-shadow: var(--shadow); font: inherit; font-size: 13px; }
+.sat3d-pop .maplibregl-popup-content .leaflet-popup-content { margin: 10px 28px 10px 12px; min-width: 120px; }
+.sat3d-pop .maplibregl-popup-close-button { color: var(--muted); font-size: 18px; padding: 2px 8px; }
+.sat3d-pop .maplibregl-popup-tip, .sat3d-tip .maplibregl-popup-tip { display: none; }
+.sat3d-tip { pointer-events: none; }
+.sat3d-tip .maplibregl-popup-content { padding: 4px 9px; border-radius: 8px; background: var(--panel); color: var(--ink); box-shadow: var(--shadow); font: inherit; font-size: 12.5px; pointer-events: none; }
+
+/* A station's lines in the place panel, and a line's own view in the sidebar (map/station-lines.ts). */
+.plc-lines { display: grid; gap: 8px; padding: 12px 16px 0; border-top: 1px solid var(--line); }
+.plc-lines[hidden] { display: none; }
+.plc-lines > b { font-size: 13px; font-weight: 600; }
+.plc-lines > b span { margin-left: 4px; font-weight: 400; color: var(--muted); }
+.ln-wait { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--muted); }
+.ln-wait .ps-spin { width: 14px; height: 14px; }
+.ln-note { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--muted); }
+.ln-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.ln-list button { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 9px; width: 100%; padding: 6px 4px; border-radius: 8px; font-size: 13px; cursor: pointer; }
+.ln-list button:hover, .ln-list button:focus-visible { background: var(--field); }
+.ln-list button > span:last-child { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ln-kind { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: color-mix(in srgb, var(--c) 18%, var(--panel)); color: var(--c); font-size: 12px; }
+.ln-kind.big { width: 38px; height: 38px; font-size: 18px; }
+.ln-chip { flex: none; min-width: 20px; padding: 1px 7px; border-radius: 6px; background: var(--c); color: #fff; font-size: 12px; font-weight: 700; text-align: center; text-shadow: 0 0 2px rgba(0, 0, 0, .45); }
+.ln { display: grid; gap: 14px; padding: 76px 0 18px; }
+.ps-tight .ln { padding-top: 14px; }
+.ln-head { display: flex; gap: 12px; align-items: center; padding: 0 16px; }
+.ln-head > div { min-width: 0; display: grid; gap: 3px; }
+.ln-title { display: flex; align-items: center; gap: 8px; font-size: 17px; font-weight: 600; line-height: 1.25; }
+.ln-title > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+.ln-title .ln-chip { font-size: 14px; padding: 2px 9px; }
+.ln-sub { font-size: 12.5px; color: var(--muted); }
+.ln-sub:empty { display: none; }
+.ln-facts { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 0 16px; font-size: 12.5px; }
+.ln-facts[hidden] { display: none; }
+.ln-facts span { display: inline-flex; align-items: center; gap: 6px; }
+.ln-facts svg { width: 14px; height: 14px; color: var(--accent); }
+.ln-facts a { color: inherit; }
+.ln-body { display: grid; gap: 10px; padding: 12px 16px 0; border-top: 1px solid var(--line); }
+.ln-tools { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; }
+.ln-tools .link-btn { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; }
+/* The stops down a line in the line's colour: a ring for each, the one it was opened from filled. */
+.ln-stops { list-style: none; margin: 0; padding: 0; position: relative; }
+.ln-stops::before { content: ""; position: absolute; left: 9px; top: 14px; bottom: 14px; width: 4px; border-radius: 2px; background: var(--c); }
+.ln-stops li { position: relative; }
+.ln-stops li::before { content: ""; position: absolute; left: 4px; top: 50%; width: 10px; height: 10px; margin-top: -7px; border-radius: 50%; background: var(--panel); border: 2px solid var(--c); z-index: 1; }
+.ln-stops li.here::before { left: 2px; width: 14px; height: 14px; margin-top: -9px; background: var(--c); box-shadow: 0 0 0 3px color-mix(in srgb, var(--c) 30%, transparent); }
+.ln-stops button { all: unset; box-sizing: border-box; display: grid; gap: 1px; width: 100%; padding: 6px 8px 6px 32px; border-radius: 8px; cursor: pointer; }
+.ln-stops button:hover, .ln-stops button:focus-visible, .ln-stops li.on button { background: var(--field); }
+.ln-stops b { font-size: 13.5px; font-weight: 500; overflow-wrap: anywhere; }
+.ln-stops li.here b { font-weight: 700; }
+.ln-stops span { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }

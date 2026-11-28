@@ -1543,11 +1543,12 @@ button.edit-chip:hover { color: var(--text); }
 .cx-share-act { width: 100px; text-align: right; white-space: nowrap; }
 .cx-share-act .link-btn { display: inline-flex; align-items: center; gap: 4px; padding: 0; font-size: 12px; }
 .cx-share-act .link-btn svg { width: 12px; height: 12px; }
-/* The Expenses tab's buttons: a bar fixed to the bottom of the window while its list scrolls. */
-/* Pinned to the bottom of the window. Browsers disagree on whether the window's own padding is below it, so it sits on the
-   padding's edge and paints over the strip beneath itself: nothing shows through under it either way. */
-.cx-tools { position: sticky; bottom: 0; z-index: 12; display: flex; gap: 8px; flex-wrap: wrap; margin: 16px -22px 0; padding: 12px 22px; background: var(--panel); border-top: 1px solid var(--line); box-shadow: 0 24px 0 var(--panel); }
-.costs-body .cx-tools .btn { margin-top: 0; }
+/* A tab's buttons: the window's footer, under the part that scrolls (costs.ts draw moves them there). Not a sticky bar
+   inside the scrolling part: browsers place that differently, and the list showed through under it. */
+.costs-dialog[open] { display: flex; flex-direction: column; }
+.costs-body { min-height: 0; }
+.cx-tools { flex: none; display: flex; gap: 8px; flex-wrap: wrap; padding: 12px 22px; border-top: 1px solid var(--line); }
+.cx-tools .btn, .costs-body .cx-names-row .btn { margin-top: 0; }
 
 /* Changes (saves/collab.ts openHistory): each change with what exactly it did, line by line. */
 .collab-history { width: min(680px, calc(100vw - 24px)); }

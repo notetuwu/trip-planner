@@ -55,7 +55,7 @@ export function matchScore(name: string, city: string, article: Article, spot: {
 }
 
 /** The countries whose own Wikipedia is asked when the English one has nothing. */
-const LANGS: Record<string, string> = { de: "de", at: "de", ch: "de", it: "it", fr: "fr", es: "es", mx: "es", ar: "es", pt: "pt", br: "pt", jp: "ja", nl: "nl", pl: "pl", cz: "cs", se: "sv", no: "no", dk: "da", fi: "fi", gr: "el", hr: "hr", si: "sl", hu: "hu", kr: "ko", cn: "zh", tw: "zh", th: "th", vn: "vi", tr: "tr" };
+export const LANGS: Record<string, string> = { de: "de", at: "de", ch: "de", it: "it", fr: "fr", es: "es", mx: "es", ar: "es", pt: "pt", br: "pt", jp: "ja", nl: "nl", pl: "pl", cz: "cs", se: "sv", no: "no", dk: "da", fi: "fi", gr: "el", hr: "hr", si: "sl", hu: "hu", kr: "ko", cn: "zh", tw: "zh", th: "th", vn: "vi", tr: "tr" };
 
 /** Time between two requests (Wikimedia limits how many it takes a minute). */
 const GAP = 350;
@@ -80,7 +80,7 @@ async function wiki(lang: string, params: Record<string, string>): Promise<any> 
 }
 
 /** Drawings, maps, flags and logos say nothing about what a place looks like. */
-const NOT_A_PHOTO = /\.(svg|gif|pdf|tiff?|ogv|webm)$|(^|[ _(-])(map|flag|logo|locator|plan|diagram)([ _.)-]|$)|coat[ _]of[ _]arms/i;
+export const NOT_A_PHOTO = /\.(svg|gif|pdf|tiff?|ogv|webm)$|(^|[ _(-])(map|flag|logo|locator|plan|diagram)([ _.)-]|$)|coat[ _]of[ _]arms/i;
 
 async function search(lang: string, q: string): Promise<Article[]> {
   const got = await wiki(lang, { generator: "search", gsrsearch: q, gsrlimit: "6", prop: "pageimages|coordinates", piprop: "name", pilimit: "max", colimit: "max" });

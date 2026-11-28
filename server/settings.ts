@@ -56,6 +56,8 @@ export interface AppPrefs {
   dates: "auto" | "dmy" | "mdy";
   /** The map's start: place names in the local language or English; saved places and routes shown. */
   mapNames: "local" | "english";
+  /** The satellite map close up: a country's own aerial photos where it publishes them (sharper, may be older), or always the newest pictures (may be blurrier). */
+  satPhotos: "sharp" | "new";
   showPlaces: boolean;
   showRoutes: boolean;
   /** Where place and directions links open. */
@@ -82,7 +84,7 @@ export interface AppPrefs {
 }
 
 export const APP_DEFAULTS: AppPrefs = {
-  units: "km", temp: "c", clock: "24", dates: "auto", mapNames: "local", showPlaces: true, showRoutes: true, mapsApp: "google", startWith: "last", autoSave: false, liveSave: true, placePictures: false,
+  units: "km", temp: "c", clock: "24", dates: "auto", mapNames: "local", satPhotos: "sharp", showPlaces: true, showRoutes: true, mapsApp: "google", startWith: "last", autoSave: false, liveSave: true, placePictures: false,
   transitLines: false, linesDownload: true, linesRadius: 10, displayCurrency: "",
   newTrip: { currency: "EUR", travelers: 1, dailyBudget: 100, pace: "balanced (3-5 stops per day)" },
 };
@@ -97,6 +99,7 @@ function cleanApp(a: Partial<AppPrefs> = {}, base: AppPrefs = APP_DEFAULTS): App
     clock: pick("clock", (v) => v === "24" || v === "12"),
     dates: pick("dates", (v) => ["auto", "dmy", "mdy"].includes(v as string)),
     mapNames: pick("mapNames", (v) => v === "local" || v === "english"),
+    satPhotos: pick("satPhotos", (v) => v === "sharp" || v === "new"),
     showPlaces: pick("showPlaces", (v) => typeof v === "boolean"),
     showRoutes: pick("showRoutes", (v) => typeof v === "boolean"),
     mapsApp: pick("mapsApp", (v) => v === "google" || v === "apple" || v === "bing"),

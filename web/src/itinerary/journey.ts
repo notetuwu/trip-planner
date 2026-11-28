@@ -10,6 +10,7 @@ import { state } from "../core/state";
 import { stayLoc } from "../geo/locate";
 import { routeKey, routes } from "../map/routes";
 import { rideIcon } from "../map/legs";
+import { stayLegs } from "../map/draw-stays";
 import { isTransfer, journeyOf } from "../map/travel-day";
 import { chosenMode, modeIcon, modeName, modeOf, plannedMode } from "../trip/modes";
 import { type JourneyRun, insertAt, journeySpan, namesRide } from "./journey-model";
@@ -58,13 +59,20 @@ export function journeyCard(d: Day, j: DayJourney, k: number, rows: string, cur:
   </li>`;
 }
 
-/** The way between the two stays the map found for their travel mode (straight there, with its rides), if any. */
+/** The way between the two stays as the map draws it for their travel mode: through the day's stops on the way (the
+ *  drive via a town on the way), one route made of the pieces between them, with its rides. `none`: there is no such way
+ *  (not one that's still being looked up). */
 function stayRoute(j: DayJourney) {
-  const a = stayLoc(j.from!), b = stayLoc(j.to!);
-  const mode: TravelMode = j.to?.travel || plannedMode(j.from?.city || "", j.to?.city || "");
+  const leg = stayLegs().find((l) => !l.trip && l.i === j.arrive);
+  const mode: TravelMode = leg?.mode || j.to?.travel || plannedMode(j.from?.city || "", j.to?.city || "");
   const how = mode === "car" || mode === "bus" ? "car" : mode === "train" ? "train" : mode === "ferry" ? "ferry" : mode === "bike" ? "bike" : null;
-  const r = a && b && how ? routes[routeKey(how, [a.lat, a.lng], [b.lat, b.lng])] : undefined;
-  return { mode, route: r || null };
+  // (A few by name: a day full of stops on the way would be a long line.)
+  const names = (leg?.via || []).map((v) => v.name), via = names.length > 3 ? [...names.slice(0, 2), `${names.length - 2} more stops`] : names;
+  if (!leg || !how) return { mode, route: null, via, none: false };
+  const pts = [leg.from, ...(leg.via || []).map((v) => v.loc), leg.to];
+  const got = pts.slice(1).map((to, k) => routes[routeKey(how, pts[k], to)]);
+  const route = got.every(Boolean) ? { d: got.reduce((n, g) => n + g!.d, 0), t: got.reduce((n, g) => n + g!.t, 0), rides: got.flatMap((g) => g!.rides || []) } : null;
+  return { mode, route, via, none: got.some((g) => g === null) };
 }
 
 /** What kind of ride it is, in a word ("Shinkansen", "Train", "Bus"). */
@@ -78,16 +86,17 @@ const fmtMin = (s: number) => { const m = Math.round(s / 60); return m >= 60 ? `
 /** A travel day with none of its rides as stops: the journey as the stays have it, offered to add to the day. */
 export function suggestedJourney(di: number, j: DayJourney) {
   if (!j.from || !j.to || !stayLoc(j.from) || !stayLoc(j.to)) return "";
-  const { mode, route } = stayRoute(j);
+  const { mode, route, via, none } = stayRoute(j);
   const rides = route?.rides || [];
+  const through = via.length ? `, via ${via.join(", ")}` : "";
   const rows = rides.length
     ? rides.map((r) => `<li><span class="journey-ride-icon">${icon(rideIcon(r))}</span>${r.dep ? `<time>${esc(r.dep)}</time>` : ""}<span>${esc([rideWord(r), r.line].filter(Boolean).join(" "))}: ${esc(r.on.n || "?")} → ${esc(r.off.n || "?")}</span></li>`).join("")
-    : route ? `<li><span class="journey-ride-icon">${modeIcon(mode) || icon("route")}</span><span>${esc(modeName(mode) || "There")}: ${(route.d / 1000).toFixed(0)} km, about ${fmtMin(route.t)}</span></li>` : "";
+    : route ? `<li><span class="journey-ride-icon">${modeIcon(mode) || icon("route")}</span><span>${esc(modeName(mode) || "There")}: ${(route.d / 1000).toFixed(0)} km, about ${fmtMin(route.t)}${esc(through)}</span></li>` : "";
   const how = mode ? `by ${modeName(mode)}` : "the planner decides how";
   return `<li class="journey suggested" data-stay-leg="${j.arrive}">
     <div class="journey-head"><span class="journey-icon">${modeIcon(mode) || icon("route")}</span><b>${esc(town(j.from))} → ${esc(town(j.to))}</b><span class="journey-meta">${esc([how, route ? fmtMin(route.t) : ""].filter(Boolean).join(" · "))}</span></div>
     <div class="journey-end">${icon("bed")} Leave ${esc(hotelOf(j.from))}</div>
-    ${rows ? `<ul class="journey-rides">${rows}</ul>` : `<p class="hint journey-none">${mode ? "The way there is still being looked up (it shows on the map)." : "Pick how they travel between the stays in the setup to see the way here."}</p>`}
+    ${rows ? `<ul class="journey-rides">${rows}</ul>` : `<p class="hint journey-none">${none ? `No way ${esc(modeName(mode) ? `by ${modeName(mode)}` : "there")} was found between the two: the map shows a straight line.` : mode ? "The way there is still being looked up." : "Pick how they travel between the stays in the setup to see the way here."}</p>`}
     <div class="journey-end">${icon("bed")} Arrive at ${esc(hotelOf(j.to))}</div>
     <div class="journey-act"><span class="hint">Not in the day's plan yet: only on the map.</span>${route ? `<button type="button" class="btn" data-journey-use="${di}" title="Add these rides to the day as its stops, with their times">${icon("plus")} Use this</button>` : ""}</div>
   </li>`;
@@ -98,7 +107,7 @@ export function suggestedJourney(di: number, j: DayJourney) {
 export function useSuggestedJourney(di: number): boolean {
   const d = state.itinerary?.days[di], j = d && dayJourney(d);
   if (!d || !j?.from || !j.to || j.runs.length) return false;
-  const { mode, route } = stayRoute(j);
+  const { mode, route, via } = stayRoute(j);
   if (!route) return false;
   const from = town(j.from), to = town(j.to);
   const stops: ItineraryItem[] = route.rides?.length
@@ -107,7 +116,7 @@ export function useSuggestedJourney(di: number): boolean {
       description: r.to ? `Towards ${r.to}.` : "", kind: "transfer" as const, transport: `By ${rideWord(r).toLowerCase()}`,
       pinned: true, lat: r.off.lat, lng: r.off.lng, fromList: false,
     }))
-    : [{ time: "", place: `${mode === "car" ? "Drive" : `By ${modeName(mode) || "road"}`} ${from} → ${to}`, description: `About ${(route.d / 1000).toFixed(0)} km, ${fmtMin(route.t)}.`, kind: "transfer" as const, transport: mode === "car" ? "By car" : `By ${modeName(mode)}`, fromList: false }];
+    : [{ time: "", place: `${mode === "car" ? "Drive" : `By ${modeName(mode) || "road"}`} ${from} → ${to}`, description: `About ${(route.d / 1000).toFixed(0)} km, ${fmtMin(route.t)}${via.length ? `, via ${via.join(", ")}` : ""}.`, kind: "transfer" as const, transport: mode === "car" ? "By car" : `By ${modeName(mode)}`, fromList: false }];
   for (const s of stops) d.items.splice(insertAt(d.items, s.time), 0, s);
   return true;
 }

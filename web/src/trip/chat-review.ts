@@ -127,7 +127,7 @@ function drawMaps(a: Snapshot, b: Snapshot, tries = 0): boolean {
   const all = [...pa.stays, ...pb.stays, ...pa.stops.map((p) => p.at), ...pb.stops.map((p) => p.at)];
   if (!all.length) return false;
   const make = (id: string, p: ReturnType<typeof mapLines>, other: Set<string>, side: "before" | "after") => {
-    const m = L.map(id, { zoomControl: true, attributionControl: true });
+    const m = L.map(id, { zoomControl: false, attributionControl: true });
     L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" }).addTo(m);
     const color = side === "before" ? "#8a8a8a" : "#2f6fed";
     for (const g of p.segs) L.polyline(g.pts as L.LatLngTuple[], { color, weight: g.stay ? 4 : 3, opacity: g.stay ? .55 : .9, ...(g.routed ? {} : { dashArray: "6 6" }) }).addTo(m);

@@ -5,7 +5,8 @@ import { gridSettingChanged } from "./lines-grid";
 import { onAppPrefs, prefs } from "../core/prefs";
 import { $, toast } from "../core/dom";
 import { session } from "../core/state";
-import { openAddPopup } from "./add";
+import { blankOn, onBlankChange, onPoisChange, poisOn, setBlankOn } from "./poi-setting";
+import { openPlacePanel } from "./add";
 import { drawMap } from "./draw";
 import { wirePlacePopup } from "./place-popup";
 import { initTransitLines } from "./transit-lines";
@@ -30,10 +31,19 @@ const afterPopup: (() => void)[] = [];
 export function whenPopupCloses(fn: () => void) { if (popupOpen) afterPopup.push(fn); else fn(); }
 export const itemMarkers = new Map<string, L.Marker>();
 
-/** The map's place names: OpenStreetMap's own map, labelled in the local language and script, or OpenFreeMap's map
- *  with English names (loaded only when picked). */
+/** The map's look: OpenStreetMap's own map, labelled in the local language and script, OpenFreeMap's map with English
+ *  names (loaded only when picked), or satellite pictures. */
 const LABELS_KEY = "trip-planner-map-labels";
 let base: L.Layer | null = null, wanted: Labels = "local";
+/** The map's own places made clickable (poi-layer.ts): loaded once the map is close enough to show any. */
+let pois: typeof import("./poi-layer") | null = null, poisAsked = false;
+function wantPois() {
+  if (!map || poisAsked || !poisOn() || map.getZoom() < 3) return;
+  poisAsked = true;
+  import("./poi-layer").then((m) => { if (map) { m.addPoiLayer(map, wanted === "satellite", wanted === "english"); m.setPoisShown(poisOn()); pois = m; } }).catch(() => { /* no WebGL: clicks work as before */ });
+}
+// (Switched on or off in the Layers panel.)
+onPoisChange(() => { if (pois) pois.setPoisShown(poisOn()); else wantPois(); });
 
 /** Picks the place names and remembers the choice in this browser (not in the trip). */
 function chooseLabels(labels: Labels) {
@@ -46,8 +56,12 @@ async function setLabels(labels: Labels) {
   wanted = labels;
   let next: L.Layer;
   try {
-    next = labels === "english"
-    ? (await import("./english-map")).englishLayer((why) => { toast(why); if (wanted === "english") setLabels("local"); })
+    // Blank (a switch of its own in the Layers panel): the street map drawn without its place names and icons (that's
+    // the English map's drawing, whichever names were picked), the satellite pictures without their names.
+    const blank = blankOn();
+    next = labels === "satellite" ? (await import("./satellite")).satelliteLayer(map, !blank)
+    : labels === "english" || blank
+    ? (await import("./english-map")).englishLayer((why) => { toast(why); if (wanted === labels) { if (blank) setBlankOn(false); else setLabels("local"); } }, blank)
     // As deep as the English map: OSM's tiles end at 19, further in they're enlarged.
     : L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
       maxNativeZoom: 19, maxZoom: 22, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
@@ -55,23 +69,33 @@ async function setLabels(labels: Labels) {
   } catch (e) {
     // (Back to the local names, and the reason why.)
     toast((e as Error).message);
+    if (blankOn() && labels !== "satellite") { setBlankOn(false); return; }
     if (labels === "english") return setLabels("local");
     return;
   }
   if (wanted !== labels) return; // picked something else while loading
   base?.remove();
   base = next.addTo(map);
+  // (Photos from above keep their colours in the dark theme: see map.css.)
+  map.getContainer().classList.toggle("satellite", labels === "satellite");
+  pois?.showPois(labels === "satellite", labels === "english");
 }
 
 export function initMap() {
-  map = L.map("map", { zoomControl: true, worldCopyJump: true, maxZoom: 22 }).setView([30, 10], 2);
+  map = L.map("map", { zoomControl: false, worldCopyJump: true, maxZoom: 22 }).setView([30, 10], 2);
   // The stops of the plan's rides (where to get on, with the line): over the lines and photos, under the day's pins.
   map.createPane("rideStops").style.zIndex = "430";
   // Place names: as last picked in this browser, else as set in Settings; picking them in Settings applies at once.
   const saved = localStorage.getItem(LABELS_KEY);
-  setLabels(saved === "english" || saved === "local" ? saved : prefs.app.mapNames);
+  // ("blank" was one of the looks for a short while: it's a switch now.)
+  if (saved === "blank") { localStorage.setItem(LABELS_KEY, "local"); setBlankOn(true); }
+  setLabels(saved === "english" || saved === "local" || saved === "satellite" ? saved : prefs.app.mapNames);
+  onBlankChange(() => setLabels(wanted));
   let setting = prefs.app.mapNames;
   onAppPrefs(() => { if (prefs.app.mapNames !== setting) chooseLabels(setting = prefs.app.mapNames); });
+  // Which satellite pictures to show close up (Settings → Map): drawn anew when that changes.
+  let sat = prefs.app.satPhotos;
+  onAppPrefs(() => { if (prefs.app.satPhotos !== sat) { sat = prefs.app.satPhotos; if (wanted === "satellite") setLabels("satellite"); } });
   // Keep auto-fitting to new pins until the user moves the map themselves.
   for (const ev of ["pointerdown", "wheel"]) $("#map").addEventListener(ev, () => { session.userMoved = true; }, { passive: true });
   for (const layer of Object.values(layers)) layer.addTo(map);
@@ -86,8 +110,15 @@ export function initMap() {
   map.on("click", (e) => {
     if (closeMapSearch()) return;
     if (picking) { const done = picking; endPick(); done(e.latlng); return; }
-    if (Date.now() - popupClosedAt > 300) openAddPopup(e.latlng);
+    if (Date.now() - popupClosedAt <= 300) return;
+    // A place's own icon on the map: that very place. Anywhere else: whatever is at the spot.
+    // (The 3D satellite view says which place itself: its picture isn't the flat map's.)
+    const poi = (e as { poi?: import("./poi-layer").MapPoi }).poi || pois?.poiAt(e.containerPoint);
+    if (poi) openPlacePanel(L.latLng(poi.lat, poi.lng), { name: poi.name, wide: poi.town, area: poi.town ? poi.kind : "", hit: { lat: poi.lat, lng: poi.lng, name: poi.name, label: poi.name, country: "", cc: "", kind: poi.kind } });
+    else openPlacePanel(e.latlng);
   });
+  map.on("zoomend", wantPois);
+  map.whenReady(wantPois);
   L.DomEvent.disableClickPropagation($("#mapSearch"));
   L.DomEvent.disableScrollPropagation($("#mapSearch"));
   map.on("popupopen", (e) => wirePlacePopup(e.popup.getElement()!));

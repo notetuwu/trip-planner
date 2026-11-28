@@ -572,6 +572,21 @@ export interface PlacePicture {
   licence: string;
 }
 
+/** What the map's place panel shows about one place (server/geo/place-info.ts). */
+export interface PlaceInfo {
+  /** What OpenStreetMap says about it: opening hours, phone, website, what it offers. */
+  hit?: import("./geo").GeoHit;
+  /** A few words about it from Wikipedia. */
+  about?: { text: string; url: string; title: string; /** What it is, in a few words ("Capital of Hungary"). */ desc?: string };
+  /** Its own picture, and photos taken right there (each with its author and licence). */
+  picture?: PlacePicture;
+  photos: PlacePicture[];
+  /** Whether pictures from Wikimedia are switched on in Settings. */
+  pictures: "on" | "off";
+  /** Right now there: the time on the clock ("18:07"), the temperature (°C) and the weather (a WMO code). */
+  now?: { time: string; temp: number; code: number };
+}
+
 /** One change in the update log: its headline, an introduction, and its points, grouped under small headings where there
  *  are some. */
 export interface Change { subject: string; intro: string; groups: { head: string; points: string[] }[] }

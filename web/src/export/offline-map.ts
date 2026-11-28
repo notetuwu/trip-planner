@@ -34,7 +34,7 @@ export const OFFLINE_SCRIPT = `
   if (day && !location.hash) day.scrollIntoView();
   if (window.L) {
     const el = document.getElementById("map"); el.hidden = false;
-    const map = L.map(el);
+    const map = L.map(el, { zoomControl: false });
     // Not OpenStreetMap's tiles: a downloaded file sends no Referer, and OSM blocks such requests. Esri's don't need one.
     L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19, attribution: "Tiles &copy; Esri &mdash; Esri, HERE, Garmin, &copy; OpenStreetMap contributors" }).addTo(map);
     const all = [];

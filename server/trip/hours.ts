@@ -54,3 +54,56 @@ export function checkHours(c: HoursCheck): HoursResult {
     return { status: "unknown", text: "" };
   }
 }
+
+/** The moment `now` as a clock in that time zone shows it (opening hours are wall-clock times at the place). */
+function wallClock(now: Date, zone: string) {
+  try {
+    const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: zone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
+      .formatToParts(now).map((x) => [x.type, x.value]));
+    return new Date(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute);
+  } catch { return now; }
+}
+
+/** Is a place open right now (by the clock in its time zone), and when does that change: "20:00", with the weekday when
+ *  that isn't today. Undefined when the hours can't be read or don't say. */
+export function openNow(hours: string, at: { lat: number; lng: number; cc?: string }, zone: string, now = new Date()): { now: boolean; until?: string; day?: string } | undefined {
+  if (!hours) return undefined;
+  const oh = parse({ hours, lat: at.lat, lng: at.lng, cc: at.cc || "" } as HoursCheck);
+  if (!oh) return undefined;
+  try {
+    const t = wallClock(now, zone);
+    if (oh.getUnknown(t)) return undefined;
+    const open = oh.getState(t), next = oh.getNextChange(t, new Date(t.getTime() + 7 * 864e5));
+    if (!next) return { now: open };
+    const sameDay = next.toDateString() === t.toDateString() || (next.getTime() - t.getTime() < 12 * 36e5 && open);
+    return { now: open, until: hhmm(next), ...(sameDay ? {} : { day: next.toLocaleDateString("en", { weekday: "short" }) }) };
+  } catch { return undefined; }
+}
+
+const MONTHS = /\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec|easter|PH|SH|week|\d{4})\b/i;
+
+/** A place's hours on each of the next seven days there, today first ("09:30–17:00", "Closed", "Open 24 hours"), and
+ *  where it has rules for particular times of the year, all its rules as written ("Mo-Su 08:30-20:00", "Oct-Apr
+ *  09:30-17:00", "Dec 24 09:30-14:00"). */
+export function weekHours(hours: string, at: { lat: number; lng: number; cc?: string }, zone: string, now = new Date()): { week: { day: string; hours: string }[]; rules: string[] } | undefined {
+  if (!hours) return undefined;
+  const oh = parse({ hours, lat: at.lat, lng: at.lng, cc: at.cc || "" } as HoursCheck);
+  if (!oh) return undefined;
+  try {
+    const t = wallClock(now, zone), week: { day: string; hours: string }[] = [];
+    for (let i = 0; i < 7; i++) {
+      const start = new Date(t.getFullYear(), t.getMonth(), t.getDate() + i), end = new Date(t.getFullYear(), t.getMonth(), t.getDate() + i + 1);
+      const open = oh.getOpenIntervals(start, end).filter(([, , unknown]) => !unknown);
+      const all = open.length === 1 && open[0][0].getTime() <= start.getTime() && open[0][1].getTime() >= end.getTime();
+      week.push({
+        day: start.toLocaleDateString("en", { weekday: "long" }),
+        hours: all ? "Open 24 hours" : open.length ? open.map(([a, b]) => `${hhmm(a)}–${b.getTime() >= end.getTime() ? "24:00" : hhmm(b)}`).join(", ") : "Closed",
+      });
+    }
+    // (With rules for parts of the year, all of them are given: the plain one is then "the rest of the year".)
+    const parts = hours.split(";").map((r) => r.trim()).filter(Boolean);
+    const rules = (parts.some((r) => MONTHS.test(r)) ? parts : [])
+      .map((r) => r.replace(/\bPH\b/g, "Public holidays").replace(/\bSH\b/g, "School holidays").replace(/\boff\b/g, "closed").replace(/\beaster\b/g, "Easter").replace(/(\d{2}:\d{2})-(\d{2}:\d{2})/g, "$1–$2")).slice(0, 8);
+    return { week, rules };
+  } catch { return undefined; }
+}

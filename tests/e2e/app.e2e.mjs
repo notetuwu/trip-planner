@@ -39,6 +39,13 @@ const STUBS = `(() => {
       }
       return json({ routes, pending: 0 });
     }
+    // The map's search: scripted by the test through window.__e2e.suggest (as they type) and .area (in the map's view).
+    if (url.includes("/api/search/area") && window.__e2e.area) { const q = new URL(url, location.origin).searchParams; return json(window.__e2e.area(q.get("what"), q.get("q"), q.get("ids") || "")); }
+    if (url.includes("/api/search?") && window.__e2e.suggest) return json(window.__e2e.suggest);
+    // The place panel: what's known about a place (scripted through window.__e2e.place; absent: nothing more), and what's
+    // at a clicked spot (window.__e2e.reverse; absent: the real lookup).
+    if (url.includes("/api/place?")) { (window.__e2e.placeAsked ||= []).push(Object.fromEntries(new URL(url, location.origin).searchParams)); return json(window.__e2e.place || { photos: [], pictures: "off" }); }
+    if (url.includes("/api/reverse") && window.__e2e.reverse) return json(window.__e2e.reverse);
     if (url.includes("/api/hours")) return json((body().checks || []).map(() => ({ status: "unknown", text: "" })));
     if (url.includes("/api/open")) { window.__e2e.open.push(body().url); return json({ ok: true }); }
     if (url.includes("/api/nearby")) return json({ warming: 0 });
@@ -53,6 +60,17 @@ const STUBS = `(() => {
     // Streamed helpers: a status line, a token count, then the result (like the real server).
     const stream = (result) => Promise.resolve(new Response([{ type: "status", text: "Working…" }, { type: "tokens", n: 42 }, { type: "reasoning", text: "Lakes first, then the loop home." }, { type: "done", result }]
       .map((e) => JSON.stringify(e)).join(String.fromCharCode(10)) + String.fromCharCode(10), { status: 200 }));
+    // The satellite map's close-up tiles (Esri's, and Japan's own photos): plain coloured squares, and who was asked.
+    const tilePic = (who, colour) => new Promise((r) => {
+      (window.__e2e.tiles ||= []).push(who);
+      const c = document.createElement("canvas"); c.width = c.height = 256;
+      const x = c.getContext("2d"); x.fillStyle = colour; x.fillRect(0, 0, 256, 256);
+      c.toBlob((b) => r(new Response(b, { status: 200 })), "image/jpeg");
+    });
+    if (url.includes("World_Imagery/MapServer/tile/")) return tilePic("esri", "#334455");
+    if (url.includes("cyberjapandata.gsi.go.jp")) return tilePic("gsi", "#445533");
+    // Which satellite picture Esri shows at a spot: a fixed one.
+    if (url.includes("World_Imagery/MapServer/identify")) return json({ results: [{ layerId: 0, attributes: { "DATE (YYYYMMDD)": "20260116", "RESOLUTION (M)": "0.34", MinMapLevel: "12", MaxMapLevel: "19" } }] });
     if (url.includes("/api/current")) return json({ at: 0 });
     // The quick-start guide opens by itself on a first start, the update log after an update: not over the tests (one
     // test opens the guide itself).
@@ -369,13 +387,18 @@ test("re-planning a day shows its progress in that day, keeps the rest, and says
   assert.equal(await page.eval(`window.__e2e.requests[0].redoDay.day`), 1);
 });
 
-test("a stop's name opens the place in the maps app by name and town, not as a bare pin", async () => {
+test("a stop's name shows it on the map with its place panel; its link is the place in the maps app by name and town, not a bare pin", async () => {
   await trip(PADUA_MILANO);
   await page.eval(`planner.applyState({ ...planner.state(), itinerary: { summary: "", totalEstimatedCost: 0, days: [
     day("2027-09-14", "Padua", [stop("15:00", "Cappella degli Scrovegni", { lat: 45.4115, lng: 11.8796 })]) ] } })`);
   const href = await page.eval(`document.querySelector("#day-0 .item a[href*='maps']")?.href || ""`);
   assert.match(decodeURIComponent(href.replace(/\+/g, " ")), /Cappella degli Scrovegni, Padua/);
   assert.doesNotMatch(href, /45\.41/, "no coordinates");
+  // A click: the place panel opens in the map's sidebar (nothing to add: it's in the plan), with that link as its Maps button.
+  assert.equal(await page.eval(`document.querySelectorAll("#day-0 .item [data-show]").length`), 0, "no separate show-on-map button");
+  await page.eval(`window.__e2e.open.length = 0; document.querySelector("#day-0 .item .name a").click()`);
+  await page.waitFor(`document.querySelector("#mapSearch .plc [data-title]")?.textContent === "Cappella degli Scrovegni"`, 5000, "the stop's place panel");
+  assert.deepEqual(await page.eval(`[!document.querySelector("#mapSearch .plc .add-form"), document.querySelector("#mapSearch .plc [data-to-add]").hidden, document.querySelector("#mapSearch .plc [data-maps]").href === ${JSON.stringify("HREF")}, window.__e2e.open.length]`.replace('"HREF"', "document.querySelector('#day-0 .item .name a').href")), [true, true, true, 0]);
 });
 
 test("re-planning a stay shows its progress in the stay (unfolded), not up in the fix bar", async () => {
@@ -451,6 +474,78 @@ test("a travel day's rides are one journey card; without them, the stays' way is
   await page.waitFor(`!document.querySelector(".journey.suggested") && !!document.querySelector(".journey")`);
   assert.deepEqual(await page.eval(`planner.state().itinerary.days[1].items.map((x) => x.time + " " + x.place)`),
     ["11:15 High-speed train Hikari 650 Shin-Osaka → Odawara", "13:40 Bus H Odawara → Moto-Hakone", "17:00 Rest at the hotel"]);
+
+  // A drive with a stop on the way: the map routes it through that stop in two pieces, and the card adds them up
+  // (it used to wait for a direct route that is never looked up).
+  const via = [35.0394, 135.7292];
+  await page.eval(`(() => { const k = (a, b) => "car:" + a.map((n) => n.toFixed(5)).join(",") + ">" + b.map((n) => n.toFixed(5)).join(",");
+    const a = ${JSON.stringify(key.a)}, v = ${JSON.stringify(via)}, b = ${JSON.stringify(key.b)};
+    planner.routes[k(a, v)] = { d: 50000, t: 3600, c: [a, v] }; planner.routes[k(v, b)] = { d: 380000, t: 16200, c: [v, b] };
+    const s = planner.state(); s.stays[1].travel = "car";
+    s.itinerary.days[1].items = [stop("11:00", "Golden Pavilion", { lat: v[0], lng: v[1], pinned: true }), stop("17:00", "Rest at the hotel")]; planner.applyState(s); })()`);
+  await page.waitFor(`/430 km/.test(document.querySelector(".journey.suggested")?.textContent || "")`, 5000, "the drive through the stop on the way");
+  assert.match(await page.eval(`document.querySelector(".journey.suggested").textContent`), /430 km, about 5 h 30, via Golden Pavilion/);
+});
+
+test("the map can show satellite pictures, picked in the Layers panel and kept for the next start", async () => {
+  await page.waitFor(`!!document.querySelector(".lp-btn")`);
+  await page.eval(`document.querySelector(".lp-btn").click()`);
+  await page.waitFor(`!!document.querySelector('.lp-panel [data-pick="satellite"]')`);
+  await page.eval(`document.querySelector('[data-pick="satellite"]').click()`);
+  const sat = `document.querySelector("#map").classList.contains("satellite") && [...document.querySelectorAll("#map .leaflet-tile-pane img")].some((i) => /World_Imagery/.test(i.src))`;
+  await page.waitFor(sat, 5000, "the satellite tiles");
+  assert.equal(await page.eval(`[...document.querySelectorAll("#map .leaflet-tile-pane img")].some((i) => /tile\\.openstreetmap\\.org/.test(i.src))`), false, "the street map is gone");
+  assert.equal(await page.eval(`document.querySelector('[data-pick="satellite"]').getAttribute("aria-pressed")`), "true");
+  assert.match(await page.eval(`document.querySelector(".lp-live img").src`), /World_Imagery/, "the button shows it too");
+  // Its 3D button (flat until asked): a tilting map over the flat one, with a compass; the button goes back to the
+  // flat map. (Where the browser can't draw it, the buttons are hidden.)
+  await page.waitFor(`!!document.querySelector(".sat3d-btn")`, 5000, "the 3D button");
+  assert.equal(await page.eval(`document.querySelector(".sat3d-btn").textContent + !!document.querySelector(".sat3d-view") + document.querySelector(".sat3d-compass").hidden`), "3Dfalsetrue", "flat to begin with");
+  await page.eval(`document.querySelector(".sat3d-btn").click()`);
+  if (await page.eval(`!document.querySelector(".sat3d-ctl").hidden`)) {
+    assert.ok(await page.eval(`!!document.querySelector("#map.sat3d .sat3d-view canvas") && !document.querySelector(".sat3d-compass").hidden`), "the 3D view is over the map, with the compass");
+    assert.equal(await page.eval(`document.querySelector(".sat3d-btn").textContent + localStorage.getItem("trip-planner-sat-3d")`), "2D1");
+    if (process.env.E2E_SHOTS) await page.screenshot(`${process.env.E2E_SHOTS}/map-satellite-3d.png`, ".map-wrap");
+    await page.eval(`document.querySelector(".sat3d-btn").click()`);
+    assert.equal(await page.eval(`!!document.querySelector(".sat3d-view") || document.querySelector("#map").classList.contains("sat3d")`), false, "the flat map again");
+    assert.equal(await page.eval(`document.querySelector(".sat3d-btn").textContent + localStorage.getItem("trip-planner-sat-3d")`), "3D0");
+  }
+  if (process.env.E2E_SHOTS) await page.screenshot(`${process.env.E2E_SHOTS}/map-satellite.png`, ".map-wrap");
+  // Zoomed in somewhere with no photos of its own: when Esri's picture there was taken.
+  await page.eval(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); planner.map().setView([30.0444, 31.2357], 16, { animate: false }); 0`);
+  await page.waitFor(`/January 2026 · 34 cm per pixel/.test(document.querySelector(".sat-note")?.textContent || "")`, 5000, "the picture's date");
+  assert.deepEqual(await page.eval(`[...new Set(window.__e2e.tiles)]`), ["esri"], "only Esri's pictures asked for there");
+  // In a country that publishes its own photos: those and not Esri's as well (each tile from one source), credited
+  // while it's in view.
+  await page.eval(`window.__e2e.tiles = []; planner.map().setView([35.0116, 135.7681], 16, { animate: false }); 0`);
+  await page.waitFor(`/Aerial photos of Japan · GSI Japan/.test(document.querySelector(".sat-note")?.textContent || "")`, 5000, "Japan's photos");
+  assert.deepEqual(await page.eval(`[...new Set(window.__e2e.tiles)]`), ["gsi"], "Japan's photos only, not Esri's underneath");
+  assert.match(await page.eval(`document.querySelector("#map .leaflet-control-attribution").textContent`), /GSI Japan/);
+  // Settings → Map → Satellite pictures → Newest: Esri's pictures there too, with their date, at once.
+  try {
+    await page.eval(`window.__e2e.tiles = []; document.querySelector("#settingsBtn").click()`);
+    await page.waitFor(`!!document.querySelector('.set-tab[data-tab="map"]')`, 10000, "the settings");
+    await page.eval(`document.querySelector('.set-tab[data-tab="map"]').click()`);
+    await page.waitFor(`!!document.querySelector('[data-app="satPhotos"][data-v="new"]')`, 10000, "the satellite setting");
+    await page.eval(`document.querySelector('[data-app="satPhotos"][data-v="new"]').click()`);
+    await page.waitFor(`/January 2026 · 34 cm per pixel/.test(document.querySelector(".sat-note")?.textContent || "")`, 5000, "the newest pictures in Japan");
+    assert.deepEqual(await page.eval(`[...new Set(window.__e2e.tiles)]`), ["esri"], "Japan's photos not asked for any more");
+    assert.doesNotMatch(await page.eval(`document.querySelector("#map .leaflet-control-attribution").textContent`), /GSI Japan/);
+    await page.eval(`document.querySelector("#settingsDialog").close()`);
+  } finally {
+    await page.eval(`fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ app: { satPhotos: "sharp" } }) })`);
+  }
+  // Zoomed out: one worldwide picture, no line and no country's credit.
+  await page.eval(`planner.map().setView([35.0116, 135.7681], 6, { animate: false }); 0`);
+  await page.waitFor(`document.querySelector(".sat-note").hidden && !/GSI/.test(document.querySelector("#map .leaflet-control-attribution").textContent)`, 5000, "the line gone when zoomed out");
+  await page.eval(`location.reload()`).catch(() => {});
+  await page.waitFor(`document.readyState === 'complete' && !!window.planner`);
+  await page.waitFor(sat, 5000, "satellite again after a reload");
+  // And back to the street map.
+  await page.eval(`document.querySelector(".lp-btn").click()`);
+  await page.waitFor(`!!document.querySelector('.lp-panel [data-pick="local"]')`);
+  await page.eval(`document.querySelector('[data-pick="local"]').click()`);
+  await page.waitFor(`!document.querySelector("#map").classList.contains("satellite") && [...document.querySelectorAll("#map .leaflet-tile-pane img")].some((i) => /tile\\.openstreetmap\\.org/.test(i.src))`);
 });
 
 test("a stay can be put on its exact spot by hand, and back on its address", async () => {
@@ -576,6 +671,7 @@ test("links in the app's own window go to the default browser", async () => {
   await page.waitFor("document.readyState === 'complete' && !!window.planner");
   await trip(PADUA_MILANO);
   await page.eval(`planner.applyState({ ...planner.state(), itinerary: { summary: "", totalEstimatedCost: 0, days: [day("2027-09-14", "Padua", [stop("15:00", "Cappella degli Scrovegni")])] } })`);
+  // (A stop that isn't on the map: its name is the link into the maps app.)
   await page.eval(`document.querySelector(".item .name a").click()`);
   await page.waitFor(`window.__e2e.open.length === 1`);
   assert.match(await page.eval(`window.__e2e.open[0]`), /^https:\/\/www\.google\.com\/maps\/search\/\?api=1&query=Cappella/);
@@ -1452,6 +1548,70 @@ test("the chat can ask with answers to pick from; the one picked is sent as the 
   await page.eval(`document.querySelector("#cpClose").click(); window.__e2e.companion = null`);
 });
 
+test("the map's search: nearby suggestions, a kind of place in view as pins and a list in the sidebar, and the last searches", async () => {
+  await page.eval(`planner.map().setView([53.8655, 10.6866], 14, { animate: false }); 0`);
+  const hall = { lat: 53.8653, lng: 10.6855, name: "Stadtverwaltung", label: "Stadtverwaltung, Lübeck, Germany", country: "Germany", cc: "de", kind: "townhall", type: "Town hall", address: "Marktplatz 1", id: "N1" };
+  const office = { lat: 53.8600, lng: 10.6810, name: "Kreisverwaltung", label: "Kreisverwaltung, Lübeck, Germany", country: "Germany", cc: "de", kind: "townhall", type: "Town hall", id: "N2" };
+  const full = { ...hall, hours: "Mo,We 08:00-18:00", open: { now: false, until: "08:00", day: "Mon" }, website: "https://example.com/hall", facts: ["Wheelchair access"] };
+  await page.eval(`window.__e2e.suggest = [{ lat: 53.88, lng: 10.76, name: "Rathaus", label: "Rathaus, Nordhof, Germany", country: "Germany", cc: "de", kind: "building" }];
+    window.__e2e.area = (what, q, ids) => what === "kinds" ? ${JSON.stringify([hall, office])} : what === "details" ? [${JSON.stringify(full)}] : [];
+    window.__e2e.place = { hit: ${JSON.stringify(full)}, pictures: "on", about: { text: "The town hall on the main square.", url: "https://en.wikipedia.org/wiki/Example", title: "Town hall" },
+      picture: { url: "data:image/gif;base64,R0lGODlhAQABAAAAACw=", page: "https://commons.wikimedia.org/wiki/File:Example.jpg", title: "Town hall", author: "Someone", licence: "CC BY-SA 4.0" }, photos: [] }`);
+  const type = (t) => page.eval(`(() => { const i = document.querySelector("#mapSearch input"); i.focus(); i.value = ${JSON.stringify(t)}; i.dispatchEvent(new Event("input")); })()`);
+  const key = (k) => page.eval(`document.querySelector("#mapSearch input").dispatchEvent(new KeyboardEvent("keydown", { key: ${JSON.stringify(k)}, bubbles: true }))`);
+  // The map has no zoom buttons: the search is at its left edge.
+  assert.equal(await page.eval(`document.querySelectorAll("#map .leaflet-control-zoom").length`), 0);
+  // As they type: the kind of place it means first, then the places of that name with how far they are.
+  await type("rathaus");
+  await page.waitFor(`!!document.querySelector("#mapSearch ul li[data-r]")`, 5000, "the suggestions");
+  assert.match(await page.eval(`document.querySelector("#mapSearch li[data-area]").textContent`), /Town halls.*search in this area/);
+  assert.match(await page.eval(`document.querySelector("#mapSearch li[data-r] small").textContent`), /^\d+(\.\d)? km$/);
+  // Enter: the town halls in view, as red dots and as a list in the sidebar that stays open; their details come after.
+  await key("Enter");
+  await page.waitFor(`document.querySelectorAll("#mapSearch .ps-cards li").length === 2 && !!document.querySelector("#mapSearch .ps-hours")`, 5000, "the results with their details");
+  assert.equal(await page.eval(`document.querySelectorAll("#map .ps-pin .ps-dot").length`), 2);
+  assert.match(await page.eval(`document.querySelector("#mapSearch .ps-count").textContent`), /2 · Town halls/);
+  const first = await page.eval(`document.querySelector("#mapSearch .ps-cards li").textContent.replace(/\\s+/g, " ")`);
+  assert.match(first, /Stadtverwaltung\s*Town hall · Marktplatz 1\s*Closed · Opens 08:00 Mon\s*Wheelchair access/);
+  assert.equal(await page.eval(`document.querySelector("#mapSearch .ps-cards li a.ps-act").href`), "https://example.com/hall");
+  assert.deepEqual(await page.eval(`[document.querySelector("#mapSearch .ps-panel").hidden, document.querySelector("#mapSearch").classList.contains("open")]`), [false, true]);
+  // A card pointed at lights its pin (the dot becomes a drop pin).
+  await page.eval(`document.querySelector("#mapSearch .ps-cards li").dispatchEvent(new MouseEvent("mouseover", { bubbles: true }))`);
+  assert.equal(await page.eval(`document.querySelectorAll("#map .ps-pin.on").length`), 1);
+  if (process.env.E2E_SHOTS) await page.screenshot(`${process.env.E2E_SHOTS}/map-search.png`);
+  // Clicked: the place panel takes the list's place, with what's known about the place, its picture and the add form.
+  await page.eval(`document.querySelector("#mapSearch .ps-cards li").click()`);
+  await page.waitFor(`!!document.querySelector("#mapSearch .plc [data-to-add]") && !!document.querySelector("#mapSearch .plc [data-hero] img")`, 5000, "the place panel with its picture");
+  assert.deepEqual(await page.eval(`[document.querySelector(".plc [data-title]").textContent, document.querySelector(".plc [data-sub]").textContent, document.querySelector(".plc [data-open]").textContent, document.querySelector(".plc [data-site]").href,
+    document.querySelector(".plc [data-about]").textContent.includes("main square"), document.querySelector(".plc [data-hero] a").textContent, document.querySelector("#mapSearch .ps-panel").hidden, window.__e2e.placeAsked.at(-1).id]`),
+  ["Stadtverwaltung", "Town hall · Marktplatz 1", "Closed · Opens 08:00 Mon", "https://example.com/hall", true, "Someone · CC BY-SA 4.0", true, "N1"]);
+  assert.deepEqual(await page.eval(`[document.querySelectorAll("#map .ps-pin.picked").length, document.querySelectorAll("#map .ps-pin").length, document.querySelectorAll(".leaflet-popup").length]`), [1, 2, 0]);
+  if (process.env.E2E_SHOTS) await page.screenshot(`${process.env.E2E_SHOTS}/map-place.png`);
+  // Back: the list again, nothing picked.
+  // (The place's name is in the field meanwhile; the arrow at its left goes back.)
+  assert.equal(await page.eval(`document.querySelector("#mapSearch input").value`), "Stadtverwaltung");
+  await page.eval(`document.querySelector("#mapSearch .ps-backbtn").click()`);
+  assert.equal(await page.eval(`document.querySelector("#mapSearch input").value`), "rathaus");
+  assert.deepEqual(await page.eval(`[document.querySelector("#mapSearch .ps-panel").hidden, document.querySelector("#mapSearch .ps-place").hidden, document.querySelectorAll("#map .ps-pin.picked").length]`), [false, true, 0]);
+  // A click on the map opens the panel for that spot, with its own pin; adding it makes it a must-see place and closes the panel.
+  await page.eval(`window.__e2e.reverse = { name: "Old Tower", label: "Old Tower, Turmgasse, Lübeck, Germany", short: "Turmgasse, Lübeck, Germany", city: "Lübeck", cc: "de", id: "W7", kind: "attraction",
+      options: [{ name: "Old Tower", level: "place", id: "W7", kind: "attraction" }, { name: "Lübeck", level: "town" }] };
+    window.__e2e.place = { photos: [], pictures: "off" };
+    planner.map().setZoom(17, { animate: false }); planner.map().fire("click", { latlng: planner.map().getCenter() }); 0`);
+  await page.waitFor(`document.querySelector(".plc [data-title]")?.textContent === "Old Tower"`, 5000, "the clicked spot's panel");
+  assert.deepEqual(await page.eval(`[document.querySelectorAll("#map .ps-pin.picked").length, document.querySelectorAll(".plc [data-options] button").length, !document.querySelector(".plc [data-pics-on]").hidden, window.__e2e.placeAsked.at(-1).id]`), [1, 2, true, "W7"]);
+  await page.eval(`document.querySelector(".plc [data-to-add]").click()`);
+  assert.equal(await page.eval(`document.querySelector(".add-dialog[open] [name=placeName]").value`), "Old Tower");
+  await page.eval(`document.querySelector(".add-dialog[open] .add-form").requestSubmit()`);
+  await page.waitFor(`planner.state().customPlaces.some((p) => p.title === "Old Tower")`, 5000, "the place added");
+  assert.deepEqual(await page.eval(`[document.querySelector("#mapSearch .ps-place").hidden, document.querySelector("#mapSearch .ps-panel").hidden]`), [true, false]);
+  // Cleared: the pins go; the empty field offers the search again, and the common kinds of place.
+  await page.eval(`document.querySelector("#mapSearch .ps-clear").click(); document.querySelector("#mapSearch input").dispatchEvent(new Event("focus")); 0`);
+  assert.deepEqual(await page.eval(`[document.querySelectorAll("#map .ps-pin").length, document.querySelector("#mapSearch li[data-recent] b").textContent, document.querySelectorAll("#mapSearch .ps-kinds button").length > 4, document.querySelector("#mapSearch").classList.contains("open")]`), [0, "rathaus", true, false]);
+  await page.eval(`document.querySelector("#mapSearch li[data-recent]").click()`);
+  await page.waitFor(`document.querySelectorAll("#map .ps-pin").length === 2`, 5000, "the search done again");
+});
+
 test("no errors in the page", () => {
   assert.deepEqual(page.errors, []);
 });
@@ -1545,9 +1705,9 @@ test("the journal: written in the phone file (travelers named and parts set ther
   assert.equal(await page.eval(`${doc}.querySelector("[data-journal-send]").hidden`), false, "not in the app yet");
   // An expense: the trip has no names, so the sheet asks for them first; then who paid and each one's part.
   await page.eval(`${doc}.querySelector("#vToday [data-other]").click()`);
-  await page.waitFor(`${doc}.querySelectorAll(".ph-sheet[open] [data-name]").length === 2`, 3000, "a name field per traveler");
+  await page.waitFor(`${doc}.querySelectorAll(".ph-sheet[open] [data-name]").length === 1`, 3000, "the names field");
   assert.equal(await page.eval(`!!${doc}.querySelector(".ph-sheet form").paidBy`), false);
-  await page.eval(`(() => { const n = ${doc}.querySelectorAll(".ph-sheet [data-name]"); n[0].value = "Mia"; n[1].value = "Tom"; ${doc}.querySelector(".ph-sheet [data-names]").click(); })()`);
+  await page.eval(`(() => { ${doc}.querySelector(".ph-sheet [data-name]").value = "Mia, Tom";${doc}.querySelector(".ph-sheet [data-names]").click(); })()`);
   await page.waitFor(`!!${doc}.querySelector(".ph-sheet[open] form")?.paidBy`, 3000, "who paid, once they have names");
   await page.eval(`(() => { const f = ${doc}.querySelector(".ph-sheet form"); f.what.value = "Lunch"; f.amount.value = "30"; f.amount.dispatchEvent(new Event("input")); f.paidBy.value = "Mia"; f.paidBy.dispatchEvent(new Event("change"));
     const s = f.querySelector('[data-share="Tom"]'); s.value = "10"; s.dispatchEvent(new Event("input")); })()`);

@@ -14,15 +14,38 @@ export interface GeoHit {
   names?: string[];
   /** An address searched for whose house or block number wasn't found: this is the street or area it's in. */
   near?: boolean;
+  // ---- A result of the map search's "in this area", where OpenStreetMap says more about the place ----
+  /** What it is, in words: "Fast food", "Town hall". */
+  type?: string;
+  /** Its street and number. */
+  address?: string;
+  /** Its opening hours as OpenStreetMap has them. */
+  hours?: string;
+  /** Whether it's open right now there, and when that changes ("20:00", with the weekday when it isn't today). */
+  open?: { now: boolean; until?: string; day?: string };
+  /** Its hours on each of the next seven days, today first ("09:30–17:00", "Closed"), and the rules for other times of
+   *  the year as OpenStreetMap has them ("Oct-Apr 09:30-17:00"). Only for a place looked at on its own. */
+  week?: { day: string; hours: string }[];
+  rules?: string[];
+  phone?: string;
+  /** Short facts: "Burger", "Takeaway", "Drive-through", "Wheelchair access". */
+  facts?: string[];
+  /** The OpenStreetMap object it is ("N123"), so its details find it again. */
+  id?: string;
 }
 
 export interface ReverseHit {
   name: string;
   label: string;
-  options: { name: string; level: "place" | "area" | "town" }[];
+  /** What the spot can be taken as: the thing there, what it lies in (a castle's grounds, a park), the area, the town.
+   *  Those that are OpenStreetMap objects of their own say which ("W123") and what kind, so their details can be shown. */
+  options: { name: string; level: "place" | "area" | "town"; id?: string; kind?: string }[];
   short: string;
   city: string;
   cc: string;
+  /** The OpenStreetMap object the nearest named thing is ("N123"), and what kind of thing ("restaurant"). */
+  id?: string;
+  kind?: string;
 }
 
 export interface GeoQuery {

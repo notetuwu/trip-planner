@@ -49,8 +49,13 @@ function paint(gl: GlMap, id: string, prop: string, value: string) {
   try { gl.setPaintProperty(id, prop, value); } catch { /* not in this style */ }
 }
 
-/** Name labels in English, OpenStreetMap's colours, road-number shields hidden (they clutter the map), nothing 3D. */
-function restyle(gl: GlMap) {
+/** The layers that name or mark places (towns, shops, sights, peaks, airports): what the blank map leaves out, so the
+ *  map's own place markers are the only ones. Streets and waters keep their names. */
+const PLACES = new Set(["place", "poi", "mountain_peak", "aerodrome_label", "park"]);
+
+/** Name labels in English, OpenStreetMap's colours, road-number shields hidden (they clutter the map), nothing 3D.
+ *  `blank`: without the names and icons of places. */
+function restyle(gl: GlMap, blank = false) {
   for (const layer of gl.getStyle().layers) {
     const id = layer.id;
     if (layer.type === "fill-extrusion") { gl.setLayoutProperty(id, "visibility", "none"); continue; }
@@ -62,7 +67,7 @@ function restyle(gl: GlMap) {
     }
     if (layer.type === "line" && /railway/.test(id) && !/hatching/.test(id)) paint(gl, id, "line-color", "#999999");
     if (layer.type !== "symbol") continue;
-    if (/shield/.test(id)) { gl.setLayoutProperty(id, "visibility", "none"); continue; }
+    if (/shield/.test(id) || (blank && PLACES.has(String((layer as { "source-layer"?: string })["source-layer"] || "")))) { gl.setLayoutProperty(id, "visibility", "none"); continue; }
     const text = gl.getLayoutProperty(id, "text-field");
     if (text && JSON.stringify(text).includes("name")) gl.setLayoutProperty(id, "text-field", ENGLISH as never);
   }
@@ -80,8 +85,9 @@ export function englishUnavailable(): string {
 
 const UNREACHABLE = "The English map's server (tiles.openfreemap.org) can't be reached from this browser. A blocker or the browser's tracking protection may be stopping it; allow that site, or use the local names.";
 
-/** The English map. `failed` is told (once) when its map server can't be reached, so the caller can go back. */
-export function englishLayer(failed?: (why: string) => void): L.Layer {
+/** The English map. `failed` is told (once) when its map server can't be reached, so the caller can go back.
+ *  `blank`: the blank map, the same drawing without the names and icons of places. */
+export function englishLayer(failed?: (why: string) => void, blank = false): L.Layer {
   const why = englishUnavailable();
   if (why) throw new Error(why);
   const layer = maplibreGL({
@@ -91,7 +97,7 @@ export function englishLayer(failed?: (why: string) => void): L.Layer {
   let told = false;
   layer.on("add", () => {
     const gl = layer.getMaplibreMap();
-    if (gl.isStyleLoaded()) restyle(gl); else gl.once("load", () => restyle(gl));
+    if (gl.isStyleLoaded()) restyle(gl, blank); else gl.once("load", () => restyle(gl, blank));
     // The style or its tiles' description not coming at all (not one tile missing): nothing could be drawn.
     gl.on("error", (e: { error?: { message?: string; url?: string } }) => {
       const msg = String(e.error?.message || ""), url = String(e.error?.url || msg);

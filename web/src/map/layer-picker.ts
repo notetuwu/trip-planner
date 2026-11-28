@@ -11,8 +11,9 @@ import { setStayLines, stayLinesOn } from "./draw-stays";
 import { isPhotosOn, onPhotosChange, photosState, setPhotosOn } from "./photos";
 import { drawMap } from "./draw";
 import { openPhotosView } from "../itinerary/photos-view";
+import { blankOn, poisOn, setBlankOn, setPoisOn } from "./poi-setting";
 
-export type Labels = "local" | "english";
+export type Labels = "local" | "english" | "satellite";
 
 // ---- Thumbnails: a little transit-map scene (72 × 52) for each choice, with a badge for the mode. ----------------------
 const W = 72, H = 52;
@@ -32,6 +33,13 @@ const label = (x: number, y: number, text: string, size: number, weight = 600) =
 const THUMBS: Record<LineKind | Labels, () => string> = {
   local: () => `${ground()}${label(4, 15, "東京", 12, 700)}${label(27, 34, "新宿", 8)}${label(4, 48, "渋谷", 8)}`,
   english: () => `${ground()}${label(4, 15, "Tokyo", 11, 700)}${label(27, 34, "Shinjuku", 7.5)}${label(4, 48, "Shibuya", 7.5)}`,
+  // From above: fields and woods, a river, a road through a village.
+  satellite: () => `<rect width="${W}" height="${H}" fill="#4d6b3c"/>
+    <path d="M0 0 H30 L22 20 H0 Z" fill="#6f8a45"/><path d="M30 0 H52 L46 16 L24 16 Z" fill="#8a8f52"/><path d="M0 22 H21 L16 40 H0 Z" fill="#3f5c33"/>
+    <path d="M48 20 H72 V40 H44 Z" fill="#7a9150"/><path d="M0 42 H18 L24 52 H0 Z" fill="#9a9a62"/><path d="M54 0 H72 V18 H50 Z" fill="#2f4a2b"/>
+    <path d="M-2 34 C 14 26, 26 44, 40 36 S 60 22, 74 30" stroke="#2c5a6e" stroke-width="5" fill="none"/>
+    <path d="M34 0 L28 52" stroke="#b9b4a6" stroke-width="1.6"/>
+    ${[[36, 20], [41, 23], [37, 27], [43, 29], [33, 24]].map(([x, y]) => `<rect x="${x}" y="${y}" width="3.4" height="2.8" fill="#d8d2c4"/>`).join("")}`,
   // A bus route around the blocks, stopping along the way.
   bus: () => `${ground()}${line("M0 38 H24 V18 H50 V38 H72", "#2b7bd6")}${station(10, 38, "#2b7bd6")}${station(24, 28, "#2b7bd6")}${station(37, 18, "#2b7bd6")}${station(50, 28, "#2b7bd6")}${station(64, 38, "#2b7bd6")}`,
   // Two tram lines on the streets, meeting at a stop.
@@ -58,6 +66,11 @@ const ROUTES_THUMB = () => `${ground()}${line("M8 42 L 22 30", "#1e88e5", 2.6).r
 /** Saved places: dots from the place lists, a starred must-see among them. */
 const PLACES_THUMB = () => `${ground()}${[[12, 12], [30, 44], [46, 24], [60, 40], [18, 32], [56, 10]].map(([x, y]) => `<circle cx="${x}" cy="${y}" r="3.2" fill="#8e24aa" stroke="#fff" stroke-width="1.2"/>`).join("")}
   <path d="M36 9 l2.2 4.6 5 .6 -3.7 3.4 1 5 -4.5 -2.5 -4.5 2.5 1 -5 -3.7 -3.4 5 -.6 z" fill="#f9a825" stroke="#fff" stroke-width=".8"/>`;
+/** The map with nothing named on it. */
+const BLANK_THUMB = () => ground({ water: true });
+/** The map's own places as markers: a few coloured discs with their names (poi-layer.ts). */
+const MARKERS_THUMB = () => `${ground()}${([[14, 14, "#f08a24", "Café"], [40, 30, "#17a3b3", "Museum"], [20, 42, "#3fa35c", "Park"]] as [number, number, string, string][])
+  .map(([x, y, c, t]) => `<circle cx="${x}" cy="${y}" r="5" fill="${c}" stroke="#fff" stroke-width="1.3"/><text x="${x + 7}" y="${y + 2.6}" font-size="7.5" font-weight="700" fill="${c}" stroke="#f1eee8" stroke-width="2.2" paint-order="stroke">${t}</text>`).join("")}`;
 /** A checkbox above the map is on. */
 const box2 = (sel: string) => !!document.querySelector<HTMLInputElement>(sel)?.checked;
 /** Photos: two snapshots pinned on the map, one with a count. */
@@ -68,7 +81,7 @@ const PHOTOS_THUMB = () => `${ground()}
 const svg = (inner: string) => `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" aria-hidden="true">${inner}</svg>`;
 
 /** The button's picture: the map itself where it's looking (a few tiles, a little further out), like Google's square. */
-function liveMap(map: L.Map, size: number) {
+function liveMap(map: L.Map, size: number, sat: boolean) {
   const z = Math.max(2, Math.min(17, Math.round(map.getZoom()) - 2)), n = 2 ** z, c = map.getCenter();
   const lat = (Math.max(-85, Math.min(85, c.lat)) * Math.PI) / 180;
   const x = ((c.lng + 180) / 360) * n, y = ((1 - Math.log(Math.tan(lat) + 1 / Math.cos(lat)) / Math.PI) / 2) * n;
@@ -78,9 +91,10 @@ function liveMap(map: L.Map, size: number) {
     const ty = iy + dy;
     if (ty < 0 || ty >= n) continue;
     const tx = (((ix + dx) % n) + n) % n;
-    imgs.push(`<img src="https://tile.openstreetmap.org/${z}/${tx}/${ty}.png" alt="" draggable="false" style="left:${(half - (x - ix) * S + dx * S).toFixed(1)}px;top:${(half - (y - iy) * S + dy * S).toFixed(1)}px;width:${S}px;height:${S}px">`);
+    const src = sat ? `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${ty}/${tx}` : `https://tile.openstreetmap.org/${z}/${tx}/${ty}.png`;
+    imgs.push(`<img src="${src}" alt="" draggable="false" style="left:${(half - (x - ix) * S + dx * S).toFixed(1)}px;top:${(half - (y - iy) * S + dy * S).toFixed(1)}px;width:${S}px;height:${S}px">`);
   }
-  return `<span class="lp-live">${imgs.join("")}</span>`;
+  return `<span class="lp-live${sat ? " sat" : ""}">${imgs.join("")}</span>`;
 }
 
 // ---- The button and the panel. ---------------------------------------------------------------------------------------
@@ -127,7 +141,7 @@ export function initLayerPicker(map: L.Map, labels: { get: () => Labels; set: (l
   };
   const buttonInner = () => {
     const shown = LINE_KINDS.filter((k) => isLineOn(k.k));
-    return `${liveMap(map, 72)}${shown.length ? `<span class="lp-on">${shown.map((k) => `<i style="--c:${k.colour}"></i>`).join("")}</span>` : ""}<span class="lp-name">${icon("layers")} Layers</span>`;
+    return `${liveMap(map, 72, labels.get() === "satellite")}${shown.length ? `<span class="lp-on">${shown.map((k) => `<i style="--c:${k.colour}"></i>`).join("")}</span>` : ""}<span class="lp-name">${icon("layers")} Layers</span>`;
   };
 
   const render = () => {
@@ -136,7 +150,7 @@ export function initLayerPicker(map: L.Map, labels: { get: () => Labels; set: (l
     box.innerHTML = `<button type="button" class="lp-btn${t.loading ? " loading" : ""}" aria-expanded="${open}" title="Map style and transport lines">${buttonInner()}</button>
       ${open ? `<div class="lp-panel" role="dialog" aria-label="Map layers">
         <h4>Map</h4>
-        <div class="lp-grid">${tile("local", THUMBS.local(), "Local names", lab === "local")}${tile("english", THUMBS.english(), "English names", lab === "english")}</div>
+        <div class="lp-grid">${tile("local", THUMBS.local(), "Local names", lab === "local")}${tile("english", THUMBS.english(), "English names", lab === "english")}${tile("satellite", THUMBS.satellite(), "Satellite", lab === "satellite")}${tile("blank", BLANK_THUMB(), "Blank", blankOn())}${tile("markers", MARKERS_THUMB(), "Place markers", poisOn())}</div>
         <h4>Your trip</h4>
         <div class="lp-grid">${tile("stays", STAY_THUMB(), "Stay lines", stayLinesOn())}${tile("routes", ROUTES_THUMB(), "Day routes", box2("#showRoutes"))}${tile("places", PLACES_THUMB(), "Saved places", box2("#showPlaces"))}</div>
         <h4>Photos</h4>
@@ -172,7 +186,10 @@ export function initLayerPicker(map: L.Map, labels: { get: () => Labels; set: (l
     box.querySelectorAll<HTMLButtonElement>("[data-pick]").forEach((b) => {
       b.onclick = () => {
         const k = b.dataset.pick!;
-        if (k === "local" || k === "english") labels.set(k);
+        if (k === "local" || k === "english" || k === "satellite") labels.set(k);
+        // (Blank: whichever map shows, without the place names it comes with.)
+        else if (k === "blank") setBlankOn(!blankOn());
+        else if (k === "markers") setPoisOn(!poisOn());
         else if (k === "stays") { setStayLines(!stayLinesOn()); drawMap(); }
         else if (k === "photos") setPhotosOn(!isPhotosOn());
         // The same switches as the Places and Routes boxes above the map (kept in step: this flips the box).

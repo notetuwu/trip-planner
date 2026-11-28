@@ -16,9 +16,11 @@ const GROUPS: { title: string; ico: IconName; intro: string; items: Credit[] }[]
       { name: "Photon by Komoot", url: "https://photon.komoot.io", what: "Place search when Nominatim doesn't find a name" },
       { name: "Overpass API", url: "https://overpass-api.de", what: "Sights and restaurants near your stays (also the private.coffee and VK Maps servers)" },
       { name: "OpenFreeMap and OpenMapTiles", url: "https://openfreemap.org", what: "The map with English place names", licence: "© OpenMapTiles, data © OpenStreetMap contributors" },
-      { name: "Esri", url: "https://www.esri.com", what: "The map in the phone file", licence: "Tiles © Esri" },
+      { name: "Esri", url: "https://www.esri.com", what: "The satellite map, and the map in the phone file", licence: "Tiles © Esri, Maxar, Earthstar Geographics" },
+      { name: "National mapping agencies", url: "https://maps.gsi.go.jp/development/ichiran.html", what: "Sharper aerial photos on the satellite map in Japan (GSI), France (IGN), Spain (IGN, PNOA), Belgium (NGI), Luxembourg (geoportail.lu), Slovakia (ÚGKK), Estonia (Maa-amet), Taiwan (NLSC), South Tyrol, Emilia-Romagna and eleven German states (their surveying offices); each is credited on the map while in view", licence: "© the agencies, open licences" },
+      { name: "Mapzen Terrain Tiles", url: "https://registry.opendata.aws/terrain-tiles/", what: "The heights of the land, for the satellite map in 3D", licence: "Open data on AWS; from SRTM, GMTED, national surveys and others" },
       { name: "Leaflet", url: "https://leafletjs.com", what: "Showing the maps", licence: "BSD 2-Clause" },
-      { name: "MapLibre GL", url: "https://maplibre.org", what: "Drawing the English-names map", licence: "BSD 3-Clause" },
+      { name: "MapLibre GL", url: "https://maplibre.org", what: "Drawing the English-names map and the satellite map in 3D", licence: "BSD 3-Clause" },
     ],
   },
   {

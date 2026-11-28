@@ -37,8 +37,9 @@ It plans with **Claude** through your own [Claude Code](https://claude.com/claud
 
 **The map**
 - Walking, cycling and driving legs follow real paths and roads; trains, trams, metros, buses, boats and cable cars follow their routes.
-- Search places, streets and stations as in a maps app, or everything of a kind in view ("McDonald's in this area", toilets, ramen), and add what you find.
-- Place names in the local language or in English. The **Layers** button switches your stays, routes, saved places and photos, and (switched on in Settings) every transport line from OpenStreetMap.
+- Search places, streets and stations as in a maps app, nearby ones first, or everything of a kind in view ("McDonald's", toilets, ramen, "vegetarian restaurant", "Rathaus"): red markers on the map and a sidebar of results with addresses, opening hours and websites. A result, or any spot clicked on the map, opens a place panel with what it is, when it's open, a picture and a few words from Wikipedia (when pictures are switched on), and the form to add it to the trip.
+- Places on the map itself are markers to click, coloured by kind, with more of them the closer you zoom; countries, states and towns are clickable too and show their outline. A station's panel lists the lines that stop there, and a line shows all its stops.
+- Place names in the local language or in English, a satellite map, or either one blank with only the markers' names. The **Layers** button switches these, your stays, routes, saved places and photos, and (switched on in Settings) every transport line from OpenStreetMap.
 - Hide any of the columns, give the map the whole window, or use it on a phone one section at a time.
 
 **Photos**
@@ -136,7 +137,7 @@ The app runs locally but calls these public services, free or with your own free
 
 - [Nominatim](https://nominatim.org) and [Photon](https://photon.komoot.io): finding places. [Overpass API](https://overpass-api.de): sights and restaurants around each stay.
 - [OSRM](https://project-osrm.org) and [FOSSGIS routing](https://routing.openstreetmap.de): walking, cycling and driving routes. [Transitous](https://transitous.org): public transport routes and timetables.
-- [OpenStreetMap](https://www.openstreetmap.org) and [OpenFreeMap](https://openfreemap.org) tiles; Esri World Street Map in the phone file.
+- [OpenStreetMap](https://www.openstreetmap.org) and [OpenFreeMap](https://openfreemap.org) tiles; Esri World Imagery for the satellite map (in 3D over Mapzen Terrain Tiles), Esri World Street Map in the phone file.
 - [Nager.Date](https://date.nager.at): public holidays. [Open-Meteo](https://open-meteo.com): weather. [Wikipedia, Wikivoyage and Wikidata](https://www.wikimedia.org): research when no web search is set up.
 - [Frankfurter](https://frankfurter.dev): exchange rates. [fuel-prices.eu](https://www.fuel-prices.eu), [Natural Resources Canada](https://natural-resources.canada.ca), the [Australian Institute of Petroleum](https://aip.com.au) and the [US EIA](https://www.eia.gov): fuel prices.
 - Optional: [Geoapify](https://www.geoapify.com) (faster place search), Google Drive and Dropbox (sync and photo folders), [Wikimedia Commons](https://commons.wikimedia.org) (pictures in the preview).

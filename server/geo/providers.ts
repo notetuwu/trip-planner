@@ -34,7 +34,7 @@ export function geoapifyHit(f: any): GeoHit {
   return { lat: p.lat ?? f.geometry.coordinates[1], lng: p.lon ?? f.geometry.coordinates[0], name, label: p.formatted || name, country: p.country || "", cc: (p.country_code || "").toLowerCase(), kind: p.result_type || "" };
 }
 
-export async function nominatim(endpoint: "search" | "reverse", params: URLSearchParams): Promise<any> {
+export async function nominatim(endpoint: "search" | "reverse" | "lookup", params: URLSearchParams): Promise<any> {
   await nominatimSlot();
   const res = await fetch(`https://nominatim.openstreetmap.org/${endpoint}?${params}`, { headers: { "User-Agent": USER_AGENT }, signal: AbortSignal.timeout(10_000) });
   if (!res.ok) throw new Error(`Nominatim HTTP ${res.status}`);
@@ -48,11 +48,19 @@ export async function photon(params: URLSearchParams): Promise<any[]> {
   return ((await res.json()) as any).features || [];
 }
 
+/** Photon's places around a point, nearest first (asked by kind of place: osm_tag). */
+export async function photonNear(params: URLSearchParams): Promise<any[]> {
+  await photonSlot();
+  const res = await fetch(`https://photon.komoot.io/reverse?${params}`, { headers: { "User-Agent": USER_AGENT }, signal: AbortSignal.timeout(8_000) });
+  if (!res.ok) throw new Error(`Photon HTTP ${res.status}`);
+  return ((await res.json()) as any).features || [];
+}
+
 export function photonHit(f: any): GeoHit {
   const p = f.properties, [lng, lat] = f.geometry.coordinates;
   const street = p.street && (p.housenumber ? `${p.street} ${p.housenumber}` : p.street);
   const label = [...new Set([p.name, street, p.district || p.locality, p.city || p.county, p.state, p.country].filter(Boolean))].join(", ");
-  return { lat, lng, name: p.name || street || "", label, country: p.country || "", cc: (p.countrycode || "").toLowerCase(), kind: p.osm_value || "" };
+  return { lat, lng, name: p.name || street || "", label, country: p.country || "", cc: (p.countrycode || "").toLowerCase(), kind: p.osm_value || "", ...(p.osm_type && p.osm_id ? { id: `${p.osm_type}${p.osm_id}` } : {}) };
 }
 
 export function nominatimHit(hit: any): GeoHit {

@@ -1,6 +1,7 @@
 // The day chips above the map, selecting a day, and linking itinerary stops with their pins.
 import { revealInSplit } from "../itinerary/split-tabs";
 import { moveTo } from "./move";
+import { openPlacePanel } from "./add";
 import * as L from "leaflet";
 import { legLines, lightLegs } from "./draw-days";
 import { stayLines } from "./draw-stays";
@@ -50,7 +51,9 @@ export function goToStop(lat: number, lng: number, name: string) {
   moveTo(map, [lat, lng], 17);
 }
 
-export function showOnMap(di: number, xi: number) {
+/** The map goes to a stop of the plan and its place panel opens (what's known about the place, pictures, the link into
+ *  the maps app: `mapsUrl`, the stop's own). */
+export function showOnMap(di: number, xi: number, mapsUrl = "") {
   if (!map) return;
   showPane("map");
   // An open popup holds back redraws (so the day switch below wouldn't draw this stop's pin).
@@ -64,8 +67,8 @@ export function showOnMap(di: number, xi: number) {
   // The map is above or below the plan on narrower screens: bring it into view.
   const box = $("#map").getBoundingClientRect();
   if (box.bottom < 60 || box.top > innerHeight - 60) $("#map").scrollIntoView({ behavior: "smooth", block: "center" });
-  map.once("moveend", () => itemMarkers.get(`${di}-${xi}`)?.openPopup());
-  moveTo(map, m.getLatLng(), 15);
+  const stop = state.itinerary?.days[di]?.items[xi];
+  openPlacePanel(m.getLatLng(), { name: (stop?.place || "Stop").replace(/\s*\([^)]*\)/g, "").trim(), pinned: true, go: true, inPlan: true, mapsUrl });
 }
 
 /** The pin whose name is shown because its stop is hovered in the list (only one at a time). */

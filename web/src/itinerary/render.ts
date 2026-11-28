@@ -160,7 +160,13 @@ function wire(out: HTMLElement) {
     toast("Added the journey to the day", () => { day.items = before; save(); renderItinerary(); drawMap(); });
   };
   for (const el of $$<HTMLElement>("[data-pin]", out)) el.onclick = () => { const [d, x] = el.dataset.pin!.split("-"); openPin(+d, +x, el); };
-  for (const el of $$<HTMLElement>("[data-show]", out)) el.onclick = () => { const [d, x] = el.dataset.show!.split("-"); showOnMap(+d, +x); };
+  // A stop's name: the map goes to it and its place panel opens (with a new tab asked for, the link's own way: the maps app).
+  for (const el of $$<HTMLAnchorElement>("a[data-place]", out)) el.onclick = (e) => {
+    if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    const [d, x] = el.dataset.place!.split("-");
+    showOnMap(+d, +x, el.href);
+  };
   for (const el of $$<HTMLElement>("[data-leg-edit]", out)) el.onclick = () => { const [d, x] = el.dataset.legEdit!.split("-"); openStopEdit(+d, +x, "leg"); };
   // The stop's edit window: everything about it at once.
   // (Its own attribute: "data-edit" is where the who-changed-it marks go, see saves/collab.ts.)

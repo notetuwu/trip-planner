@@ -15,7 +15,10 @@ import { placePictures } from "./geo/wiki-photos";
 import { pickFolder } from "./util/pick-folder";
 import { fsCheck, fsList, fsMkdir, fsPlaces } from "./util/fs-browse";
 import { reverseGeocode, searchPlaces } from "./geo/search";
-import { type Box, searchAreaKinds, searchAreaNames } from "./geo/area-search";
+import { placeInfo } from "./geo/place-info";
+import { lineDetails, linesAt, reach } from "./geo/station-lines";
+import { boundaryOf } from "./geo/boundary";
+import { type Box, searchAreaDetails, searchAreaKinds, searchAreaNames } from "./geo/area-search";
 import { adoptCsvFiles, listSummaries } from "./lists/store";
 import { isProvider, keyStatus, loadEnvFile, setKey } from "./keys";
 import { checkTier, geminiKeyChanged, geminiStatus } from "./ai/gemini";
@@ -311,18 +314,49 @@ export async function handleApi(req: Req, res: Res): Promise<boolean> {
       const body = await readJson(req);
       sendJson(res, 200, (Array.isArray(body?.checks) ? body.checks : []).slice(0, 500).map(checkHours));
     }
-    // A chain or a kind of place in the map's view: names at once (what=names), kinds of place when they come (what=kinds).
+    // A chain or a kind of place in the map's view: by name (what=names) and by kind (what=kinds) at once, then what's
+    // known about those found (what=details&ids=N1,W2: opening hours, phone, website), when it comes.
     else if (method === "GET" && path === "/api/search/area") {
       const q = (url.searchParams.get("q") || "").trim();
       const box = ["s", "w", "n", "e"].map((k) => Number(url.searchParams.get(k))) as Box;
-      try { sendJson(res, 200, await (url.searchParams.get("what") === "kinds" ? searchAreaKinds : searchAreaNames)(q, box)); }
+      const what = url.searchParams.get("what");
+      try {
+        sendJson(res, 200, what === "details" ? await searchAreaDetails(q, box, (url.searchParams.get("ids") || "").split(",").filter(Boolean))
+          : await (what === "kinds" ? searchAreaKinds : searchAreaNames)(q, box));
+      }
       catch (e) { sendJson(res, 400, { error: errMsg(e) }); }
+    }
+    // One place for the map's place panel: its details, and (when switched on in Settings) words and pictures from Wikimedia.
+    else if (method === "GET" && path === "/api/place") {
+      const p = url.searchParams, lat = Number(p.get("lat")), lng = Number(p.get("lng")), id = p.get("id") || "";
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) sendJson(res, 400, { error: "Not a place on the map" });
+      else sendJson(res, 200, await placeInfo({ ...(/^[NWR]\d+$/.test(id) ? { id } : {}), name: (p.get("name") || "").slice(0, 120), lat, lng, cc: (p.get("cc") || "").slice(0, 2), city: (p.get("city") || "").slice(0, 80), find: p.get("find") === "1", wide: p.get("wide") === "1", km: Math.min(4000, Number(p.get("km")) || 0) }, !!readSettings().app.placePictures));
+    }
+    // The outline of a country, state or town whose name was clicked on the map ({} when there's none).
+    else if (method === "GET" && path === "/api/boundary") {
+      const p = url.searchParams;
+      try { sendJson(res, 200, (await boundaryOf((p.get("name") || "").slice(0, 120), Number(p.get("lat")), Number(p.get("lng")), (p.get("kind") || "").slice(0, 20))) || {}); }
+      catch (e) { sendJson(res, 502, { error: errMsg(e) }); }
+    }
+    // A station's lines, and one line with all its stops, for the map's place panel (asked of OpenStreetMap as it's looked at).
+    else if (method === "GET" && path === "/api/station/lines") {
+      try { sendJson(res, 200, await linesAt(Number(url.searchParams.get("lat")), Number(url.searchParams.get("lng")), reach(url.searchParams.get("kind") || ""))); }
+      catch (e) { sendJson(res, 502, { error: errMsg(e) }); }
+    }
+    else if (method === "GET" && path === "/api/station/line") {
+      try { sendJson(res, 200, await lineDetails(Number(url.searchParams.get("id")))); }
+      catch (e) { sendJson(res, 502, { error: errMsg(e) }); }
     }
     else if (method === "GET" && path === "/api/search") {
       const q = (url.searchParams.get("q") || "").trim();
       const num = (k: string) => (url.searchParams.has(k) ? +url.searchParams.get(k)! : NaN);
       if (!q) sendJson(res, 400, { error: "Type a place name" });
-      else sendJson(res, 200, await searchPlaces(q, num("lat"), num("lng"), url.searchParams.get("cc") || "", url.searchParams.get("quick") === "1"));
+      else {
+        // (The map's view, where the page sends it: what's in it or near it comes first.)
+        const view = ["s", "w", "n", "e"].map(num);
+        sendJson(res, 200, await searchPlaces(q, num("lat"), num("lng"), url.searchParams.get("cc") || "", url.searchParams.get("quick") === "1",
+          view.every(Number.isFinite) ? { box: view as Box, zoom: num("z") } : undefined));
+      }
     }
     // The fuel estimate: fuel prices per country (?cc=DE,AT) and euro exchange rates.
     else if (method === "GET" && path === "/api/fuel") sendJson(res, 200, await fuelPrices((url.searchParams.get("cc") || "").split(",")));

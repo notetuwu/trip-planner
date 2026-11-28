@@ -37,9 +37,11 @@ function dayActual(d: Day) {
   return any ? total : null;
 }
 
-/** The stop's name links to it in the maps app: a saved place's own link (see placeUrl), the exact spot where it's known,
- *  else a search for "name, town" (for a meal without a place: what's there to eat). */
-function mapsLink(x: ItineraryItem, d: Day, di: number, xi: number, byTitle: ByTitle) {
+/** The stop in the maps app: a saved place's own link (see placeUrl), the exact spot where it's known, else a search for
+ *  "name, town" (for a meal without a place: what's there to eat). A stop's name goes there only when the stop isn't
+ *  on our map; otherwise a click shows it on the map with its place panel, which has this link (the name still
+ *  carries it, for opening in a new tab and for print). */
+export function mapsLink(x: ItineraryItem, d: Day, di: number, xi: number, byTitle: ByTitle) {
   const listed = byTitle.get(x.place);
   if (listed?.url) return placeUrl({ ...listed, ...(placeLoc(listed) || {}) });
   const meal = mealSearchUrl(di, xi);
@@ -78,12 +80,11 @@ function itemHtml(d: Day, di: number, x: ItineraryItem, xi: number, byTitle: ByT
       <div class="item-top">
         <time>${esc(fmtTime(x.time))}</time>
         <span class="n" draggable="true" data-drag="${di}-${xi}" title="Drag onto another day to move this stop there">${xi + 1}</span>
-        <span class="name"><a href="${esc(mapsLink(x, d, di, xi, byTitle))}" target="_blank" rel="noopener"${transfer && x.transportWas !== undefined ? ` title="The line is from the timetable. The plan said: ${esc(x.transportWas)}"` : ""}>${transfer && x.transportWas !== undefined ? `<span class="from-timetable">${icon("clock")}</span>` : ""}${esc(x.place)}</a>${must ? `<span class="must-tag" title="One of your must-sees">${icon("star")} must-see</span>` : ""}${badge}</span>
+        <span class="name"><a href="${esc(mapsLink(x, d, di, xi, byTitle))}" target="_blank" rel="noopener"${where ? ` data-place="${di}-${xi}"` : ""}${transfer && x.transportWas !== undefined ? ` title="The line is from the timetable. The plan said: ${esc(x.transportWas)}"` : where ? ` title="${where.approx ? "Show about where it is on the map, with what's known about it" : "Show on the map, with its opening hours, pictures and links"}"` : ` title="Open in ${esc(mapsName())}"`}>${transfer && x.transportWas !== undefined ? `<span class="from-timetable">${icon("clock")}</span>` : ""}${esc(x.place)}</a>${must ? `<span class="must-tag" title="One of your must-sees">${icon("star")} must-see</span>` : ""}${badge}</span>
         ${costHtml(x, d, cur)}
         <span class="item-acts">
         <button class="pin" data-stop-edit="${di}-${xi}" title="Edit everything about this stop: time, name, description, cost, booking, how you get here">${icon("pencil")}</button>
         ${where ? `<button class="pin${x.leg ? " set" : ""}" data-leg-edit="${di}-${xi}" title="${x.leg ? "How you get here is set by hand: change it" : "How you get here: walk, road, train, boat, places on the way"}">${icon("route")}</button>` : ""}
-        ${where ? `<button class="pin show-on-map" data-show="${di}-${xi}" title="Show on the map">${icon("pin")}</button>` : ""}
         <button class="pin${pinGuess ? " guess" : ""}" data-pin="${di}-${xi}" title="${pinTitle}">${icon("crosshair")}</button>
         <button class="del" data-del="${di}-${xi}" title="Remove this stop">${icon("x")}</button>
         </span>
