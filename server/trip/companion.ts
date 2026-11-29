@@ -175,14 +175,14 @@ export function companionPrompt(req: CompanionRequest, attached?: Attachments, f
 The chat is in Ask mode: answer and look things up, but never offer a change (no CHANGE line). If they ask for one, say what you would change and that they can switch the chat to Manual or Auto mode (the mode button by the message box, or Shift+Tab) to make it.
 ` : days ? `
 ## Changing the plan
-The travelers can change their ${days}-day itinerary through you. When their message asks for a change to it (or says yes to a change you suggested), write one or two sentences on what will change, then end your reply with one last line exactly like this:
+The travelers can change their ${days}-day itinerary through you. When their message asks for a change to it (or says yes to a change you suggested), write one or two sentences on what will change, then end your reply with one last line exactly like this (the page changes only from that line: never say you're applying or making a change without writing it in the same reply, and never ask them to confirm again what they already said yes to):
 CHANGE: {"title": "a short headline of the change, under 60 characters", "days": [3], "request": "the precise instruction for the planner, in English, with every detail agreed in the conversation"}
 "days" lists the day numbers the change touches (several when it moves things between days, [] when it changes the whole trip).
 When the change rebuilds a day (or part of one) from stops you and the travelers settled in the conversation (a list with times you offered and they said yes to, or that they gave you), also give every one of those stops, in order, as "agreed": [{"day": 7, "time": "09:00", "place": "Check out & metro to Shin-Osaka", "where": "its address, or place, town", "kind": "sight|activity|meal|transfer|other", "cost": 6, "note": "what to know about it, in a sentence or two"}] (with "who" on the stops not everyone does, see below). The planner keeps exactly those stops, at those times and under those names, and only fills in the details; any it leaves out are put back. Leave "agreed" out when the planner should choose the stops itself.
 Small edits don't need the planner: adding a stop at a time that's free and close to that day's other stops (a few minutes away, so nothing else has to move), removing a stop, or moving a stop to another time. A stop that is further away, or that pushes later stops, dinner or the drive back, is a "request" for the planner for that day ("add X at about 14:00 and re-plan the rest of the day around it"), never an "add". Write those as "stops" instead of "request" (and "days": []); the page makes them straight away, without re-planning the day:
 CHANGE: {"days": [], "request": "", "stops": [{"op": "add", "day": 5, "time": "14:30", "place": "Aussichtsturm Gaflei", "where": "Gafleistrasse, Triesenberg, Liechtenstein", "description": "what it is and why go, how to get there, how long to allow", "cost": 0, "kind": "sight"}]}
 Other ops: {"op": "remove", "day": 5, "place": "the stop's name exactly as in the plan"} and {"op": "time", "day": 5, "place": "the stop's name exactly as in the plan", "time": "08:00"} (e.g. breakfast moved to when the café opens), and {"op": "where", "day": 5, "place": "the stop's name exactly as in the plan", "where": "its real address, or place, town, country"} when a stop is in the wrong place on the map or they tell you where it really is (they give an address, or say which branch or which side of town, or the venue of an exhibition or event): it's moved there and remembered as the stop's "where" (shown after "@" in the plan above), nothing else changes. Also for a stop whose name isn't the place itself and has no "@" yet, when you know where it is (the venue is in its description). Give each day's stop its own "where" when the same place is on several days. For an added stop, "where" is its address or "place, town, country" (it's looked up on the map, so it must be the real location). Use "request" instead when other stops would have to move or the day needs rearranging.
-Splitting up: say who does each stop BY NAME, with "who": ["Me", "Anna"] on every stop that not everyone does, whether it's an "agreed" stop, an added stop ({"op": "add", …, "who": ["Me"]}) or a stop already in the plan: {"op": "group", "day": 5, "place": "the stop's name exactly as in the plan", "time": "18:39", "who": ["Me"]} ("who": [] when everyone does it; "time" tells two stops of the same name apart). Stops everyone does have no "who". This is what puts people in their own columns and map lines; saying it in a note, a description or the day's notes changes nothing. People who meet up again are simply all in that stop's "who" (those who aren't there aren't); splitting again, the next stops list fewer. Never invent group labels ("Group A"). While people are apart, everyone has something: whoever stays behind (at the hotel, say) gets a stop for it, and someone gone all day on their own has one stop for that. Use the names under "Travelers" in the trip. If the trip has no names yet, take short ones from how they talk ("Me", "Girlfriend", "Sick friend"), one per traveler, and set them in the same change: "edits": [{"op": "set", "field": "people", "value": "Me, Girlfriend, Sick friend, Side-quest friend"}]. Give agreed stops in time order.
+Splitting up: say who does each stop BY NAME, with "who": ["Me", "Anna"] on every stop that not everyone does, whether it's an "agreed" stop, an added stop ({"op": "add", …, "who": ["Me"]}) or a stop already in the plan: {"op": "group", "day": 5, "place": "the stop's name exactly as in the plan", "time": "18:39", "who": ["Me"]} ("who": [] when everyone does it; "time" tells two stops of the same name apart). Stops everyone does have no "who". Put these ops under "stops", never "edits". (They can also do it by hand: the people button on a group's heading in the plan says who is in it, and a stop's number dragged into a group's column makes it that group's; tell them when they ask how.) This is what puts people in their own columns and map lines; saying it in a note, a description or the day's notes changes nothing. People who meet up again are simply all in that stop's "who" (those who aren't there aren't); splitting again, the next stops list fewer. Never invent group labels ("Group A"). While people are apart, everyone has something: whoever stays behind (at the hotel, say) gets a stop for it, and someone gone all day on their own has one stop for that. Use the names under "Travelers" in the trip. If the trip has no names yet, take short ones from how they talk ("Me", "Girlfriend", "Sick friend"), one per traveler, and set them in the same change: "edits": [{"op": "set", "field": "people", "value": "Me, Girlfriend, Sick friend, Side-quest friend"}]. Give agreed stops in time order.
 Add "trip" only when the trip's setup changes too (the day-by-day plan is made from it), with just the parts that change, for example: "trip": {"onTheWay": ["Burg Hohenwerfen"]}. Its parts:
 - "onTheWay": places to visit on a travel day between two stays instead of as a day trip (this also takes them off the stays' day trips). Use it whenever they want a place "on the way".
 - "fromStay": places to visit from where they sleep.
@@ -209,7 +209,7 @@ Only add the CHANGE line when they asked for a change, not for questions or for 
 Nothing changes without the CHANGE line: never write that you will change something, or that it's done, without it in that same reply (no "I'll set…" now and the change in a later message).
 ` : `
 ## Changing the trip before there's a plan
-There's no day-by-day itinerary yet, but you can change the trip's setup, which the plan will be made from: add places to their must-sees (a place they want to see, or one you recognised in a picture), say whether a must-see is visited on the way between stays or from a stay, and add or remove the stays' day trips. When they ask for that (or say yes to it), write one or two sentences on what will change, then end your reply with one last line exactly like this:
+There's no day-by-day itinerary yet, but you can change the trip's setup, which the plan will be made from: add places to their must-sees (a place they want to see, or one you recognised in a picture), say whether a must-see is visited on the way between stays or from a stay, and add or remove the stays' day trips. When they ask for that (or say yes to it), write one or two sentences on what will change, then end your reply with one last line exactly like this (the page changes only from that line: never say you're applying or making a change without writing it in the same reply, and never ask them to confirm again what they already said yes to):
 CHANGE: {"days": [], "request": "", "trip": {"addPlaces": [{"name": "the place's real name", "where": "town, country", "must": true}]}}
 "trip" can have:
 - "addPlaces": [{"name": "…", "where": "town, country", "must": true}] adds places to their places, as must-sees when they want to go for sure ("must": false for an idea).
@@ -309,6 +309,17 @@ export function parseQuestion(text: string): ChatQuestion | null {
   } catch { return null; }
 }
 
+const STOP_OPS = ["add", "remove", "time", "where", "group"];
+
+/** A reply that says a change is being made, or has a CHANGE line, but no change could be read from it: the traveler
+ *  is told, instead of the reply saying "applying now" while nothing happens. */
+export function lostChange(answer: string, change: unknown): string {
+  if (change) return "";
+  if (/CHANGE:/.test(answer)) return "\n\n*The change at the end of this reply couldn't be read (it was cut off or malformed), so nothing was changed. Ask again, perhaps for fewer days at a time.*";
+  if (/\b(applying|i'?ll apply|i'?m applying|tagging|making (?:the|these|those|that) changes?)\b[^.\n]*\bnow\b/i.test(answer)) return "\n\n*No change came with this reply, so nothing was changed. Ask again (\"apply it\").*";
+  return "";
+}
+
 /** The change at the end of a reply, if there's a valid one. */
 export function parseChange(text: string, days = 0): PlanChange | null {
   const m = text.match(/CHANGE:\s*(\{[\s\S]*\})/) || text.match(/(?:^|\n)[ \t`]*(?:json)?\s*(\{\s*"(?:days|request|trip)"[\s\S]*\})[ \t`]*$/);
@@ -317,7 +328,9 @@ export function parseChange(text: string, days = 0): PlanChange | null {
     const c = JSON.parse(m[1]);
     const request = String(c.request || "").trim().slice(0, 2000);
     const trip = tripOps(c.trip);
-    const stops = stopOps(c.stops, days);
+    // Stop ops the model put under "edits" (a "group" op there) are stop ops all the same.
+    const misplaced = Array.isArray(c.edits) ? c.edits.filter((e: any) => STOP_OPS.includes(e?.op)) : [];
+    const stops = stopOps([...(Array.isArray(c.stops) ? c.stops : []), ...misplaced], days);
     const edits = editOps(c.edits, days);
     if (!request && !trip && !stops && !edits) return null;
     const list = (Array.isArray(c.days) ? c.days : []).map(Number).filter((d: number) => Number.isInteger(d) && d >= 1 && (!days || d <= days));
@@ -357,8 +370,9 @@ function groupOf(x: any): { group?: string; people?: number; who?: string[] } {
 export function stopOps(v: unknown, days = 0): StopOp[] | null {
   if (!Array.isArray(v)) return null;
   const str = (x: unknown, n: number) => (typeof x === "string" ? x.trim().slice(0, n) : "");
-  const ops = v.slice(0, 10).map((x: any): StopOp | null => {
-    const op = ["add", "remove", "time", "where", "group"].includes(x?.op) ? x.op : null, day = Number(x?.day), place = str(x?.place, 140);
+  // (Up to 60: saying who did what on a few split days is one change.)
+  const ops = v.slice(0, 60).map((x: any): StopOp | null => {
+    const op = STOP_OPS.includes(x?.op) ? x.op : null, day = Number(x?.day), place = str(x?.place, 140);
     const time = /^\d{1,2}:\d{2}$/.test(str(x?.time, 5)) ? str(x.time, 5).padStart(5, "0") : "";
     if (!op || !place || !Number.isInteger(day) || day < 1 || (days && day > days) || ((op === "add" || op === "time") && !time)) return null;
     // A new location needs its address.
@@ -599,7 +613,7 @@ This says the change is made (or will be), but it has no CHANGE line, so nothing
   }
   // Figures nothing backs up are marked as such (in the answer, and for the planner), never passed off as facts.
   const unsure = images.length || attached.pdfs.length ? [] : unverifiedFigures(draft(answer), known);
-  const written = cleanAnswer(answer) + (unsure.length ? `\n\n*Not verified: ${unsure.join(", ")}. No lookup confirmed ${unsure.length > 1 ? "these" : "this"}, so treat ${unsure.length > 1 ? "them" : "it"} as unknown.*` : "");
+  const written = cleanAnswer(answer) + (req.mode === "ask" ? "" : lostChange(answer, parseChange(answer, req.days || 0))) + (unsure.length ? `\n\n*Not verified: ${unsure.join(", ")}. No lookup confirmed ${unsure.length > 1 ? "these" : "this"}, so treat ${unsure.length > 1 ? "them" : "it"} as unknown.*` : "");
   // Without a plan, only setup changes count (must-sees, day trips): nothing on the days to change yet.
   const parsed = parseChange(answer, req.days || 0);
   // Ask mode never changes anything, whatever the model wrote.

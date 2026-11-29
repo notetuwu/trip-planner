@@ -29,11 +29,17 @@ function drawPlaces(fitToPlaces: boolean, bounds: LatLng[]) {
       .addTo(layers.places);
     // (Pointed at: a little bigger.)
     const r = mark === "must" ? 7 : 5;
-    m.on("mouseover", () => m.setRadius(r + 2.5)).on("mouseout", () => m.setRadius(r));
+    m.on("mouseover", () => { m.setRadius(r + 2.5); m.bringToFront(); }).on("mouseout", () => m.setRadius(r));
     placeMarkers.set(p.title, m);
     if (fitToPlaces) bounds.push([loc.lat, loc.lng]);
   }
 }
+
+const QUIET = "trip-planner-quiet-map";
+/** The quiet map (Layers): the map's roads and place markers stepped back, so the trip's lines are what shows. Off
+ *  unless switched on. */
+export const quietMapOn = () => localStorage.getItem(QUIET) === "1";
+export function setQuietMap(on: boolean) { localStorage.setItem(QUIET, on ? "1" : "0"); map?.getContainer().classList.toggle("quiet", on); }
 
 let waiting: { fit: boolean } | null = null;
 
@@ -54,6 +60,7 @@ export function drawMap({ fit = false } = {}) {
   const stayPts = drawStays();
   if (session.selectedDay == null) bounds.push(...stayPts);
   if ($<HTMLInputElement>("#showPlaces").checked) drawPlaces(!it && session.selectedDay == null && stayPts.length === 0, bounds);
+  map.getContainer().classList.toggle("quiet", quietMapOn());
   if (it) {
     bounds.push(...drawDays(it.days, byTitle));
     requestRoutes(it.days.flatMap((d) => dayLegs(d, byTitle)));

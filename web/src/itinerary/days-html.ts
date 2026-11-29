@@ -20,6 +20,7 @@ import { ext, icon } from "../core/icons";
 import { isTransfer, onMap } from "../map/travel-day";
 import { dayJourney, journeyCard, suggestedJourney } from "./journey";
 import { paidByLink, shown, stopLink } from "./costs-data";
+import { isReadOnly } from "../saves/read-only";
 
 /** What was really paid per stop (Costs window), worked out once per drawing of the days. */
 let paid = new Map<string, number>();
@@ -79,7 +80,7 @@ function itemHtml(d: Day, di: number, x: ItineraryItem, xi: number, byTitle: ByT
     <li class="item${must ? " must" : listed ? " listed" : ""}" data-k="${di}-${xi}">
       <div class="item-top">
         <time>${esc(fmtTime(x.time))}</time>
-        <span class="n" draggable="true" data-drag="${di}-${xi}" title="Drag onto another day to move this stop there">${xi + 1}</span>
+        <span class="n" draggable="true" data-drag="${di}-${xi}" title="Drag onto another day to move this stop there, or into a group's column to make it that group's (onto the day itself: everyone's again)">${xi + 1}</span>
         <span class="name"><a href="${esc(mapsLink(x, d, di, xi, byTitle))}" target="_blank" rel="noopener"${where ? ` data-place="${di}-${xi}"` : ""}${transfer && x.transportWas !== undefined ? ` title="The line is from the timetable. The plan said: ${esc(x.transportWas)}"` : where ? ` title="${where.approx ? "Show about where it is on the map, with what's known about it" : "Show on the map, with its opening hours, pictures and links"}"` : ` title="Open in ${esc(mapsName())}"`}>${transfer && x.transportWas !== undefined ? `<span class="from-timetable">${icon("clock")}</span>` : ""}${esc(x.place)}</a>${must ? `<span class="must-tag" title="One of your must-sees">${icon("star")} must-see</span>` : ""}${badge}</span>
         ${costHtml(x, d, cur)}
         <span class="item-acts">
@@ -97,6 +98,10 @@ function itemHtml(d: Day, di: number, x: ItineraryItem, xi: number, byTitle: ByT
       <div class="far-warn dup-warn" data-dup="${di}-${xi}" hidden></div>
     </li>`;
 }
+
+/** On a group's heading: who's in it (how many, where that's all that's known), a button to pick the people (groups.ts). */
+const groupWho = (count: number | undefined) => isReadOnly() ? (count ? `<span>${icon("users")} ${count}</span>` : "")
+  : `<button type="button" class="track-who" data-track-who title="Who is in this group: pick the people">${icon("users")} ${count || "Who?"}</button>`;
 
 /** Consecutive items with a group label form one fork: a column per subgroup, side by side. */
 function dayItemsHtml(d: Day, di: number, byTitle: ByTitle, cur: string, trackColor: Record<string, number>) {
@@ -119,7 +124,7 @@ function dayItemsHtml(d: Day, di: number, byTitle: ByTitle, cur: string, trackCo
       const col = (c: (typeof cols)[number], k: number) => {
         const slim = c.items.length <= 2 && cols.some((o) => o.items.length > 2);
         return `<div class="track t${trackColor[labels[k]]}${slim ? " slim" : ""}" data-g="${esc(labels[k])}">
-          <div class="track-head">${esc(labels[k])}<span>${icon("users")} ${c.who.length}</span></div>
+          <div class="track-head">${esc(labels[k])}${groupWho(c.who.length)}</div>
           <ul class="items">${c.items.map((j) => item(run[j].x, run[j].i)).join("")}</ul></div>`;
       };
       const still = meanwhile.map((m) => `<li><b>${esc(m.who.join(JOIN))}</b>: ${esc(xs[m.item].place)} <span>(since ${esc(fmtTime(xs[m.item].time))})</span></li>`).join("");
@@ -129,16 +134,28 @@ function dayItemsHtml(d: Day, di: number, byTitle: ByTitle, cur: string, trackCo
   };
   const flush = () => {
     if (!run.length) return;
-    if (byWho(d.items)) return flushWho();
+    const named = byWho(d.items);
     const tracks = new Map<string, typeof run>();
     for (const r of run) { const g = splitGroup(r.x); if (!tracks.has(g)) tracks.set(g, []); tracks.get(g)!.push(r); }
     // A group that splits again later ("Group B" into "Group B1", "B2"…): its new groups side by side inside its own
     // column, under its stops, so the plan reads as it happened.
     const labels = new Set(tracks.keys());
-    const order = trackOrder(run.map((r) => r.x));
-    const kids = (p: string) => order.filter((g) => parentGroup(g, labels) === p);
+    // By name, the group a smaller one came from is the smallest that holds all its people ("Anna" out of "Anna + Ben
+    // + Cara"). Drawn that way while the day reads as groups splitting further: any two are either apart or one inside
+    // the other, and a smaller group's stops come after those of the group it left. Where people regroup instead
+    // (two groups meet, or swap someone), it's a new split each time, one after the other (flushWho).
+    const namesOf = (g: string) => g.split(JOIN);
+    const holds = (o: string, g: string) => o !== g && namesOf(o).length > namesOf(g).length && namesOf(g).every((n) => namesOf(o).includes(n));
+    const parentOf = named ? (g: string) => [...labels].filter((o) => holds(o, g)).sort((x, y) => namesOf(x).length - namesOf(y).length)[0] || "" : (g: string) => parentGroup(g, labels);
+    if (named) {
+      const all = [...labels], first = (g: string) => Math.min(...tracks.get(g)!.map((r) => r.i)), last = (g: string) => Math.max(...tracks.get(g)!.map((r) => r.i));
+      const apartOrInside = all.every((x, k) => all.slice(k + 1).every((y) => !namesOf(x).some((n) => namesOf(y).includes(n)) || holds(x, y) || holds(y, x)));
+      if (!apartOrInside || !all.every((g) => !parentOf(g) || first(g) > last(parentOf(g)))) return flushWho();
+    }
+    const order = named ? [...labels] : trackOrder(run.map((r) => r.x));
+    const kids = (p: string) => order.filter((g) => parentOf(g) === p);
     const leaves = (g: string): number => kids(g).reduce((n, k) => n + leaves(k), 0) || 1;
-    const nested = order.some((g) => parentGroup(g, labels));
+    const nested = order.some((g) => parentOf(g));
     // Nested: each column as wide as the groups it ends up as (a group of three that splits in three gets three widths).
     const id = `${di}-${forks++}`;
     /** All the stops a group does, with the groups it splits into. */
@@ -146,11 +163,11 @@ function dayItemsHtml(d: Day, di: number, byTitle: ByTitle, cur: string, trackCo
     const col = (label: string, parent: string, siblings: string[]): string => {
       const rs = tracks.get(label) || [];
       trackColor[label] ??= Object.keys(trackColor).length % 4;
-      const people = rs.find((r) => r.x.people)?.x.people, sub = kids(label);
+      const people = named ? namesOf(label).length : rs.find((r) => r.x.people)?.x.people, sub = kids(label);
       // A group with a stop or two (resting at the hotel) next to a busier one: a slim column.
       const slim = !sub.length && rs.length <= 2 && siblings.some((g) => size(g) > 2);
       return `<div class="track t${trackColor[label]}${slim ? " slim" : ""}" data-g="${esc(label)}"${nested ? ` style="flex: ${leaves(label)} 1 ${leaves(label) * 190}px"` : ""}>
-        <div class="track-head">${esc(label)}${people ? `<span>${icon("users")} ${people}</span>` : ""}</div>
+        <div class="track-head">${esc(label)}${groupWho(people)}</div>
         ${rs.length ? `<ul class="items">${rs.map((r) => item(r.x, r.i)).join("")}</ul>` : ""}
         ${sub.length ? `<div class="fork-label sub">Then splits up</div>${splitHtml(`${parent}/${label}`, sub, true)}` : ""}
       </div>`;

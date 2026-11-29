@@ -110,7 +110,7 @@ const hotOn = new WeakMap<GlMap, { from: string; id: string | number }>(), hotAs
  *  moment, the marker was gone for an instant: the bigger one takes a few frames to come). The maps that draw the
  *  markers show them at once, not faded in: fading in, the bigger one would be faint while the usual one is gone. One the map data gives no
  *  id (rare) can't be hidden: it gets the bigger marker over its usual one, without a second name. */
-export function hotPoi(gl: GlMap, poi: MapPoi | null) {
+export function hotPoi(gl: GlMap, poi: MapPoi | null, lifted = false) {
   const source = gl.getSource("places-hot") as { setData(d: unknown): void } | undefined;
   if (!source) return;
   const was = hotOn.get(gl), asked = {};
@@ -119,6 +119,13 @@ export function hotPoi(gl: GlMap, poi: MapPoi | null) {
   if (was) { try { gl.removeFeatureState({ source: "places", sourceLayer: was.from, id: was.id }, "hot"); } catch { /* its tile is gone */ } hotOn.delete(gl); }
   const from = poi?.from;
   if (!poi || !from || !HOT.includes(from) || !poi.props) { source.setData(NOTHING); return; }
+  // `lifted`: the bigger one is drawn by the page itself, over everything else on the map (the flat map, addPoiLayer):
+  // only its usual self is hidden here, at once.
+  if (lifted && poi.fid != null) {
+    source.setData(NOTHING);
+    try { gl.setFeatureState({ source: "places", sourceLayer: from, id: poi.fid }, { hot: true }); hotOn.set(gl, { from, id: poi.fid }); } catch { /* the map is being drawn anew */ }
+    return;
+  }
   const fid = poi.fid, props = fid != null ? poi.props : Object.fromEntries(Object.entries(poi.props).filter(([k]) => !/^name/.test(k)));
   source.setData({ type: "FeatureCollection", features: [{ type: "Feature", geometry: { type: "Point", coordinates: [poi.lng, poi.lat] }, properties: { ...props, hot_from: from } }] });
   if (fid == null) return;
@@ -186,12 +193,24 @@ function style(dark: boolean) {
   };
 }
 
-/** The markers' pictures, drawn from the app's icons: a disc in the kind's colour, white-edged, the icon white on it. */
+/** A marker's picture, drawn from the app's icons: a disc in the kind's colour, white-edged, the icon white on it. */
+function markerSvg(colour: string, name: IconName, size: number) {
+  const inner = icon(name).replace(/^<svg[^>]*>|<\/svg>$/g, "");
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 22 22"><circle cx="11" cy="11" r="9.6" fill="${colour}" stroke="#fff" stroke-width="1.4"/>`
+    + `<g transform="translate(5.2 5.2) scale(.483)" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">${inner}</g></svg>`;
+}
+/** Which kind of marker a place of the map has (as markerOf picks it); null for a town, which has only its name. */
+function kindOf(poi: MapPoi) {
+  if (poi.town || !poi.from || !HOT.includes(poi.from)) return null;
+  const sub = String(poi.props?.subclass || ""), cls = String(poi.props?.class || "");
+  const kind = poi.from === "mountain_peak" ? "peak" : sub === "viewpoint" || sub === "picnic_site" ? "view" : KINDS.find((k) => k[3].includes(cls))?.[0] || "other";
+  return KINDS.find((k) => k[0] === kind)!;
+}
+
+/** The markers' pictures, added to a map that draws them. */
 function addMarkers(gl: GlMap) {
   for (const [kind, colour, name] of KINDS) {
-    const inner = icon(name).replace(/^<svg[^>]*>|<\/svg>$/g, "");
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="44" height="44" viewBox="0 0 22 22"><circle cx="11" cy="11" r="9.6" fill="${colour}" stroke="#fff" stroke-width="1.4"/>`
-      + `<g transform="translate(5.2 5.2) scale(.483)" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">${inner}</g></svg>`;
+    const svg = markerSvg(colour, name, 44);
     const img = new Image(44, 44);
     img.onload = () => { try { if (!gl.hasImage(image(kind))) gl.addImage(image(kind), img, { pixelRatio: 2 }); } catch { /* the map is gone */ } };
     img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
@@ -213,9 +232,23 @@ const darkUnder = () => satNow || document.documentElement.dataset.theme === "da
 /** Adds the layer to the map (once). `satellite`: over satellite pictures. */
 export function addPoiLayer(map: L.Map, satellite: boolean, english = false) {
   if (layer) return;
-  // Over the map and the lines drawn on it (routes, transport lines), under the photos, the rides' stops and the
-  // numbered pins; the pointer goes through to the map.
-  if (!map.getPane("places")) { const pane = map.createPane("places"); pane.style.zIndex = "410"; pane.style.pointerEvents = "none"; }
+  // Over the map and the transport lines, under the trip's own lines (the way is never hidden behind a station's
+  // marker), the photos, the rides' stops and the numbered pins; the pointer goes through to the map.
+  if (!map.getPane("places")) { const pane = map.createPane("places"); pane.style.zIndex = "395"; pane.style.pointerEvents = "none"; }
+  // The one marker pointed at (by itself or by its name), once more over everything else drawn on the map: the trip's
+  // lines, the rides' and the transport lines' badges, the photos and the numbered pins. Only that one.
+  if (!map.getPane("hotPlace")) { const pane = map.createPane("hotPlace"); pane.style.zIndex = "460"; pane.style.pointerEvents = "none"; }
+  let lifted: L.Marker | null = null;
+  const lift = (at: MapPoi | null) => {
+    lifted?.remove(); lifted = null;
+    const kind = at && shown && !paused ? kindOf(at) : null;
+    if (!at || !kind) return;
+    // With its name beside it, in its colour, outlined as the names on the map are. (One the map data gives no id
+    // can't be hidden underneath: it keeps its name there, and gets only the marker here.)
+    const name = at.fid != null ? `<span class="place-lifted-name" style="color:${kind[1]};--halo:${halo(darkUnder())}">${at.name.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`)}</span>` : "";
+    lifted = L.marker([at.lat, at.lng], { pane: "hotPlace", interactive: false, keyboard: false,
+      icon: L.divIcon({ className: "place-lifted", html: markerSvg(kind[1], kind[2], 30) + name, iconSize: [30, 30], iconAnchor: [15, 15] }) }).addTo(map);
+  };
   satNow = satellite; englishNow = english;
   // (No margin around the view: the layer's picture is then exactly the map's, point for point.)
   layer = maplibreGL({ style: style(darkUnder()), pane: "places", padding: 0, interactive: false, fadeDuration: 0 } as never) as unknown as L.Layer & { getMaplibreMap(): GlMap };
@@ -238,7 +271,8 @@ export function addPoiLayer(map: L.Map, satellite: boolean, english = false) {
     const key = at ? `${at.from}|${at.fid ?? at.raw}` : "", gl = layer?.getMaplibreMap();
     if (key === grown || !gl) return;
     grown = key;
-    try { hotPoi(gl, at); } catch { /* the map is being drawn anew */ }
+    lift(at);
+    try { hotPoi(gl, at, true); } catch { /* the map is being drawn anew */ }
   };
   map.on("mousemove", (e) => {
     if (Date.now() - last < 50) return;

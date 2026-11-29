@@ -15,7 +15,7 @@ const colorFor = (x: ItineraryItem, di: number) => {
   return g && g in groups ? cssVar(`--track-${groups[g]}`) || dayColor(di) : dayColor(di);
 };
 import { highlightItem } from "./days";
-import { hoverBand, legTip, rideColour, rideIcon, ridesHtml } from "./legs";
+import { EDGE, hoverBand, legTip, lineEdge, rideColour, rideIcon, ridesHtml, thicken } from "./legs";
 import { walksOf } from "./walks";
 import { itemMarkers, layers } from "./map";
 import { dayLegs, flightArc, type Leg, legRoute } from "./routes";
@@ -30,11 +30,14 @@ function drawStops(d: Day, di: number, byTitle: ByTitle, bounds: LatLng[]) {
     if (!loc) return;
     const note = loc.elsewhere ? ` · ${icon("warn")} the known place of this name is in ${esc(loc.elsewhere)}` : loc.approx ? " · approximate location (the model's estimate)" : "";
     const m = L.marker([loc.lat, loc.lng], {
+      pane: "stopPins",
       icon: L.divIcon({ className: "", html: `<div class="num-pin${loc.approx ? " approx" : ""}" style="--c:${color}">${xi + 1}</div>`, iconSize: [22, 22], iconAnchor: [11, 11] }),
     }).bindTooltip(`${esc(fmtTime(x.time))} ${esc(x.place)}${note}`, { direction: "top", offset: [0, -10] })
       .bindPopup(`<b>${esc(x.place)}</b><div class="pop-meta">${esc(fmtDate(d.date))} · ${esc(fmtTime(x.time))}${splitGroup(x) ? ` · ${esc(x.group)}` : ""}</div><div>${esc(x.description)}</div>`)
       .on("click", () => highlightItem(di, xi))
       .addTo(layers.items);
+    // (Pointed at on the map: in front of the pins it lies among.)
+    m.on("mouseover", () => m.setZIndexOffset(5000)).on("mouseout", () => m.setZIndexOffset(0));
     itemMarkers.set(`${di}-${xi}`, m);
     bounds.push([loc.lat, loc.lng]);
   });
@@ -52,12 +55,11 @@ const baseOf = (line: L.Polyline) => {
 /** Lights up the whole way to these stops (their legs, walks and rides) and any other lines given, thicker and in
  *  front; what was lit before goes back. */
 export function lightLegs(keys: string[], others: L.Polyline[] = []) {
-  for (const line of lit) line.setStyle(baseOf(line));
+  for (const line of lit) thicken(line, baseOf(line).weight, baseOf(line).opacity);
   lit = [];
   for (const line of new Set([...others, ...keys.flatMap((k) => legLines.get(k) || [])])) {
     lit.push(line);
-    line.setStyle({ weight: baseOf(line).weight + 4, opacity: 1 });
-    line.bringToFront();
+    thicken(line, baseOf(line).weight + 4, 1, true);
   }
 }
 
@@ -76,6 +78,8 @@ function drawLegs(d: Day, di: number, byTitle: ByTitle) {
     const color = leg.group && leg.group in groups ? cssVar(`--track-${groups[leg.group]}`) || dayColor(di) : dayColor(di);
     return { leg, r, line, color };
   });
+  // (Dark under the lines on the dark map and over satellite pictures, white on the light map.)
+  const edge = document.documentElement.dataset.theme === "dark" || document.querySelector("#map")?.classList.contains("satellite") ? "#0c0e13" : "#ffffff";
   for (const { leg, r, line, color } of legs) {
     // Walking: dotted along paths; bike: short dashes along cycle paths; road, rail, tram and metro: solid; boat: long
     // dashes and cable car: dash-dot (along their route, or straight when there's none); flight: a thin dotted arc;
@@ -86,7 +90,7 @@ function drawLegs(d: Day, di: number, byTitle: ByTitle) {
       : leg.mode === "ferry" && r !== undefined ? { weight: r ? 4 : 3, dashArray: "14 7" }
       // Cable car or gondola: a thin line with ticks, like the cable on a map.
       : leg.mode === "lift" && r !== undefined ? { weight: 3, dashArray: "10 3 2 3" }
-      : r ? { weight: 4 }
+      : r ? { weight: 5 }
       : leg.mode === "straight" || r === null ? { weight: 3, dashArray: "8 8" }
       : { weight: 2, dashArray: "2 6", opacity: .4 }; // still being routed
     const rides = (r?.rides || []).filter((x) => x.c && x.c.length > 1);
@@ -94,13 +98,19 @@ function drawLegs(d: Day, di: number, byTitle: ByTitle) {
     const base = rides.length ? { ...style, weight: 3, dashArray: "1 6" } : style;
     // (Only where they walk: under a ride it would show through when hovered.)
     const drawn = rides.length ? walksOf(line, rides.map((x) => x.c!)) : [line];
-    const vis = L.polyline(drawn, { color, opacity: .8, lineCap: "round", interactive: false, ...base }).addTo(layers.routes);
+    // A solid line gets an edge in the map's own shade under it, so it stands off the roads it runs along (which are
+    // drawn in much the same oranges and pinks as the days).
+    const under = base.dashArray ? null : L.polyline(drawn, { color: edge, weight: (base.weight ?? 5) + EDGE, opacity: .85, lineCap: "round", interactive: false }).addTo(layers.routes);
+    const vis = L.polyline(drawn, { color, opacity: base.dashArray ? .9 : 1, lineCap: "round", interactive: false, ...base }).addTo(layers.routes);
+    if (under) lineEdge.set(vis, under);
     hoverBand(line, legTip(d, leg, r), vis).on("click", () => highlightItem(di, leg.xi)).addTo(layers.routes);
     keep(d, di, leg, vis);
     for (const ride of rides) {
       const c = rideColour(ride);
       // The ride solid in the day's colour (the walks around it dotted); its stops and badge in the line's colour.
-      const rv = L.polyline(ride.c!, { color, weight: 4, opacity: .85, lineCap: "round", interactive: false }).addTo(layers.routes);
+      const rideEdge = L.polyline(ride.c!, { color: edge, weight: 5 + EDGE, opacity: .85, lineCap: "round", interactive: false }).addTo(layers.routes);
+      const rv = L.polyline(ride.c!, { color, weight: 5, opacity: 1, lineCap: "round", interactive: false }).addTo(layers.routes);
+      lineEdge.set(rv, rideEdge);
       keep(d, di, leg, rv);
       hoverBand(ride.c!, `${legTip(d, leg, null).split("<span")[0]}<div class="ride-tips">${ridesHtml([ride], leg.mode)}</div>`, rv).on("click", () => highlightItem(di, leg.xi)).addTo(layers.routes);
       // Where they get on: the line's badge, so where to change is plain on the map.

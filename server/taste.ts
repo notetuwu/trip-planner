@@ -47,9 +47,10 @@ export async function writeProfile(model: string, report: Report, signal?: Abort
   const t = readTaste(), counted = t.ratings.filter((r) => !r.why?.includes(BAD_LUCK)).length;
   if (counted < ENOUGH) throw new Error(`Rate a few more places first: ${ENOUGH} at least (${counted} so far).`);
   report({ type: "status", text: "Reading your ratings…" });
-  const reply = await askModel(model, profilePrompt(t), (n) => report({ type: "tokens", n }), { signal, onRetry: (text) => report({ type: "status", text }) });
+  // (Plain text is asked for: without saying so the model is held to JSON, which the profile isn't.)
+  const reply = await askModel(model, profilePrompt(t), (n) => report({ type: "tokens", n }), { signal, text: true, nudge: "Write the lines right away.", onRetry: (text) => report({ type: "status", text }) });
   const profile = profileFromReply(reply);
-  if (!profile) throw new Error("The model's answer couldn't be read as a profile. Try again, or with another model.");
+  if (!profile) throw new Error(reply.trim() ? `The model's answer couldn't be read as a profile (it began: “${reply.trim().replace(/\s+/g, " ").slice(0, 120)}”). Try again, or with another model.` : "The model gave no answer. Try again, or with another model.");
   // (Read again: a place may have been rated meanwhile.)
   return { taste: writeTaste({ ...readTaste(), profile, profileAt: new Date().toISOString().slice(0, 10), profileFrom: counted }) };
 }

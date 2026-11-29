@@ -77,6 +77,14 @@
 .sat-note[hidden] { display: none; }
 #map { height: 420px; background: var(--bg); }
 :root[data-theme="dark"] #map:not(.satellite) .leaflet-tile-pane,:root[data-theme="dark"] .route-map .leaflet-tile-pane, :root[data-theme="dark"] .pp-map .leaflet-tile-pane, :root[data-theme="dark"] .rv-map .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.9) contrast(.9) saturate(.6); }
+/* The quiet map (Layers, draw.ts): its roads, which are drawn in much the same oranges and pinks as the days, lose most
+   of their colour, and the map's own place markers step back, so the trip's lines are what shows. */
+#map.quiet:not(.satellite) .leaflet-tile-pane { filter: saturate(.45) contrast(.92); }
+:root[data-theme="dark"] #map.quiet:not(.satellite) .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.78) contrast(.88) saturate(.28); }
+#map.quiet .leaflet-places-pane { opacity: .62; }
+/* The map's place markers lie under the trip's lines; the one pointed at is drawn once more over everything (poi-layer.ts). */
+.place-lifted svg { display: block; filter: drop-shadow(0 1px 3px rgba(0, 0, 0, .5)); }
+.place-lifted-name { position: absolute; left: 35px; top: 50%; transform: translateY(-50%); width: max-content; max-width: 9em; font-size: 14.5px; font-weight: 700; line-height: 1.2; paint-order: stroke fill; -webkit-text-stroke: 4px var(--halo); }
 /* Around and between the tiles (zoomed out past the edge, or while they load): the land's colour as the filter above
    makes it, not Leaflet's light grey. */
 :root[data-theme="dark"] .leaflet-container { background: #1b1917; }

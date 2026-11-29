@@ -10,7 +10,7 @@ import { cancelDownload, downloadState, downloadText, downloadView, onDownloadCh
 import { gridState, onGridChange, setGridOn } from "./lines-grid";
 import { setStayLines, stayLinesOn } from "./draw-stays";
 import { isPhotosOn, onPhotosChange, photosState, setPhotosOn } from "./photos";
-import { drawMap } from "./draw";
+import { drawMap, quietMapOn, setQuietMap } from "./draw";
 import { openPhotosView } from "../itinerary/photos-view";
 import { blankOn, elevationOn, englishOn, poisOn, setBlankOn, setElevationOn, setEnglishOn, setPoisOn } from "./poi-setting";
 import type { MapKind } from "./map";
@@ -58,6 +58,8 @@ const THUMBS: Record<LineKind | MapKind | "english", () => string> = {
     <path d="M27 29 v3" stroke="#4e342e" stroke-width="1"/><rect x="23" y="32" width="8" height="7" rx="1.5" fill="#e65100"/><rect x="24.5" y="33.5" width="5" height="2.4" fill="#ffe0b2"/>`,
 };
 /** The trip's own lines: two stays joined by the drive, and a dashed line out to a day trip. */
+/** The quiet map: grey roads, the trip's line in colour. */
+const QUIET_THUMB = () => `<rect width="${W}" height="${H}" fill="#e9e9e7"/>${line("M0 16 L 74 30", "#c9c9c6", 4)}${line("M30 0 L 22 50", "#c9c9c6", 3)}${line("M52 0 L 60 50", "#d4d4d1", 2)}${line("M8 42 C 24 30, 44 34, 64 10", "#1e88e5", 3.2)}`;
 const STAY_THUMB = () => `${ground()}${line("M10 40 C 24 34, 40 26, 56 14", "#c8102e", 3)}${line("M56 14 L 66 34", "#c8102e", 1.6).replace("/>", ' stroke-dasharray="3 3"/>')}
   <circle cx="66" cy="35" r="2.6" fill="#fff" stroke="#c8102e" stroke-width="1.6"/>
   <path d="M10 41 c -4 -5 -5 -7 -5 -9 a 5 5 0 0 1 10 0 c 0 2 -1 4 -5 9 z" fill="#c8102e"/><text x="8.2" y="34.6" font-size="6" font-weight="700" fill="#fff">1</text>
@@ -157,7 +159,7 @@ export function initLayerPicker(map: L.Map, kind: { get: () => MapKind; set: (k:
         <h4>Map</h4>
         <div class="lp-grid">${tile("flat", THUMBS.flat(), "Map", now === "flat")}${tile("satellite", THUMBS.satellite(), "Satellite", now === "satellite")}</div>
         <h4>Map filters</h4>
-        <div class="lp-grid">${tile("blank", BLANK_THUMB(), "Blank", blankOn())}${tile("markers", MARKERS_THUMB(), "Place markers", poisOn())}${tile("english", THUMBS.english(), "English names", englishOn())}${tile("elevation", ELEVATION_THUMB(), "Elevation", elevationOn(now))}${tile("stays", STAY_THUMB(), "Stay lines", stayLinesOn())}${tile("routes", ROUTES_THUMB(), "Day routes", box2("#showRoutes"))}${tile("places", PLACES_THUMB(), "Saved places", box2("#showPlaces"))}</div>
+        <div class="lp-grid">${tile("blank", BLANK_THUMB(), "Blank", blankOn())}${tile("quiet", QUIET_THUMB(), "Quiet", quietMapOn())}${tile("markers", MARKERS_THUMB(), "Place markers", poisOn())}${tile("english", THUMBS.english(), "English names", englishOn())}${tile("elevation", ELEVATION_THUMB(), "Elevation", elevationOn(now))}${tile("stays", STAY_THUMB(), "Stay lines", stayLinesOn())}${tile("routes", ROUTES_THUMB(), "Day routes", box2("#showRoutes"))}${tile("places", PLACES_THUMB(), "Saved places", box2("#showPlaces"))}</div>
         <h4>Photos</h4>
         <div class="lp-grid">${tile("photos", PHOTOS_THUMB(), "Photos", isPhotosOn())}</div>
         <p class="hint lp-photos-line"><span data-t="photos"${t.photos ? "" : " hidden"}>${esc(t.photos)}</span> <button type="button" class="link-btn" data-photos-open title="Choose the folders, how photos are placed, and see them all by day">Photos window…</button></p>
@@ -200,6 +202,7 @@ export function initLayerPicker(map: L.Map, kind: { get: () => MapKind; set: (k:
         else if (k === "elevation") setElevationOn(kind.get(), !elevationOn(kind.get()));
         else if (k === "markers") setPoisOn(!poisOn());
         else if (k === "stays") { setStayLines(!stayLinesOn()); drawMap(); }
+        else if (k === "quiet") setQuietMap(!quietMapOn());
         else if (k === "photos") setPhotosOn(!isPhotosOn());
         // The same switches as the Places and Routes boxes above the map (kept in step: this flips the box).
         else if (k === "routes" || k === "places") {

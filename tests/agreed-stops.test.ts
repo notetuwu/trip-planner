@@ -119,3 +119,25 @@ describe("the chat's group edits", () => {
     ]);
   });
 });
+
+import { lostChange } from "../server/trip/companion";
+
+describe("a change the chat promised", () => {
+  const ops = (n: number) => Array.from({ length: n }, (_, i) => ({ op: "group", day: 2, place: `Museum ${i}`, who: ["Anna"] }));
+
+  it("keeps more than ten stop edits in one change", () => {
+    expect(parseChange(`Done.\nCHANGE: ${JSON.stringify({ days: [], request: "", stops: ops(26) })}`, 5)?.stops).toHaveLength(26);
+  });
+
+  it("takes group ops written under edits as stop edits", () => {
+    const c = parseChange(`Done.\nCHANGE: ${JSON.stringify({ days: [], request: "", edits: ops(2) })}`, 5);
+    expect(c?.stops?.map((s) => s.who)).toEqual([["Anna"], ["Anna"]]);
+  });
+
+  it("says so when the change can't be read, or never came", () => {
+    expect(lostChange('Tagging them.\nCHANGE: {"days": [], "stops": [{"op": "gro', null)).toMatch(/couldn't be read/);
+    expect(lostChange("Applying all 26 group tags now.", null)).toMatch(/No change came/);
+    expect(lostChange("Applying all 26 group tags now.", { days: [] })).toBe("");
+    expect(lostChange("The museum opens at 10.", null)).toBe("");
+  });
+});

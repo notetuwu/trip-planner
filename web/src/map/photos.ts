@@ -340,8 +340,8 @@ function draw() {
 /** Sets up the layer (called once the map exists). */
 export function initPhotos(map: L.Map) {
   m = map;
-  // Over the transport lines and stops, under the day's own pins.
-  map.createPane("photos").style.zIndex = "420";
+  // Over the transport lines, the rides' stops and the day's numbered pins (see map.ts); under the stays' pins.
+  map.createPane("photos").style.zIndex = "440";
   layer = L.layerGroup().addTo(map);
   map.on("moveend", draw);
   if (on) loadMissing();

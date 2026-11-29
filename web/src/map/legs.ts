@@ -16,14 +16,27 @@ import { save } from "../core/state";
 
 const crowMetres = (from: LatLng, to: LatLng) => distKm({ lat: from[0], lng: from[1] }, { lat: to[0], lng: to[1] }) * 1000;
 
-/** A wide, invisible line over a route so thin or dotted lines are easy to hover; the visible line thickens meanwhile. */
+/** The dark (or white) edge drawn under a solid line of the trip, by that line: it grows and comes to the front with it. */
+export const lineEdge = new WeakMap<L.Polyline, L.Polyline>();
+/** How much wider than its line an edge is. */
+export const EDGE = 4;
+/** Draws a line this thick, its edge with it. `front`: in front of every other line (the one pointed at). */
+export function thicken(vis: L.Polyline, weight: number, opacity: number, front = false) {
+  const edge = lineEdge.get(vis);
+  edge?.setStyle({ weight: weight + EDGE });
+  vis.setStyle({ weight, opacity });
+  if (front) { edge?.bringToFront(); vis.bringToFront(); }
+}
+
+/** A wide, invisible line over a route so thin or dotted lines are easy to hover; the visible line thickens meanwhile
+ *  and comes in front of the lines it crosses or runs along. */
 export function hoverBand(line: LatLng[], tip: string, vis: L.Polyline) {
   const w = vis.options.weight!, o = vis.options.opacity!;
   // Clicks stay on the line (which jumps to the stop in the list) instead of reaching the map's "add a place" click.
   return L.polyline(line, { weight: 16, opacity: 0, lineCap: "round", bubblingMouseEvents: false })
     .bindTooltip(tip, { sticky: true, className: "leg-tip" })
-    .on("mouseover", () => vis.setStyle({ weight: w + 3, opacity: 1 }))
-    .on("mouseout", () => vis.setStyle({ weight: w, opacity: o }));
+    .on("mouseover", () => thicken(vis, w + 3, 1, true))
+    .on("mouseout", () => thicken(vis, w, o));
 }
 
 /** How a leg goes, in words and with its icon. A straight line is named from the text (by air, else by rail). */

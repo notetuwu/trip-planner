@@ -19,6 +19,7 @@ import { drawMap } from "../map/draw";
 import { removeStop } from "../map/edit";
 import { openPin } from "./pin";
 import { openStopEdit } from "./stop-edit";
+import { wireGroups } from "./groups";
 import { wireMoves } from "./move-stops";
 import { updateLegInfo } from "../map/legs";
 import { renderTripTitle } from "../trip/title";
@@ -153,6 +154,7 @@ function wire(out: HTMLElement) {
   for (const el of $$("[data-section]", out)) el.onclick = () => openSection(el.dataset.section as Section, () => renderItinerary());
   for (const el of $$("[data-del]", out)) el.onclick = () => { const [d, x] = el.dataset.del!.split("-"); removeStop(+d, +x); };
   wireMoves(out);
+  wireGroups(out);
   // A suggested journey between two stays, written into the travel day as its stops (Undo takes them out again).
   for (const el of $$<HTMLButtonElement>("[data-journey-use]", out)) el.onclick = () => {
     const di = +el.dataset.journeyUse!, day = state.itinerary!.days[di], before = [...day.items];

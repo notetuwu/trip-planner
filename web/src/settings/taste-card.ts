@@ -43,11 +43,11 @@ export function tasteCardHtml(app: AppPrefs, seg: (k: "taste", v: boolean, label
     ? (foreign.length ? "Not recommended. Switch it off to keep your taste on this computer." : "On: a model like Claude or Gemini would be sent your profile when it plans. The models picked now are local, so nothing is sent.")
     : `Off: ${names} ${many ? "aren't" : "isn't"} on this computer, so nothing about your taste is sent there: plans made with such a model don't use the profile, and it can't write it. Switching this on is risky.`}</div></div>
         <div class="segs"><button type="button" class="seg${cloud ? " on" : ""}" data-taste-cloud="1">On</button><button type="button" class="seg${cloud ? "" : " on"}" data-taste-cloud="0">Off</button></div></div>`;
-  const t = tasteNow(), counted = t.ratings.filter((r) => !r.why?.includes(BAD_LUCK)), liked = counted.filter((r) => r.like).length;
+  const t = tasteNow(), counted = t.ratings.filter((r) => !r.why?.includes(BAD_LUCK)), liked = counted.filter((r) => r.like).length, fine = counted.filter((r) => r.ok).length;
   const newer = t.profileFrom ? counted.length - t.profileFrom : 0;
   const body = !on ? "" : !tasteOn() ? `<p class="hint">The ratings are kept on the computer the planner runs on, and only shown there.</p>` : `
       <div class="set-row taste-row"><div><b>Places rated</b><div class="hint">${t.ratings.length
-    ? `${counted.length} so far: ${liked} liked, ${counted.length - liked} not.${t.ratings.length > counted.length ? ` (${t.ratings.length - counted.length} more were bad luck on the day and don't count.)` : ""}`
+    ? `${counted.length} so far: ${liked} liked, ${fine ? `${fine} alright, ` : ""}${counted.length - liked - fine} not.${t.ratings.length > counted.length ? ` (${t.ratings.length - counted.length} more were bad luck on the day and don't count.)` : ""}`
     : "None yet. Use the thumbs on the days of a trip as they really went (the itinerary's Actual view, from your journal), or on any place you know in the map's place panel."}</div></div></div>
       <div class="set-row"><div><b>Model that writes the profile</b><div class="hint">Reads your ratings when you click the button under the profile, and at no other time. Plans use the profile with whichever model plans them.</div></div>
         <select id="tasteModel" aria-label="Model that writes the profile"></select></div>${others}

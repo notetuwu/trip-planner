@@ -2,7 +2,7 @@
 // (the itinerary's Actual view: the plan itself can still change, and isn't what happened) and in the map's place
 // panel, and the little "why" box that follows a thumb. Shown only with the setting on (Settings → Plan style → Your
 // taste) and on the computer the planner runs on: a phone on the home network is refused the ratings and shows none.
-import { type Rating, type Taste, DISLIKED_WHY, LIKED_WHY, NO_TASTE, isLocalModel, ratingOf } from "../../../shared/taste";
+import { type Mark, type Rating, type Taste, NO_TASTE, isLocalModel, markOf, ratingOf, whyFor } from "../../../shared/taste";
 import { askConfirm } from "../core/ask";
 import { api, esc, toast } from "../core/dom";
 import { icon } from "../core/icons";
@@ -34,16 +34,23 @@ const placeOf = (el: HTMLElement): Rated => {
   return { name: d.tName || "", lat: num(d.tLat), lng: num(d.tLng), kind: d.tKind, what: d.tWhat, city: d.tCity, cc: d.tCc };
 };
 
-/** The two thumbs for a place ("" for one without a name). They're hidden until the setting is on. */
+/** The thumbs for a place: up, "it was alright" between them, and down ("" for one without a name). They're hidden
+ *  until the setting is on. */
 export function thumbsHtml(p: Rated, cls = "") {
   if (!p.name.trim()) return "";
   const r = tasteOn() ? ratingOf(taste, p.name, p) : undefined;
-  return `<span class="thumbs${cls ? ` ${cls}` : ""}" data-thumbs${attrs(p)}${tasteOn() ? "" : " hidden"}>${button(true, r)}${button(false, r)}</span>`;
+  return `<span class="thumbs${cls ? ` ${cls}` : ""}" data-thumbs${attrs(p)}${tasteOn() ? "" : " hidden"}>${buttons(r)}</span>`;
 }
-const button = (up: boolean, r?: Rating) => {
-  const set = !!r && r.like === up;
-  return `<button type="button" class="thumb ${up ? "up" : "down"}${set ? " set" : ""}" data-thumb="${up ? "up" : "down"}" aria-pressed="${set}" title="${up ? (set ? "You liked it: click to take that back" : "I liked this place") : set ? "You didn't like it: click to take that back" : "I didn't like this place"}">${icon(up ? "thumbsUp" : "thumbsDown")}</button>`;
+const SAY: Record<Mark, [string, string]> = {
+  up: ["I liked this place", "You liked it: click to take that back"],
+  ok: ["It was alright: fine, but I wouldn't go out of my way for it again", "You found it alright: click to take that back"],
+  down: ["I didn't like this place", "You didn't like it: click to take that back"],
 };
+const button = (m: Mark, r?: Rating) => {
+  const set = !!r && markOf(r) === m;
+  return `<button type="button" class="thumb ${m}${set ? " set" : ""}" data-thumb="${m}" aria-pressed="${set}" title="${SAY[m][set ? 1 : 0]}">${icon(m === "up" ? "thumbsUp" : m === "ok" ? "meh" : "thumbsDown")}</button>`;
+};
+const buttons = (r?: Rating) => button("up", r) + button("ok", r) + button("down", r);
 
 /** Every thumb on the page as the ratings have it now. */
 function paint() {
@@ -51,12 +58,13 @@ function paint() {
     box.hidden = !tasteOn();
     if (!tasteOn()) continue;
     const p = placeOf(box), r = ratingOf(taste, p.name, p);
-    box.innerHTML = button(true, r) + button(false, r);
+    box.innerHTML = buttons(r);
   }
   if (!tasteOn()) closeWhy();
 }
 
-async function send(p: Rated, like: boolean | null, why: string[] = []) {
+async function send(p: Rated, mark: Mark | null, why: string[] = []) {
+  const like = mark === "ok" ? "ok" : mark === null ? null : mark === "up";
   try { took(await api<Taste>("/api/taste/rate", { method: "POST", body: JSON.stringify({ ...p, like, why, group: Number(state.travelers) || undefined }) })); return true; }
   catch (e) { toast(`Couldn't keep that rating: ${(e as Error).message}`); return false; }
 }
@@ -65,16 +73,16 @@ async function send(p: Rated, like: boolean | null, why: string[] = []) {
 let why: HTMLElement | null = null;
 function closeWhy() { why?.remove(); why = null; }
 
-function openWhy(by: HTMLElement, p: Rated, like: boolean) {
+function openWhy(by: HTMLElement, p: Rated, mark: Mark) {
   closeWhy();
   const box = document.createElement("div");
   box.className = "thumb-why";
   box.setAttribute("role", "dialog");
-  box.setAttribute("aria-label", like ? "What you liked" : "What you didn't like");
+  box.setAttribute("aria-label", mark === "up" ? "What you liked" : mark === "ok" ? "Why it was only alright" : "What you didn't like");
   const chosen = new Set(ratingOf(taste, p.name, p)?.why || []);
   const draw = () => {
-    box.innerHTML = `<b>${like ? "What did you like?" : "What was wrong?"}</b><span class="hint">If you want to say: it makes your profile better.</span>
-      <div class="thumb-why-chips">${(like ? LIKED_WHY : DISLIKED_WHY).map((w) => `<button type="button" class="chip${chosen.has(w) ? " on" : ""}" data-why="${esc(w)}" aria-pressed="${chosen.has(w)}">${esc(w)}</button>`).join("")}</div>`;
+    box.innerHTML = `<b>${mark === "up" ? "What did you like?" : mark === "ok" ? "Why only alright?" : "What was wrong?"}</b><span class="hint">If you want to say: it makes your profile better.</span>
+      <div class="thumb-why-chips">${whyFor(mark).map((w) => `<button type="button" class="chip${chosen.has(w) ? " on" : ""}" data-why="${esc(w)}" aria-pressed="${chosen.has(w)}">${esc(w)}</button>`).join("")}</div>`;
   };
   draw();
   box.onclick = async (e) => {
@@ -83,7 +91,7 @@ function openWhy(by: HTMLElement, p: Rated, like: boolean) {
     const w = b.dataset.why!;
     if (chosen.has(w)) chosen.delete(w); else chosen.add(w);
     draw();
-    await send(p, like, [...chosen]);
+    await send(p, mark, [...chosen]);
   };
   document.body.append(box);
   // Under the thumb, kept inside the window.
@@ -104,10 +112,10 @@ export function initTaste() {
     const t = e.target as HTMLElement, b = t.closest<HTMLElement>("[data-thumb]"), box = b?.closest<HTMLElement>("[data-thumbs]");
     if (!b || !box) { if (why && !t.closest(".thumb-why")) closeWhy(); return; }
     e.preventDefault(); e.stopPropagation();
-    const p = placeOf(box), like = b.dataset.thumb === "up", now = ratingOf(taste, p.name, p);
+    const p = placeOf(box), mark = b.dataset.thumb as Mark, now = ratingOf(taste, p.name, p);
     // The same thumb again takes the rating back.
-    if (now && now.like === like) { closeWhy(); await send(p, null); return; }
-    if (await send(p, like)) { const again = box.querySelector<HTMLElement>(`[data-thumb="${b.dataset.thumb}"]`); if (again) openWhy(again, p, like); }
+    if (now && markOf(now) === mark) { closeWhy(); await send(p, null); return; }
+    if (await send(p, mark)) { const again = box.querySelector<HTMLElement>(`[data-thumb="${mark}"]`); if (again) openWhy(again, p, mark); }
   }, true);
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && why) { closeWhy(); e.stopPropagation(); } }, true);
   addEventListener("scroll", () => closeWhy(), true);

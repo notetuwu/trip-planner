@@ -116,6 +116,10 @@ export function initMap() {
   map = L.map("map", { zoomControl: false, worldCopyJump: true, minZoom: 0, maxZoom: 22 }).setView([30, 10], 2);
   // The stops of the plan's rides (where to get on, with the line): over the lines and photos, under the day's pins.
   map.createPane("rideStops").style.zIndex = "430";
+  // The day's numbered pins: over the rides' stops, under the photos (a photo isn't hidden behind the pin of the place
+  // it was taken at). The one whose stop is pointed at in the itinerary comes in front of the photos (days.ts).
+  map.createPane("stopPins").style.zIndex = "435";
+  map.createPane("hotPin").style.zIndex = "445";
   // The map as last picked in this browser (the flat one to begin with), its names as last picked, else as set in
   // Settings; picking them in Settings applies at once.
   // (The names were part of that choice once: "local", "english" or "satellite" in one. Taken apart here.)

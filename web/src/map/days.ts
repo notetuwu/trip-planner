@@ -71,6 +71,12 @@ export function showOnMap(di: number, xi: number, mapsUrl = "") {
   openPlacePanel(m.getLatLng(), { name: (stop?.place || "Stop").replace(/\s*\([^)]*\)/g, "").trim(), pinned: true, go: true, inPlan: true, mapsUrl });
 }
 
+/** Puts a pin's picture into another layer of the map (all of them lie at the same spot, so it stays where it is). */
+function inPane(m: L.Marker | undefined, pane: string) {
+  const el = m?.getElement(), to = map?.getPane(pane);
+  if (el?.isConnected && to && el.parentElement !== to) to.append(el);
+}
+
 /** The pin whose name is shown because its stop is hovered in the list (only one at a time). */
 let shown: L.Marker | undefined;
 function showPin(m: L.Marker | undefined) {
@@ -78,11 +84,13 @@ function showPin(m: L.Marker | undefined) {
   shown?.closeTooltip();
   // (Back among the others, as drawn.)
   shown?.setZIndexOffset(0);
+  inPane(shown, "stopPins");
   for (const p of $$(".num-pin.hot")) p.classList.toggle("hot", false);
   shown = m;
   // In front of the other pins at the same spot (a place visited twice, a meal and a sight in one building): the
   // number shown is the stop that's pointed at.
-  if (m) { m.setZIndexOffset(10000); m.getElement()?.querySelector(".num-pin")?.classList.add("hot"); m.openTooltip(); }
+  // And in front of the photos, which otherwise lie over the pins.
+  if (m) { m.setZIndexOffset(10000); inPane(m, "hotPin"); m.getElement()?.querySelector(".num-pin")?.classList.add("hot"); m.openTooltip(); }
   // (The map in 3D has its own copies of the pins: told which one.)
   map?.fire("pinhot", { pin: m });
 }

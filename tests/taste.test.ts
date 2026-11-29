@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BAD_LUCK, NO_TASTE, type Taste, cleanRating, cleanTaste, profileFromReply, profilePrompt, rated, ratingLine, ratingOf, tasteSection } from "../shared/taste";
+import { BAD_LUCK, NO_TASTE, THIS_ONE, type Taste, cleanRating, cleanTaste, markOf, profileFromReply, profilePrompt, rated, ratingLine, ratingOf, tasteSection } from "../shared/taste";
 
 const tea = { name: "Tea house by the pond", like: true, why: ["Quiet", "Nonsense"], kind: "cafe", city: "Porto", cc: "PT", lat: 41.15, lng: -8.61, group: 2, at: "2027-05-01" };
 
@@ -27,6 +27,30 @@ describe("a rating", () => {
     expect(ratingLine(cleanRating(tea)!)).toBe("+ Tea house by the pond (cafe, Porto, PT): Quiet; 2 travelling");
     expect(ratingLine(cleanRating({ name: "Wax museum", like: false })!)).toBe("- Wax museum");
   });
+  it("one disappointing place says nothing about its kind", () => {
+    const castle = cleanRating({ name: "Hilltop castle", like: "ok", why: [THIS_ONE, "Quiet"], kind: "castle", city: "Porto" }, "2027-01-01")!;
+    expect(castle.why).toEqual([THIS_ONE]);
+    expect(cleanRating({ name: "Hilltop castle", like: false, why: [THIS_ONE] })!.why).toEqual([THIS_ONE]);
+    expect(cleanRating({ name: "Hilltop castle", like: true, why: [THIS_ONE] })!.why).toBeUndefined();
+    const p = profilePrompt({ ...NO_TASTE, ratings: [castle] });
+    expect(p).toContain(`~ Hilltop castle (castle, Porto): ${THIS_ONE}`);
+    expect(p).toContain("is about that place alone: draw nothing from it about its kind");
+    expect(p).toContain("at least two \"~\" ratings are of that kind");
+    // Still not planned again where it is.
+    expect(tasteSection({ ...NO_TASTE, ratings: [castle] }, { stays: [{ city: "Porto" }] })).toContain("Hilltop castle (Porto)");
+  });
+  it("alright is a mark of its own, between liked and not", () => {
+    const r = cleanRating({ name: "Clock tower", like: "ok", why: ["Good once, not twice", "The view", "Boring"], city: "Porto" }, "2027-01-01")!;
+    expect(r).toEqual({ name: "Clock tower", like: false, ok: true, why: ["Good once, not twice"], city: "Porto", at: "2027-01-01" });
+    expect([markOf(r), markOf(cleanRating(tea)!), markOf(cleanRating({ name: "Wax museum", like: false })!)]).toEqual(["ok", "up", "down"]);
+    expect(ratingLine(r)).toBe("~ Clock tower (Porto): Good once, not twice");
+    // Kept in the file and read again as it was.
+    expect(cleanTaste({ ratings: [r] }).ratings[0]).toMatchObject({ like: false, ok: true });
+    // Near the trip: not planned again, but not among the ones they didn't like.
+    const s = tasteSection({ ...NO_TASTE, ratings: [r] }, { stays: [{ city: "Porto" }] });
+    expect(s).toContain("found them alright, but wouldn't seek them out again: don't plan them again unless they ask: Clock tower (Porto).");
+    expect(s).not.toContain("didn't like them");
+  });
 });
 
 describe("the file", () => {
@@ -50,6 +74,16 @@ describe("the profile", () => {
   it("is the answer's lines only", () => {
     expect(profileFromReply("Here is the profile:\n\n- Likes quiet cafes\n* Prefers small museums\nThat's all.")).toBe("- Likes quiet cafes\n- Prefers small museums");
     expect(profileFromReply("I can't say.")).toBe("");
+  });
+  it("reads a list however the model wrote it", () => {
+    const want = "- Likes quiet cafes\n- Prefers small museums";
+    expect(profileFromReply("1. Likes quiet cafes\n2) Prefers small museums")).toBe(want);
+    expect(profileFromReply("<think>\n- they like cafes?\n</think>\n\n• **Likes quiet cafes**\n— Prefers small museums")).toBe(want);
+    expect(profileFromReply("```\n- Likes quiet cafes\n- Prefers small museums\n```")).toBe(want);
+    expect(profileFromReply('{"profile": ["Likes quiet cafes", "- Prefers small museums"]}')).toBe(want);
+    expect(profileFromReply('["Likes quiet cafes", "Prefers small museums"]')).toBe(want);
+    expect(profileFromReply('{"profile": "- Likes quiet cafes\\n- Prefers small museums"}')).toBe(want);
+    expect(profileFromReply("{not json\n- Likes quiet cafes\n- Prefers small museums")).toBe(want);
   });
 });
 

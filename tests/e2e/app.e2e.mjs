@@ -443,6 +443,26 @@ test("a travel day draws the drive once: a pin only where a transfer's arrival i
   assert.deepEqual(legs, [[4, 5, "foot"]], "only the walk on from where the drive arrives; the drive and the walk between stops on the way aren't day legs");
   // The four stops, and the transfer arriving in Bregenz (a stay); where "Gaflei" is as a destination isn't known.
   assert.equal(await page.eval(`document.querySelectorAll(".num-pin").length`), 5);
+  // The trip's lines are what the map is for: the map's own place markers lie under them, and photos lie over the numbered pins, except the pin of the stop pointed at in the itinerary.
+  const z = (pane) => page.eval(`+getComputedStyle(document.querySelector("#map .leaflet-${pane}-pane")).zIndex`);
+  assert.ok(await z("stopPins") < await z("photos") && await z("photos") < await z("hotPin"), "pins under photos, the pointed-at pin over them");
+  assert.ok(await page.eval(`!document.querySelector("#map .leaflet-places-pane") || +getComputedStyle(document.querySelector("#map .leaflet-places-pane")).zIndex < 400`), "place markers under the trip's lines");
+  // The quiet map is a switch in Layers, off unless picked.
+  assert.equal(await page.eval(`document.querySelector("#map").classList.contains("quiet")`), false);
+  await page.eval(`document.querySelector(".layer-picker .lp-btn").click()`);
+  await page.waitFor(`!!document.querySelector('.layer-picker [data-pick="quiet"]')`, 3000, "the Layers panel");
+  await page.eval(`document.querySelector('.layer-picker [data-pick="quiet"]').click()`);
+  assert.equal(await page.eval(`document.querySelector("#map").classList.contains("quiet") && document.querySelector('.layer-picker [data-pick="quiet"]').classList.contains("on")`), true);
+  await page.eval(`document.querySelector('.layer-picker [data-pick="quiet"]').click()`);
+  assert.equal(await page.eval(`document.querySelector("#map").classList.contains("quiet")`), false);
+  const paneOf = () => page.eval(`[...document.querySelectorAll("#map .num-pin")].map((p) => p.closest(".leaflet-pane").className.match(/leaflet-(\\w+)-pane/)[1]).sort().join()`);
+  assert.equal(await paneOf(), "stopPins,stopPins,stopPins,stopPins,stopPins");
+  await page.eval(`document.querySelector('#output .item[data-k="0-0"]').dispatchEvent(new MouseEvent("mouseover", { bubbles: true }))`);
+  assert.equal(await paneOf(), "hotPin,stopPins,stopPins,stopPins,stopPins", "the pointed-at stop's pin comes in front");
+  await page.eval(`document.querySelector('#output .item[data-k="0-2"]').dispatchEvent(new MouseEvent("mouseover", { bubbles: true }))`);
+  assert.equal(await paneOf(), "hotPin,stopPins,stopPins,stopPins,stopPins", "and only that one");
+  await page.eval(`document.querySelector("#output").dispatchEvent(new MouseEvent("mouseleave"))`);
+  assert.equal(await paneOf(), "stopPins,stopPins,stopPins,stopPins,stopPins");
 });
 
 test("a travel day's rides are one journey card; without them, the stays' way is offered and Use this adds it", async () => {
@@ -502,7 +522,7 @@ test("the map can show satellite pictures, picked in the Layers panel and kept f
   const picked = `[...document.querySelectorAll(".lp-panel [data-pick]")].filter((b) => b.getAttribute("aria-pressed") === "true").map((b) => b.dataset.pick).join(" ")`;
   assert.equal(await page.eval(picked), "flat blank markers stays routes places");
   assert.deepEqual(await page.eval(`[...document.querySelectorAll(".lp-panel h4")].map((h) => h.textContent)`), ["Map", "Map filters", "Photos", "Transport lines"]);
-  assert.deepEqual(await page.eval(`[...[...document.querySelectorAll(".lp-panel h4")][1].nextElementSibling.querySelectorAll(".lp-label")].map((l) => l.textContent)`), ["Blank", "Place markers", "English names", "Elevation", "Stay lines", "Day routes", "Saved places"]);
+  assert.deepEqual(await page.eval(`[...[...document.querySelectorAll(".lp-panel h4")][1].nextElementSibling.querySelectorAll(".lp-label")].map((l) => l.textContent)`), ["Blank", "Quiet", "Place markers", "English names", "Elevation", "Stay lines", "Day routes", "Saved places"]);
   // English names is a switch of its own, kept for the next start; Blank off with the local names is OpenStreetMap's own map.
   await page.eval(`document.querySelector('[data-pick="english"]').click()`);
   assert.equal(await page.eval(`document.querySelector('[data-pick="english"]').getAttribute("aria-pressed") + localStorage.getItem("trip-planner-map-names")`), "trueenglish");
@@ -553,7 +573,10 @@ test("the map can show satellite pictures, picked in the Layers panel and kept f
     assert.equal(await page.eval(`${gl}.getLayoutProperty("names", "visibility")`), "none");
     // The compass's arrow points the way the view looks; a click on it turns the map north up.
     assert.equal(await page.eval(`document.querySelector(".sat3d-compass").dataset.way`), "0");
+    // (Once the tilting has come to rest: turned while it still runs, its last step turns the view back.)
+    await page.waitFor(`!${gl}.isMoving()`, 5000, "the tilt at rest");
     await page.eval(`${gl}.jumpTo({ bearing: 90, elevation: ${gl}.getCenterElevation() }); 0`);
+    await page.waitFor(`document.querySelector(".sat3d-compass").dataset.way === "90"`, 3000, "the compass turned east");
     assert.equal(await page.eval(`document.querySelector(".sat3d-compass").dataset.way + " " + document.querySelector(".sat3d-needle").style.transform + " " + document.querySelector(".sat3d-compass").title`), "90 rotate(90deg) Looking east. Click to turn the map north up");
     if (process.env.E2E_SHOTS) await page.screenshot(`${process.env.E2E_SHOTS}/map-satellite-3d.png`, ".map-wrap");
     await page.eval(`document.querySelector(".sat3d-compass").click()`);
@@ -706,6 +729,14 @@ test("your taste: thumbs on the day as it went once switched on, why a place was
     await page.eval(`document.querySelector('#output [data-thumb="down"]').click()`);
     await page.waitFor(`!!document.querySelector('#output .thumb.down.set') && !document.querySelector('#output .thumb.up.set')`, 5000, "the other thumb");
     assert.deepEqual((await taste()).ratings.map((r) => [r.like, r.why]), [[false, undefined]]);
+    // Between the two: it was alright (fine, but not to seek out again), with reasons of its own.
+    await page.eval(`document.querySelector('#output [data-thumb="ok"]').click()`);
+    await page.waitFor(`!!document.querySelector('#output .thumb.ok.set') && !document.querySelector('#output .thumb.down.set') && !!document.querySelector('.thumb-why [data-why="Good once, not twice"]')`, 5000, "alright, and why");
+    assert.deepEqual((await taste()).ratings.map((r) => [r.like, r.ok]), [[false, true]]);
+    if (process.env.E2E_SHOTS) await page.screenshot(`${process.env.E2E_SHOTS}/taste-alright.png`);
+    await page.eval(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+    await page.eval(`document.querySelector('#output [data-thumb="down"]').click()`);
+    await page.waitFor(`!!document.querySelector('#output .thumb.down.set') && !document.querySelector('#output .thumb.ok.set')`, 5000, "thumbs down again");
     await page.eval(`document.querySelector('#output [data-thumb="down"]').click()`);
     await page.waitFor(`!document.querySelector('#output .thumb.set')`, 5000, "the rating taken back");
     assert.deepEqual((await taste()).ratings, []);
@@ -1975,6 +2006,75 @@ test("Actual: a day that has come went as planned, one still to come is only the
   await page.waitFor(`!planner.state().actual`, 3000, "the day as planned again");
   await page.eval(`document.querySelector('[data-actual="0"]').click()`);
   await page.waitFor(`!!document.querySelector('.item[data-k="0-0"]')`, 3000, "the plan again");
+});
+
+test("a split day's groups by hand: a stop dragged into a group and out again, and who was in which group", async () => {
+  await trip(PADUA_MILANO);
+  await page.eval(`planner.applyState({ ...planner.state(), travelers: 4, people: undefined, journal: undefined, actual: undefined, itinerary: { summary: "", totalEstimatedCost: 0, days: [
+    day("2027-09-14", "Padua", [stop("09:00", "Cappella degli Scrovegni"),
+      stop("11:00", "Palazzo della Ragione", { group: "Group A", people: 2 }), stop("13:00", "Orto Botanico", { group: "Group A", people: 2 }),
+      stop("11:00", "Prato della Valle", { group: "Group B", people: 2 }),
+      stop("15:00", "Caffe Pedrocchi"), stop("19:00", "Dinner")]) ] } })`);
+  await page.waitFor(`document.querySelectorAll("#output .track[data-g]").length === 2`, 10000, "the two groups");
+  const stops = () => page.eval(`planner.state().itinerary.days[0].items.map((x) => [x.place, x.group || (x.who || []).join("+") || ""])`);
+  // A stop's number dropped on something in the plan (the browser's own drag can't be driven from here).
+  const drop = (place, onto) => page.eval(`(() => { const k = [...document.querySelectorAll("#output .item")].find((li) => li.querySelector(".name").textContent.includes(${JSON.stringify(place)})).dataset.k;
+    const dt = new DataTransfer(); dt.setData("application/x-trip-stop", k);
+    document.querySelector(${JSON.stringify(onto)}).dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt })); })()`);
+  // Into Group B's column: Group B's stop now, after that group's last one; onto the day itself: everyone's again.
+  await drop("Caffe Pedrocchi", '#output .track[data-g="Group B"] .item');
+  assert.deepEqual(await stops(), [["Cappella degli Scrovegni", ""], ["Palazzo della Ragione", "Group A"], ["Orto Botanico", "Group A"], ["Prato della Valle", "Group B"], ["Caffe Pedrocchi", "Group B"], ["Dinner", ""]]);
+  assert.equal(await page.eval(`planner.state().itinerary.days[0].items[4].people`), 2, "as many as the group");
+  await drop("Caffe Pedrocchi", "#output .day .day-head");
+  assert.deepEqual((await stops())[4], ["Caffe Pedrocchi", ""]);
+  // Who was in which group: the travelers are named first, then everyone gets a group; none left empty.
+  await page.eval(`document.querySelector('#output .track[data-g="Group A"] [data-track-who]').click()`);
+  await page.waitFor(`!!document.querySelector(".group-people [data-gp-names]")`, 3000, "the names are asked for");
+  await page.eval(`(() => { document.querySelector(".group-people [data-gp-names]").value = "Mia, Tom, Ava, Leo"; document.querySelector(".group-people [data-gp-named]").click(); })()`);
+  await page.waitFor(`document.querySelectorAll(".group-people [data-gp-in]").length === 8`, 3000, "each group with the travelers to pick");
+  const pick = (who, g) => page.eval(`document.querySelector('.group-people [data-gp-in="${g}"][data-gp-n="${who}"]').click()`);
+  await pick("Mia", "Group A"); await pick("Tom", "Group A");
+  await page.eval(`document.querySelector(".group-people [data-gp-save]").click()`);
+  await page.waitFor(`/Nobody is in Group B/.test(document.querySelector(".group-people .cx-error")?.textContent || "")`, 3000, "a group without people is refused");
+  await pick("Ava", "Group B"); await pick("Leo", "Group B");
+  assert.equal(await page.eval(`!!document.querySelector(".group-people .cx-error")`), false, "said no longer once changed");
+  assert.equal(await page.eval(`[...document.querySelectorAll('.group-people [data-gp-in].on')].map((b) => b.dataset.gpIn[6] + b.dataset.gpN).join()`), "AMia,ATom,BAva,BLeo");
+  if (process.env.E2E_SHOTS) await page.screenshot(`${process.env.E2E_SHOTS}/group-people.png`, ".group-people");
+  await page.eval(`document.querySelector(".group-people [data-gp-save]").click()`);
+  await page.waitFor(`!document.querySelector(".group-people") && !!document.querySelector('#output .track[data-g="Mia + Tom"]')`, 5000, "the groups by name");
+  assert.deepEqual(await stops(), [["Cappella degli Scrovegni", ""], ["Palazzo della Ragione", "Mia+Tom"], ["Prato della Valle", "Ava+Leo"], ["Orto Botanico", "Mia+Tom"], ["Caffe Pedrocchi", ""], ["Dinner", ""]]);
+  // By name now: a stop dragged into a column is those people's; a column's people are ticked.
+  await drop("Caffe Pedrocchi", '#output .track[data-g="Ava + Leo"] .track-head');
+  assert.deepEqual((await stops()).find((s) => s[0] === "Caffe Pedrocchi"), ["Caffe Pedrocchi", "Ava+Leo"]);
+  await page.eval(`document.querySelector('#output .track[data-g="Mia + Tom"] [data-track-who]').click()`);
+  await page.waitFor(`document.querySelectorAll(".group-people [data-gp-tick]:checked").length === 2`, 3000, "the column's people ticked");
+  await page.eval(`(() => { const c = document.querySelector('.group-people [data-gp-tick="Tom"]'); c.checked = false; c.dispatchEvent(new Event("change")); document.querySelector(".group-people [data-gp-save]").click(); })()`);
+  await page.waitFor(`!document.querySelector(".group-people")`, 3000, "saved");
+  assert.deepEqual((await stops()).filter((s) => s[1] === "Mia").map((s) => s[0]), ["Palazzo della Ragione", "Orto Botanico"]);
+  if (process.env.E2E_SHOTS) await page.screenshot(`${process.env.E2E_SHOTS}/groups-by-name.png`, "#day-0");
+  // More groups than people: one stays behind, three go out together and then each their own way. Picked for the
+  // group they end up in, a person is in the group it came from too; taken out of that one, out of both.
+  await page.eval(`planner.applyState({ ...planner.state(), itinerary: { summary: "", totalEstimatedCost: 0, days: [
+    day("2027-09-14", "Padua", [stop("09:00", "Cappella degli Scrovegni"),
+      stop("13:00", "Rest at the hotel", { group: "Group A", people: 1 }), stop("14:00", "Prato della Valle", { group: "Group B", people: 3 }),
+      stop("17:00", "Back to hotel", { group: "Group B1", people: 1 }), stop("17:00", "Orto Botanico", { group: "Group B2", people: 1 }), stop("17:00", "Caffe Pedrocchi", { group: "Group B3", people: 1 })]) ] } })`);
+  await page.waitFor(`document.querySelectorAll("#output .track[data-g]").length === 5`, 10000, "five groups of four people");
+  await page.eval(`document.querySelector('#output .track[data-g="Group A"] [data-track-who]').click()`);
+  await page.waitFor(`document.querySelectorAll(".group-people [data-gp-in]").length === 20`, 3000, "all five groups");
+  await pick("Mia", "Group A"); await pick("Tom", "Group B1"); await pick("Ava", "Group B2"); await pick("Leo", "Group B3");
+  const inB = () => page.eval(`[...document.querySelectorAll('.group-people [data-gp-in="Group B"].on')].map((b) => b.dataset.gpN).join()`);
+  assert.equal(await inB(), "Tom,Ava,Leo", "in the group they came from too");
+  await pick("Leo", "Group B");
+  assert.equal(await page.eval(`${JSON.stringify("")} + document.querySelectorAll('.group-people [data-gp-in="Group B3"].on').length + " " + [...document.querySelectorAll('.group-people [data-gp-in="Group B"].on')].length`), "0 2", "out of the group, out of what it splits into");
+  await pick("Leo", "Group B3");
+  if (process.env.E2E_SHOTS) await page.screenshot(`${process.env.E2E_SHOTS}/group-people-nested.png`, ".group-people");
+  await page.eval(`document.querySelector(".group-people [data-gp-save]").click()`);
+  await page.waitFor(`!document.querySelector(".group-people")`, 3000, "saved");
+  assert.deepEqual(await stops(), [["Cappella degli Scrovegni", ""], ["Rest at the hotel", "Mia"], ["Prato della Valle", "Tom+Ava+Leo"], ["Back to hotel", "Tom"], ["Orto Botanico", "Ava"], ["Caffe Pedrocchi", "Leo"]]);
+  // By name it still reads as it happened: the three who went out are one column, and their own ways are inside it.
+  await page.waitFor(`!!document.querySelector('#output .track[data-g="Tom + Ava + Leo"]')`, 5000, "the groups by name");
+  assert.deepEqual(await page.eval(`[document.querySelectorAll("#output .fork").length, [...document.querySelectorAll('#output .track[data-g="Tom + Ava + Leo"] .track[data-g]')].map((t) => t.dataset.g).join(), !!document.querySelector('#output .track[data-g="Mia"] .track')]`), [1, "Tom,Ava,Leo", false]);
+  if (process.env.E2E_SHOTS) await page.screenshot(`${process.env.E2E_SHOTS}/groups-nested-by-name.png`, "#day-0");
 });
 
 test("the phone viewer (for iPhones): a trip file is picked, kept on the phone and runs with its storage; Export shows how", async () => {

@@ -1,11 +1,14 @@
 // Moving stops and days by hand, without the planner or the chat: a stop's number drags onto another day (it keeps its
-// time and goes in time order there), and a day's swap button trades what two days do (the dates stay). Each has Undo.
+// time and goes in time order there) or into a group's column of a split day (it's that group's then; onto its own day
+// outside the groups: everyone's again, see groups.ts), and a day's swap button trades what two days do (the dates
+// stay). Each has Undo.
 import { $$ } from "../core/dom";
 import { askChoice } from "../core/ask";
 import { fmtDate } from "../core/format";
 import { state } from "../core/state";
 import { moveStopTo, swapDays } from "../map/edit";
 import { isReadOnly } from "../saves/read-only";
+import { dropOnGroup, inGroup, setStopGroup } from "./groups";
 
 const TYPE = "application/x-trip-stop";
 
@@ -25,19 +28,30 @@ export function wireMoves(out: HTMLElement) {
     };
     el.ondragend = () => {
       out.classList.remove("moving-stop");
-      for (const d of $$(".day.drop-here", out)) d.classList.remove("drop-here");
+      for (const d of $$(".drop-here", out)) d.classList.remove("drop-here");
     };
   }
   if (!ro) for (const day of $$<HTMLElement>(".day[data-i]", out)) {
     const carries = (e: DragEvent) => !!e.dataTransfer?.types.includes(TYPE);
-    day.ondragover = (e) => { if (!carries(e)) return; e.preventDefault(); e.dataTransfer!.dropEffect = "move"; day.classList.add("drop-here"); };
-    day.ondragleave = (e) => { if (!day.contains(e.relatedTarget as Node)) day.classList.remove("drop-here"); };
+    // (Over a group's column, that column is where it would go; else the day.)
+    const mark = (at: HTMLElement | null) => {
+      const track = at?.closest<HTMLElement>(".track[data-g]") || null;
+      for (const t of $$(".track.drop-here", day)) if (t !== track) t.classList.remove("drop-here");
+      track?.classList.add("drop-here");
+      day.classList.toggle("drop-here", !track);
+    };
+    day.ondragover = (e) => { if (!carries(e)) return; e.preventDefault(); e.dataTransfer!.dropEffect = "move"; mark(e.target as HTMLElement); };
+    day.ondragleave = (e) => { if (!day.contains(e.relatedTarget as Node)) { day.classList.remove("drop-here"); for (const t of $$(".track.drop-here", day)) t.classList.remove("drop-here"); } };
     day.ondrop = (e) => {
       if (!carries(e)) return;
       e.preventDefault();
       day.classList.remove("drop-here");
+      for (const t of $$(".track.drop-here", day)) t.classList.remove("drop-here");
       const [di, xi] = e.dataTransfer!.getData(TYPE).split("-").map(Number), to = Number(day.dataset.i);
+      // Into a group's column: that group's stop now. Onto its own day outside the groups: everyone's again.
+      if (dropOnGroup(e, di, xi)) return;
       if (di !== to) moveStopTo(di, xi, to);
+      else if (inGroup(state.itinerary?.days[di], xi)) setStopGroup(di, xi, di, null);
     };
   }
   for (const el of $$<HTMLButtonElement>("[data-swap]", out)) el.onclick = async (e) => {
