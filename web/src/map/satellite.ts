@@ -5,6 +5,7 @@
 // photos, or when Esri's picture was taken. Loaded only when picked.
 import * as L from "leaflet";
 import { prefs } from "../core/prefs";
+import { blankOn, onBlankChange } from "./poi-setting";
 
 const SIZE = 256;
 interface Source {
@@ -228,23 +229,25 @@ async function esriPicture(map: L.Map, signal: AbortSignal): Promise<Picture | n
 const monthOf = (d: string) => new Date(Date.UTC(+d.slice(0, 4), +d.slice(4, 6) - 1, 1)).toLocaleDateString(undefined, { month: "long", year: "numeric", timeZone: "UTC" });
 const sharp = (m: number) => (m >= 1 ? `${Math.round(m)} m` : `${Math.round(m * 100)} cm`);
 
-/** The satellite map, as one layer: the pictures, place names on top, and (while it's on the map) the line saying
- *  what's shown. */
-export function satelliteLayer(map: L.Map, names = true): L.Layer {
+/** The satellite map, as one layer: the pictures, place names on top (not on the blank map), and (while it's on the
+ *  map) the line saying what's shown. */
+export function satelliteLayer(map: L.Map): L.Layer {
   const esri = (service: string) => `${ESRI}/${service}/MapServer/tile/{z}/{y}/{x}`;
   drawnBy.clear();
   const close = closeLayer();
   const pictures = [
     L.tileLayer(esri("World_Imagery"), { maxZoom: CLOSE - 1, zIndex: 1, attribution: 'Imagery &copy; <a href="https://www.esri.com" target="_blank">Esri</a>, Maxar, Earthstar Geographics' }),
     close,
-    // (Past where the names go the server sends empty tiles: the last ones are enlarged.) Left out for the blank map
-    // (Layers → Blank), where the map's own place markers do the naming.
-    ...(names ? [L.tileLayer(esri("Reference/World_Boundaries_and_Places"), { maxNativeZoom: 16, maxZoom: 22, zIndex: 3 })] : []),
   ];
-  const group = L.layerGroup(pictures);
+  // (Past where the names go the server sends empty tiles: the last ones are enlarged.) Left out on the blank map
+  // (Layers → Blank), where the map's own place markers do the naming.
+  const names = L.tileLayer(esri("Reference/World_Boundaries_and_Places"), { maxNativeZoom: 16, maxZoom: 22, zIndex: 3 });
+  const group = L.layerGroup(blankOn() ? pictures : [...pictures, names]);
   /** The flat map's pictures: taken off while the 3D view covers them (they'd be loaded and drawn for nothing). */
+  let flatShown = true, unlisten: (() => void) | null = null;
   const flat = (shown: boolean) => {
-    const put = () => { for (const l of pictures) if (shown) group.addLayer(l); else group.removeLayer(l); };
+    flatShown = shown;
+    const put = () => { for (const l of [...pictures, names]) if (flatShown && (l !== names || !blankOn())) group.addLayer(l); else group.removeLayer(l); };
     // (Put back while the satellite map is being taken off, as the 3D view closes with it: only once it's off. Until
     // then the group still counts as on the map, and the pictures would be left lying under the next map.)
     if (shown && !on) queueMicrotask(put); else put();
@@ -294,10 +297,12 @@ export function satelliteLayer(map: L.Map, names = true): L.Layer {
   group.on("add", () => {
     note.addTo(map); say(""); map.on("moveend", later); close.on("load", later); update();
     on = true;
-    import("./satellite-3d").then((m) => { if (on) view3d = m.attach3d(map, later, flat); }).catch(() => { /* no WebGL here: the flat pictures */ });
+    unlisten = onBlankChange(() => flat(flatShown));
+    import("./satellite-3d").then((m) => { if (on) view3d = m.attach3d(map, "satellite", later, flat); }).catch(() => { /* no WebGL here: the flat pictures */ });
   });
   group.on("remove", () => {
     on = false; view3d?.remove(); view3d = null; flat(true);
+    unlisten?.(); unlisten = null;
     clearTimeout(timer); asking?.abort(); asking = null;
     map.off("moveend", later); close.off("load", later);
     for (const s of credited) map.attributionControl?.removeAttribution(credit(s));

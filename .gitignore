@@ -7,6 +7,8 @@
 /keys.json
 /gemini-usage.json
 /settings.json
+# Your taste: the places you rated and the profile written from them.
+/taste.json
 # Drive sync: the Google sign-in token, what's synced, and copies of the folders' trips.
 /sync/
 # The settings (with a secret key) of the SearXNG the app sets up.

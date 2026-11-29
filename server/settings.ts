@@ -70,6 +70,12 @@ export interface AppPrefs {
   liveSave: boolean;
   /** Look the plan's places up on Wikimedia for the trip preview's pictures (off unless switched on). */
   placePictures: boolean;
+  /** Your taste (experimental): thumbs on stops and places, and the profile from them given to the planner. */
+  taste: boolean;
+  /** Your taste may also go to models that don't run on this computer (off unless they said so, past a warning). */
+  tasteCloud: boolean;
+  /** The model that writes the profile from the ratings; "" for the one that plans. */
+  tasteModel: string;
   /** Download the transport lines (for the map's Layers) around the trip's stays in the background, and how far around
    *  each stay (km). */
   /** The map's transport lines from OpenStreetMap (the Layers panel's lines, and the areas downloaded for them): off
@@ -84,7 +90,7 @@ export interface AppPrefs {
 }
 
 export const APP_DEFAULTS: AppPrefs = {
-  units: "km", temp: "c", clock: "24", dates: "auto", mapNames: "local", satPhotos: "sharp", showPlaces: true, showRoutes: true, mapsApp: "google", startWith: "last", autoSave: false, liveSave: true, placePictures: false,
+  units: "km", temp: "c", clock: "24", dates: "auto", mapNames: "local", satPhotos: "sharp", showPlaces: true, showRoutes: true, mapsApp: "google", startWith: "last", autoSave: false, liveSave: true, placePictures: false, taste: false, tasteCloud: false, tasteModel: "",
   transitLines: false, linesDownload: true, linesRadius: 10, displayCurrency: "",
   newTrip: { currency: "EUR", travelers: 1, dailyBudget: 100, pace: "balanced (3-5 stops per day)" },
 };
@@ -107,6 +113,9 @@ function cleanApp(a: Partial<AppPrefs> = {}, base: AppPrefs = APP_DEFAULTS): App
     autoSave: pick("autoSave", (v) => typeof v === "boolean"),
     liveSave: pick("liveSave", (v) => typeof v === "boolean"),
     placePictures: pick("placePictures", (v) => typeof v === "boolean"),
+    taste: pick("taste", (v) => typeof v === "boolean"),
+    tasteCloud: pick("tasteCloud", (v) => typeof v === "boolean"),
+    tasteModel: pick("tasteModel", (v) => typeof v === "string" && v.length <= 200),
     transitLines: pick("transitLines", (v) => typeof v === "boolean"),
     linesDownload: pick("linesDownload", (v) => typeof v === "boolean"),
     linesRadius: Number(pick("linesRadius", (v) => [5, 10, 20].includes(Number(v)))),

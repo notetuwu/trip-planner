@@ -1,7 +1,9 @@
-// The quick-start guide (the rocket next to Settings; it opens by itself the first time the app starts): what's set
-// up on this computer and what's missing, in sections: a model to plan with (Claude Code, API keys, local models with
-// Ollama), web research for local models (the search engine, a Brave key, Docker and SearXNG), making it yours (the
-// settings worth a look) and the first trip. Each check shows its status; what's missing links to where it's set up.
+// The quick-start guide (the rocket next to Settings; it opens by itself the first time the app starts), as four
+// steps shown one at a time: a model to plan with (Claude Code, local models with Ollama, API keys), the first trip
+// (the four steps to a plan, and what to do with one), web research for local models (the search engine, a Brave key,
+// Docker and SearXNG) and making it yours (the settings worth a look). The steps' row says what's ready and what's
+// missing; it opens on the model while there's none to plan with, on the first trip otherwise. What's missing links
+// to where it's set up.
 import type { CloudProvider, KeyStatus } from "../../../shared/types";
 import { $, api, esc } from "../core/dom";
 import { ext, icon } from "../core/icons";
@@ -39,35 +41,45 @@ const researchReady = (s: Setup) => (s.search === "brave" && s.braveKey)
 const chip = (m: Mark, text: string) => `<span class="qs-chip ${m}">${m === "wait" ? `<span class="sx-spin small"></span>` : m === "ok"
   ? `<svg class="sx-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>` : m === "warn" ? icon("warn") : icon("x")}${esc(text)}</span>`;
 
-/** The five things checked, as a row of ticks at the top. */
-function checklist(s: Setup | null) {
-  const items: [string, Parameters<typeof icon>[0], Mark, string][] = s ? [
-    ["Claude Code", "terminal", s.claude ? "ok" : "off", s.claude ? "Found" : "Not found"],
-    ["API keys", "key", anyKey(s) ? "ok" : "off", anyKey(s) ? `${Object.values(s.keys).filter((k) => k?.set).length} set` : "None"],
-    ["Ollama", "cpu", s.localModels ? "ok" : s.ollama.installed ? "warn" : "off", s.localModels ? `${s.localModels} model${s.localModels > 1 ? "s" : ""}` : s.ollama.running ? "No model yet" : s.ollama.installed ? "Not running" : "Not installed"],
-    ["Docker", "container", s.searxng.docker === "ok" ? "ok" : s.searxng.docker === "stopped" ? "warn" : "off", s.searxng.docker === "ok" ? "Running" : s.searxng.docker === "stopped" ? "Not running" : "Not installed"],
-    ["SearXNG", "search", s.searxng.running ? "ok" : s.searxng.installed ? "warn" : "off", s.searxng.running ? (s.searxng.linked ? "Running" : "Unused") : s.searxng.installed ? "Stopped" : "Not set up"],
-  ] : ["Claude Code", "API keys", "Ollama", "Docker", "SearXNG"].map((n, i) => [n, (["terminal", "key", "cpu", "container", "search"] as const)[i], "wait", "Checking…"]);
-  return `<ul class="qs-checks">${items.map(([name, ico, m, text], i) => `<li class="qs-check ${m}" style="--i:${i}">
-      <span class="qs-check-icon">${icon(ico)}</span><span class="qs-check-text"><b>${name}</b>${chip(m, text)}</span></li>`).join("")}</ul>`;
-}
+type Step = "model" | "trip" | "research" | "extras";
+const STEPS: Step[] = ["model", "trip", "research", "extras"];
+/** The step shown, and whether they picked it themselves (until then it follows what the checks find). */
+let step: Step = "trip", picked = false;
 
 function hero(s: Setup | null) {
   const ready = !!s && canPlan(s);
-  const title = !s ? "Checking this computer…" : ready ? "You're ready to plan" : "One thing left: a model to plan with";
-  const sub = !s ? "Looking for Claude Code, API keys, Ollama, Docker and SearXNG."
-    : ready ? (researchReady(s) || !s.localModels ? "Everything that's needed is here. The rest below is optional, to make it even better."
-      : "Local models plan best with a proper web search: set one up under Web research below.")
-    : "Pick one of the three ways below: Claude Code, an API key, or a free local model.";
+  // (Always ready: a trip can be planned by hand. A model is what writes plans for them.)
+  const title = !s ? "Checking this computer…" : ready ? "You're ready to plan" : "Ready to plan by hand";
+  const sub = !s ? "Looking for what there is to plan with."
+    : ready ? (researchReady(s) || !s.localModels ? "Everything that's needed is here. Start with your first trip; the rest is optional."
+      : `Local models plan best with a proper web search: <button type="button" class="link-btn" data-step="research">set one up</button>.`)
+    : `You can add stays and stops yourself right away. To have plans written for you, add a model: Claude Code, a free local model, or an API key.`;
   return `<div class="qs-hero${ready ? " ready" : ""}">
     <div class="qs-badge-big">${!s ? `<span class="qs-rocket">${icon("rocket")}</span>` : ready ? `<svg class="sx-check big" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>` : icon("compass")}</div>
     <div><h2>${title}</h2><p>${sub}</p></div>
-  </div>${checklist(s)}`;
+  </div>`;
 }
 
-const section = (n: number, title: string, intro: string, badge: string, body: string) => `
-  <section class="qs-sec" style="--i:${n}">
-    <header class="qs-sec-head"><span class="qs-num">${n}</span><div><h3>${title}</h3><p>${intro}</p></div>${badge}</header>
+/** The steps as a row to click, each with where it stands. */
+function stepsNav(s: Setup) {
+  const info: Record<Step, [string, Mark | "", string]> = {
+    model: ["A model to plan with", canPlan(s) ? "ok" : "warn", canPlan(s) ? "Ready" : "None yet"],
+    trip: ["Your first trip", "", "Four steps to a plan"],
+    research: ["Web research", researchReady(s) ? "ok" : s.localModels ? "warn" : "", researchReady(s) ? "Ready" : s.localModels ? "Recommended" : "Only for local models"],
+    extras: ["Make it yours", "", "Optional"],
+  };
+  return `<nav class="qs-steps" aria-label="The guide's steps">${STEPS.map((k, i) => {
+    const [title, m, text] = info[k];
+    return `<button type="button" class="qs-step${k === step ? " on" : ""}${m ? ` ${m}` : ""}" data-step="${k}"${k === step ? ' aria-current="step"' : ""} style="--i:${i}">
+      <span class="qs-step-num">${m === "ok" ? `<svg class="sx-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>` : i + 1}</span>
+      <span class="qs-step-text"><b>${title}</b><small>${text}</small></span></button>`;
+  }).join("")}</nav>`;
+}
+
+/** A step's page: what it's about, where it stands, and its contents. */
+const section = (_n: number, title: string, intro: string, badge: string, body: string) => `
+  <section class="qs-sec">
+    <header class="qs-sec-head"><div><h3>${title}</h3><p>${intro}</p></div>${badge}</header>
     ${body}
   </section>`;
 
@@ -92,11 +104,12 @@ function modelSection(s: Setup) {
     <article class="qs-opt wide${anyKey(s) ? " on" : ""}">
       <div class="qs-opt-head"><span class="qs-opt-icon">${icon("key")}</span><b>An API key</b>${chip(anyKey(s) ? "ok" : "off", anyKey(s) ? "Set" : "None yet")}</div>
       <p>Start free with a Google Gemini key (a few plans a day on its free tier; <button type="button" class="link-btn" data-settings="ai" data-provider="gemini">step-by-step guide and what to know</button>), or pay per use with Anthropic, OpenAI or OpenRouter (a long trip with research on a top model costs a euro or two). Keys stay on this computer.</p>
-      <div id="qsKeys" class="qs-keys"></div>
+      <details class="qs-fold"${anyKey(s) || !canPlan(s) ? " open" : ""}><summary>${anyKey(s) ? "Your keys" : "Enter a key"}: Gemini, Anthropic, OpenAI, OpenRouter</summary>
+        <div id="qsKeys" class="qs-keys"></div></details>
     </article>
   </div>`;
-  return section(1, "A model to plan with", "The planner needs at least one. You can switch between them any time in the Model menu.",
-    canPlan(s) ? `<span class="qs-badge ok">${icon("check")} Ready</span>` : `<span class="qs-badge need">Needed</span>`, body);
+  return section(1, "A model to plan with", "A model writes the plan for you: one of these is enough, and you can switch between them any time in the Model menu. Without one you can still plan every day by hand.",
+    canPlan(s) ? `<span class="qs-badge ok">${icon("check")} Ready</span>` : `<span class="qs-badge warn">None yet</span>`, body);
 }
 
 function researchSection(s: Setup) {
@@ -109,14 +122,14 @@ function researchSection(s: Setup) {
        <div class="qs-acts"><button type="button" class="btn solid" data-search="searxng">${icon("container")} Set up SearXNG (free, no account)</button><button type="button" class="btn" data-search="brave">${icon("key")} Use a Brave key</button></div>`;
   const badge = researchReady(s) ? `<span class="qs-badge ok">${icon("check")} Ready</span>`
     : s.localModels ? `<span class="qs-badge warn">Recommended</span>` : `<span class="qs-badge">Optional</span>`;
-  return section(2, "Web research for local models", "Opening hours, prices and events from the web. Claude and API models search by themselves; local models search through the planner, so they need a search engine.",
+  return section(3, "Web research for local models", "Opening hours, prices and events from the web. Claude and API models search by themselves, so there's nothing to do here for them. Local models search through the planner, and need a search engine for it.",
     badge, `<div class="qs-research"><div class="qs-row"><b>Search engine</b><div class="segs">${seg("auto", "Automatic")}${seg("searxng", "SearXNG")}${seg("brave", "Brave")}</div></div>${detail}</div>`);
 }
 
 function extrasSection() {
   const row = (ico: Parameters<typeof icon>[0], title: string, text: string, tab: string, label: string) => `<div class="qs-link">
     <span class="qs-opt-icon">${icon(ico)}</span><div><b>${title}</b><p>${text}</p></div><button type="button" class="btn" data-settings="${tab}">${label}</button></div>`;
-  return section(3, "Make it yours", "Optional, and all in Settings.", `<span class="qs-badge">Optional</span>`, `<div class="qs-links">
+  return section(4, "Make it yours", "Optional, and all in Settings.", `<span class="qs-badge">Optional</span>`, `<div class="qs-links">
     <div class="qs-link qs-link-key"><span class="qs-opt-icon">${icon("images")}</span><div><b>Your photos on the map</b><p>With a free Google key, the photos of a Google Drive folder (shared as "Anyone with the link") show on the map at the spot each was taken. Settings → Photos says how to get one.</p>
       <div class="qs-keys kf-svc">${serviceKeyField("google", serviceKeys.google, true)}</div></div></div>
     <div class="qs-link qs-link-key"><span class="qs-opt-icon">${icon("pin")}</span><div><b>Faster place lookups</b><p>A free Geoapify key finds hundreds of saved places much faster (3,000 lookups a day).</p>
@@ -130,24 +143,49 @@ function extrasSection() {
 }
 
 function firstTripSection() {
-  const step = (n: number, ico: Parameters<typeof icon>[0], title: string, text: string, act: string, label: string) => `<li class="qs-trip-step" style="--i:${n}">
-    <span class="qs-trip-num">${icon(ico)}</span><b>${title}</b><p>${text}</p><button type="button" class="link-btn" data-go="${act}">${label} →</button></li>`;
-  return section(4, "Your first trip", "Four steps from an idea to a day-by-day plan.", "", `<ol class="qs-trip">
-    ${step(0, "route", "Where to stay", "Add your stays with dates, or describe the trip and let Plan a route suggest them.", "route", "Plan a route")}
-    ${step(1, "pin", "Places you like", "Import a Google Maps list or a CSV and star the must-sees.", "places", "Manage places")}
-    ${step(2, "sparkles", "Generate", "Pick a model and generate: real places, real roads and opening hours are checked.", "generate", "To Planning")}
-    ${step(3, "chat", "Fine-tune", "Ask the trip chat for changes (“make day 3 easier”), re-plan a day, export it for your phone.", "chat", "Open the chat")}
-  </ol>`);
+  const row = (n: number, ico: Parameters<typeof icon>[0], title: string, text: string, act: string, label: string) => `<li class="qs-trip-step" style="--i:${n}">
+    <span class="qs-trip-num">${icon(ico)}</span><div><b>${n + 1}. ${title}</b><p>${text}</p></div><button type="button" class="btn" data-go="${act}">${label}</button></li>`;
+  const more = (ico: Parameters<typeof icon>[0], title: string, text: string) => `<div class="qs-more-item"><span class="qs-opt-icon">${icon(ico)}</span><div><b>${title}</b><p>${text}</p></div></div>`;
+  return section(2, "Your first trip", "Four steps from an idea to a day-by-day plan.", "", `<ol class="qs-trip">
+    ${row(0, "route", "Where to stay", "Add your stays with their dates on the left. Or describe the trip and let Plan a route suggest the stays.", "route", "Plan a route")}
+    ${row(1, "pin", "Places you like", "Optional: import a Google Maps list or a CSV file and star the must-sees. Without any, the planner picks.", "places", "Manage places")}
+    ${row(2, "sparkles", "Generate", "Pick a model and generate: the plan uses real places, real roads and opening hours, and is checked before you see it. Or choose “plan it yourself” under the button and add the stops by hand.", "generate", "To Planning")}
+    ${row(3, "chat", "Fine-tune", "Ask the trip chat for changes (“make day 3 easier”), re-plan a single day, or edit any stop by hand.", "chat", "Open the chat")}
+  </ol>
+  <h4 class="qs-sub">Once you have a plan</h4>
+  <div class="qs-more">
+    ${more("search", "Explore the map", "Search for a place or a kind of place (“ramen”, “pharmacy”), or click anything on the map to see what it is and when it's open, and add it.")}
+    ${more("phone", "Take it with you", "Export makes one file for your phone that works without internet: the map, each day's stops and your expenses.")}
+    ${more("wallet", "Costs", "What the trip costs, what was really paid, and who owes whom at the end.")}
+    ${more("pencil", "Journal", "Write what you really did each day. The plan stays as it was, with the trip as it went beside it.")}
+  </div>`);
+}
+
+/** Another step of the guide. */
+function show(k: Step) {
+  step = k; picked = true;
+  // (The opening's slide-in is over once they move: it doesn't play again for each step.)
+  $("#qsBody").classList.remove("intro");
+  render();
+  $("#qsBody").scrollTop = 0;
 }
 
 function render() {
   const body = $("#qsBody");
+  const at = STEPS.indexOf(step), back = $<HTMLButtonElement>("#qsBack"), next = $<HTMLButtonElement>("#qsNext");
+  back.hidden = !setup || !!error || at === 0;
+  next.hidden = !setup || !!error || at === STEPS.length - 1;
+  // "Start planning" is the way out from any step; it's the main button once there's no next one.
+  $("#qsDone").classList.toggle("solid", next.hidden);
   if (error) { body.innerHTML = `${hero(null)}<p class="error-text">${icon("warn")} ${esc(error)}</p>`; return; }
-  body.innerHTML = hero(setup) + (setup ? modelSection(setup) + researchSection(setup) + extrasSection() + firstTripSection() : "");
+  const page = !setup ? "" : step === "model" ? modelSection(setup) : step === "research" ? researchSection(setup) : step === "extras" ? extrasSection() : firstTripSection();
+  body.innerHTML = hero(setup) + (setup ? `${stepsNav(setup)}<div class="qs-pane" data-pane="${step}">${page}</div>` : "");
   if (!setup) return;
   if (!animated) { animated = true; body.classList.add("intro"); setTimeout(() => body.classList.remove("intro"), 2400); }
   const s = setup;
-  renderKeyRows($("#qsKeys"), () => { refreshModels(); check(); }, s.keys);
+  const keys = body.querySelector<HTMLElement>("#qsKeys");
+  if (keys) renderKeyRows(keys, () => { refreshModels(); check(); }, s.keys);
+  body.querySelectorAll<HTMLButtonElement>("[data-step]").forEach((b) => { b.onclick = () => show(b.dataset.step as Step); });
   wireServiceKeys(body, (now) => { serviceKeys = now.serviceKeys || {}; check(); });
   body.querySelectorAll<HTMLButtonElement>("[data-settings]").forEach((b) => { b.onclick = () => toSettings(b.dataset.settings as Parameters<typeof openSettings>[0], b.dataset.provider as Parameters<typeof openSettings>[2]); });
   body.querySelectorAll<HTMLButtonElement>("[data-search]").forEach((b) => { b.onclick = () => setSearch(b.dataset.search as Setup["search"]); });
@@ -184,6 +222,8 @@ async function check() {
   try {
     const [now, settings] = await Promise.all([api<Setup>("/api/setup"), api<{ serviceKeys?: Record<ServiceKey, KeyStatus> }>("/api/settings").catch(() => null)]);
     setup = now; serviceKeys = settings?.serviceKeys || {};
+    // Until they pick a step themselves: the model while there's none to plan with, else the first trip.
+    if (!picked) step = canPlan(now) ? "trip" : "model";
   }
   catch (e) { error = `Couldn't check this computer: ${(e as Error).message}`; }
   loading = false; btn?.classList.remove("spinning");
@@ -192,7 +232,7 @@ async function check() {
 
 export function openQuickstart() {
   const d = dialog();
-  if (!d.open) { d.showModal(); animated = false; }
+  if (!d.open) { d.showModal(); animated = false; picked = false; }
   render();
   check();
   // Seen: it doesn't open by itself again.
@@ -203,5 +243,7 @@ export function initQuickstart() {
   $("#quickstartBtn").onclick = openQuickstart;
   $("#qsRecheck").onclick = () => check();
   $("#qsDone").onclick = () => dialog().close();
+  $("#qsBack").onclick = () => show(STEPS[Math.max(0, STEPS.indexOf(step) - 1)]);
+  $("#qsNext").onclick = () => show(STEPS[Math.min(STEPS.length - 1, STEPS.indexOf(step) + 1)]);
   dialog().addEventListener("close", () => refreshModels());
 }

@@ -10,6 +10,7 @@ import { bookingsSection, placeLines, requestsSection, trainsSection } from "../
 import { DETAIL, dayShapeLines } from "../prompt";
 import type { NearbyPlace } from "../../trip/nearby";
 import { placeMixOf, prefsLines } from "../../trip/prefs";
+import { tasteLines } from "../../taste";
 import type { Trip } from "../types";
 import { type Frame, LONG_HOURS, TOO_LONG_HOURS, legHours, travelLoad } from "./frames";
 import { short } from "./text";
@@ -125,7 +126,7 @@ function about(trip: Trip) {
 }
 
 export function outlinePrompt({ trip, frames, candidates, unplaced }: OutlineInput) {
-  const requests = [requestsSection(trip), bookingsSection(trip), trainsSection(trip)].filter(Boolean).join("\n\n");
+  const requests = [requestsSection(trip), tasteLines(trip), bookingsSection(trip), trainsSection(trip)].filter(Boolean).join("\n\n");
   const lists = candidates.map((c) => [
     c.saved.length ? `### ${short(c.city)}: saved places\n${placeLines(trip, c.saved)}` : "",
     c.wished?.length ? `### ${short(c.city)}: what they asked to see, found nearby (OpenStreetMap)\n${wishedLines(c.wished)}` : "",
@@ -175,7 +176,7 @@ export interface BatchInput {
 
 export function batchPrompt(b: BatchInput) {
   const { trip } = b;
-  const requests = [requestsSection(trip), bookingsSection(trip), trainsSection(trip)].filter(Boolean).join("\n\n");
+  const requests = [requestsSection(trip), tasteLines(trip), bookingsSection(trip), trainsSection(trip)].filter(Boolean).join("\n\n");
   const days = b.frames.map((f) => {
     const p = b.plans.get(f.date);
     return `${frameLine(f)}${p ? `\n   plan: ${p.title}${p.theme ? ` - ${p.theme}` : ""}${p.places.length ? `\n   places: ${p.places.join("; ")}` : ""}` : ""}`;

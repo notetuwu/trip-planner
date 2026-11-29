@@ -206,3 +206,24 @@
 .empty-acts { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 10px; margin-top: 16px; }
 #emptyPlan { display: block; margin: 8px auto 0; font-size: 12.5px; }
 body.read-only .add-stop, body.read-only #emptyPlan { display: none !important; }
+
+/* Your taste (taste/taste.ts): a thumb up and down on a stop, and in the map's place panel; the "why" box under one. */
+.thumbs { display: inline-flex; align-items: center; gap: 2px; }
+.thumbs[hidden] { display: none; }
+.thumb { all: unset; cursor: pointer; color: var(--muted); opacity: .45; display: inline-flex; padding: 2px; border-radius: 6px; }
+.thumb:hover, .thumb:focus-visible { opacity: 1; color: var(--ink); background: var(--hover); }
+.thumb:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.thumb.set { opacity: 1; }
+.thumb.up.set { color: var(--ok); }
+.thumb.down.set { color: var(--warn); }
+.thumb.set svg { fill: color-mix(in srgb, currentColor 22%, transparent); }
+.jr-stops .thumbs { align-self: center; }
+.plc-rate { margin-left: auto; display: inline-flex; align-items: center; }
+.plc-rate .thumb { padding: 7px; font-size: 16px; opacity: .7; }
+.thumb-why { position: fixed; z-index: 4000; width: min(300px, calc(100vw - 16px)); box-sizing: border-box; padding: 10px 12px 12px; display: grid; gap: 4px;
+  background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 8px 28px rgba(0, 0, 0, .22); font-size: 13px; }
+.thumb-why .hint { font-size: 12px; }
+.thumb-why-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.thumb-why .chip { cursor: pointer; font: inherit; font-size: 12px; }
+.thumb-why .chip.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+@media print { .thumbs, .thumb-why { display: none !important; } }

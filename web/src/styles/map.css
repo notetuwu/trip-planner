@@ -159,6 +159,9 @@
 .stay-pin { width: 30px; height: 30px; border-radius: 50% 50% 50% 0; transform: rotate(-45deg); background: var(--accent); border: 3px solid #fff; box-shadow: 0 2px 6px rgba(0,0,0,.35); display: grid; place-items: center; }
 .stay-pin b { transform: rotate(45deg); color: #fff; font-size: 12px; }
 .num-pin { width: 22px; height: 22px; border-radius: 50%; background: var(--c); color: #fff; border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.35); display: grid; place-items: center; font: 700 11px Inter, sans-serif; transition: transform .15s; }
+.num-pin:hover { transform: scale(1.25); }
+.stay-pin { transition: transform .15s; }
+.stay-pin:hover { transform: rotate(-45deg) scale(1.15); }
 .num-pin.hot { transform: scale(1.5); z-index: 1000; }
 /* Couldn't be looked up: placed at the model's own estimate, which may be off. */
 .num-pin.approx { border-style: dashed; opacity: .6; }
@@ -877,6 +880,8 @@
 /* The satellite map in 3D (map/satellite-3d.ts): a tilting map laid over the flat one, under the map's own buttons. */
 #map .sat3d-view { position: absolute; inset: 0; z-index: 500; background: #1a2430; }
 .sat3d-view .maplibregl-canvas { outline: none; }
+/* Until it shows what the flat map shows: not seen, the pointer goes through to the flat map. */
+#map .sat3d-view.opening { opacity: 0; pointer-events: none; }
 /* Its buttons, in the corner like Google Maps': the compass (in 3D) over the 3D / 2D switch. */
 .sat3d-ctl { margin: 0 8px 8px 0 !important; display: flex; flex-direction: column; align-items: center; gap: 6px; }
 .sat3d-ctl[hidden], .sat3d-ctl [hidden] { display: none; }
@@ -884,6 +889,8 @@
 .sat3d-btn { border-radius: 10px; }
 .sat3d-compass { border-radius: 50%; }
 .sat3d-compass svg { display: block; }
+.sat3d-needle { transform-origin: 16px 16px; }
+.sat3d-btn:disabled { opacity: .6; cursor: default; }
 .sat3d-btn:hover, .sat3d-compass:hover { border-color: var(--accent); }
 /* (The flat map underneath isn't painted while this one covers it.) */
 #map.sat3d .leaflet-map-pane { visibility: hidden; }

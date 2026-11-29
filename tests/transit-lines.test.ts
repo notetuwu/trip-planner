@@ -3,6 +3,16 @@
 // sharing the shapes, with the stops and the lines calling there.
 import { describe, expect, it, vi } from "vitest";
 import { cancelLines, inSwissReach, linesFor, splitArea, toCell } from "../server/geo/transit-lines";
+import { fromLabel } from "../server/geo/station-lines";
+
+describe("a station's lines from the downloaded areas", () => {
+  it("a downloaded line's label gives its number, name and ends", () => {
+    expect(fromLabel("5 · Kriens – Luzern")).toEqual({ ref: "5", name: "Kriens – Luzern", from: "Kriens", to: "Luzern" });
+    expect(fromLabel("RB 2 · Zwickau => Plauen => Adorf")).toEqual({ ref: "RB 2", name: "Zwickau => Plauen => Adorf", from: "Zwickau", to: "Adorf" });
+    expect(fromLabel("S41")).toEqual({ ref: "S41", name: "", from: "", to: "" });
+    expect(fromLabel("Yamanote Line")).toEqual({ ref: "", name: "Yamanote Line", from: "", to: "" });
+  });
+});
 
 let next = 1000;
 const rel = (tags: Record<string, string>, id = next++) => ({ type: "relation", id, tags });

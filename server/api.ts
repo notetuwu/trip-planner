@@ -46,6 +46,7 @@ import { suggestStops } from "./trip/stops";
 import { planRoute } from "./trip/route-plan";
 import { askCompanion, compactChat } from "./trip/companion";
 import { reviewJournalDay } from "./trip/journal";
+import { forgetTaste, rate, readTaste, setProfile, writeProfile } from "./taste";
 import { streamProgress } from "./util/progress-stream";
 import { busyWhile, goodbye, openWindows, ping, touch } from "./util/activity";
 import { refuse } from "./util/guard";
@@ -299,6 +300,21 @@ export async function handleApi(req: Req, res: Res): Promise<boolean> {
       const body = await readJson(req);
       if (!body?.model || !body?.text) sendJson(res, 400, { error: "A model and a journal entry are needed" });
       else await busyWhile(() => streamProgress(res, (report, signal) => reviewJournalDay(body, report, signal)));
+    }
+    // Your taste (server/taste.ts): the ratings and the profile, on this computer only.
+    else if (path === "/api/taste" || path.startsWith("/api/taste/")) {
+      if ((req as Req & { lan?: boolean }).lan) sendJson(res, 403, { error: "That's only available on the computer the planner runs on." });
+      else if (method === "GET" && path === "/api/taste") sendJson(res, 200, readTaste());
+      else if (method !== "POST") sendJson(res, 405, { error: "Not that way" });
+      else if (path === "/api/taste/rate") sendJson(res, 200, rate(await readJson(req)));
+      else if (path === "/api/taste/profile") sendJson(res, 200, setProfile((await readJson(req))?.profile));
+      else if (path === "/api/taste/forget") sendJson(res, 200, forgetTaste());
+      else if (path === "/api/taste/write") {
+        const body = await readJson(req);
+        if (!body?.model) sendJson(res, 400, { error: "A model is needed" });
+        else await busyWhile(() => streamProgress(res, (report, signal) => writeProfile(String(body.model), report, signal)));
+      }
+      else sendJson(res, 404, { error: "No such thing" });
     }
     else if (method === "POST" && path === "/api/companion") {
       const body = await readJson(req);

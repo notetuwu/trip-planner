@@ -5,12 +5,12 @@ import { gridSettingChanged } from "./lines-grid";
 import { onAppPrefs, prefs } from "../core/prefs";
 import { $, toast } from "../core/dom";
 import { session } from "../core/state";
-import { blankOn, onBlankChange, onPoisChange, poisOn, setBlankOn } from "./poi-setting";
+import { blankChosen, blankOn, englishOn, onBlankChange, onEnglishChange, onPoisChange, poisOn, setBlankOn, setEnglishOn } from "./poi-setting";
 import { openPlacePanel } from "./add";
 import { drawMap } from "./draw";
 import { wirePlacePopup } from "./place-popup";
 import { initTransitLines } from "./transit-lines";
-import { type Labels, initLayerPicker } from "./layer-picker";
+import { initLayerPicker } from "./layer-picker";
 import { initLinesDownload, resyncLines } from "./lines-download";
 import { initLinesGrid } from "./lines-grid";
 import { initPhotos } from "./photos";
@@ -31,71 +31,107 @@ const afterPopup: (() => void)[] = [];
 export function whenPopupCloses(fn: () => void) { if (popupOpen) afterPopup.push(fn); else fn(); }
 export const itemMarkers = new Map<string, L.Marker>();
 
-/** The map's look: OpenStreetMap's own map, labelled in the local language and script, OpenFreeMap's map with English
- *  names (loaded only when picked), or satellite pictures. */
-const LABELS_KEY = "trip-planner-map-labels";
-let base: L.Layer | null = null, wanted: Labels = "local";
+/** Which map shows: the flat map or satellite pictures, as last picked in this browser (not kept in the trip). The
+ *  flat map is OpenStreetMap's own pictures, labelled in the local language and script; with English names, or blank
+ *  (both switches in the Layers panel, poi-setting.ts), it's drawn here from OpenFreeMap's data (loaded only then). */
+export type MapKind = "flat" | "satellite";
+const KIND_KEY = "trip-planner-map-kind";
+/** (Where the choice was kept when the names were part of it: "local", "english" or "satellite".) */
+const OLD_KEY = "trip-planner-map-labels";
+let base: L.Layer | null = null, wanted: MapKind = "flat", shown = "", asked = "";
+/** The flat map's 3D option (satellite-3d.ts; the satellite map brings its own): its button, and whether the 3D view
+ *  covers the flat map just now (then the flat one isn't drawn underneath for nothing). */
+let flat3d: { remove(): void } | null = null, covered = false;
+const cover = (flatShown: boolean) => {
+  covered = !flatShown;
+  if (!map || !base || wanted !== "flat") return;
+  if (covered) base.remove(); else base.addTo(map);
+};
 /** The map's own places made clickable (poi-layer.ts): loaded once the map is close enough to show any. */
 let pois: typeof import("./poi-layer") | null = null, poisAsked = false;
 function wantPois() {
   if (!map || poisAsked || !poisOn() || map.getZoom() < 3) return;
   poisAsked = true;
-  import("./poi-layer").then((m) => { if (map) { m.addPoiLayer(map, wanted === "satellite", wanted === "english"); m.setPoisShown(poisOn()); pois = m; } }).catch(() => { /* no WebGL: clicks work as before */ });
+  import("./poi-layer").then((m) => { if (map) { m.addPoiLayer(map, wanted === "satellite", englishOn()); m.setPoisShown(poisOn()); pois = m; } }).catch(() => { /* no WebGL: clicks work as before */ });
 }
 // (Switched on or off in the Layers panel.)
 onPoisChange(() => { if (pois) pois.setPoisShown(poisOn()); else wantPois(); });
 
-/** Picks the place names and remembers the choice in this browser (not in the trip). */
-function chooseLabels(labels: Labels) {
-  localStorage.setItem(LABELS_KEY, labels);
-  setLabels(labels);
+/** Picks the map and remembers the choice in this browser (not in the trip). */
+function chooseKind(kind: MapKind) {
+  localStorage.setItem(KIND_KEY, kind);
+  setBase(kind);
 }
 
-async function setLabels(labels: Labels) {
+/** Puts the map picked under everything else: again when its switches change (Blank, English names). */
+async function setBase(kind: MapKind = wanted) {
   if (!map) return;
-  wanted = labels;
+  wanted = kind;
+  const blank = blankOn(), english = englishOn();
+  // (The satellite pictures take their names off and put them on themselves: not loaded anew for that.)
+  const want = kind === "satellite" ? `satellite/${prefs.app.satPhotos}` : `flat/${blank}/${english}`;
+  // (Shown already, or on its way.)
+  if (want === shown || want === asked) { pois?.showPois(kind === "satellite", english); return; }
+  asked = want;
+  const still = () => wanted === kind && blankOn() === blank && englishOn() === english;
+  /** The map drawn here can't be shown: without what needed it (Blank first, then the English names). */
+  const without = (why: string) => {
+    // (Blank is how the map starts: not chosen, so nothing to explain.)
+    if (blank && !blankChosen()) return setBlankOn(false);
+    toast(why);
+    if (blank) setBlankOn(false); else if (english) setEnglishOn(false);
+  };
   let next: L.Layer;
   try {
-    // Blank (a switch of its own in the Layers panel): the street map drawn without its place names and icons (that's
-    // the English map's drawing, whichever names were picked), the satellite pictures without their names.
-    const blank = blankOn();
-    next = labels === "satellite" ? (await import("./satellite")).satelliteLayer(map, !blank)
-    : labels === "english" || blank
-    ? (await import("./english-map")).englishLayer((why) => { toast(why); if (wanted === labels) { if (blank) setBlankOn(false); else setLabels("local"); } }, blank)
-    // As deep as the English map: OSM's tiles end at 19, further in they're enlarged.
+    next = kind === "satellite" ? (await import("./satellite")).satelliteLayer(map)
+    : english || blank ? (await import("./english-map")).englishLayer((why) => { if (still()) without(why); }, blank, english)
+    // As deep as the map drawn here: OSM's tiles end at 19, further in they're enlarged.
     : L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
       maxNativeZoom: 19, maxZoom: 22, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
     });
   } catch (e) {
-    // (Back to the local names, and the reason why.)
-    toast((e as Error).message);
-    if (blankOn() && labels !== "satellite") { setBlankOn(false); return; }
-    if (labels === "english") return setLabels("local");
+    if (asked === want) asked = "";
+    if (still() && kind === "flat") without((e as Error).message); else toast((e as Error).message);
     return;
   }
-  if (wanted !== labels) return; // picked something else while loading
+  if (asked === want) asked = "";
+  if (!still()) return; // picked something else while loading
+  if (kind === "satellite") { flat3d?.remove(); flat3d = null; covered = false; }
   base?.remove();
-  base = next.addTo(map);
+  base = next;
+  if (!covered) base.addTo(map);
+  shown = want;
+  if (kind === "flat" && !flat3d) {
+    import("./satellite-3d").then((m) => { if (map && wanted === "flat" && !flat3d) flat3d = m.attach3d(map, "flat", () => { /* no line about the pictures */ }, cover); })
+      .catch(() => { /* no WebGL here: the flat map only */ });
+  }
   // (Photos from above keep their colours in the dark theme: see map.css.)
-  map.getContainer().classList.toggle("satellite", labels === "satellite");
-  pois?.showPois(labels === "satellite", labels === "english");
+  map.getContainer().classList.toggle("satellite", kind === "satellite");
+  pois?.showPois(kind === "satellite", english);
 }
 
 export function initMap() {
-  map = L.map("map", { zoomControl: false, worldCopyJump: true, maxZoom: 22 }).setView([30, 10], 2);
+  // (Its closest and furthest zoom said here: left to its layers, the map zooms itself in to 14 the moment the satellite
+  // map's close-up pictures, which start there, are the only layer on it that says.)
+  map = L.map("map", { zoomControl: false, worldCopyJump: true, minZoom: 0, maxZoom: 22 }).setView([30, 10], 2);
   // The stops of the plan's rides (where to get on, with the line): over the lines and photos, under the day's pins.
   map.createPane("rideStops").style.zIndex = "430";
-  // Place names: as last picked in this browser, else as set in Settings; picking them in Settings applies at once.
-  const saved = localStorage.getItem(LABELS_KEY);
-  // ("blank" was one of the looks for a short while: it's a switch now.)
-  if (saved === "blank") { localStorage.setItem(LABELS_KEY, "local"); setBlankOn(true); }
-  setLabels(saved === "english" || saved === "local" || saved === "satellite" ? saved : prefs.app.mapNames);
-  onBlankChange(() => setLabels(wanted));
+  // The map as last picked in this browser (the flat one to begin with), its names as last picked, else as set in
+  // Settings; picking them in Settings applies at once.
+  // (The names were part of that choice once: "local", "english" or "satellite" in one. Taken apart here.)
+  const old = localStorage.getItem(OLD_KEY);
+  if (old) {
+    localStorage.removeItem(OLD_KEY);
+    if (old === "satellite") localStorage.setItem(KIND_KEY, "satellite");
+    else if (old === "english" || old === "local") setEnglishOn(old === "english");
+  }
+  setBase(localStorage.getItem(KIND_KEY) === "satellite" ? "satellite" : "flat");
+  onBlankChange(() => setBase());
+  onEnglishChange(() => setBase());
   let setting = prefs.app.mapNames;
-  onAppPrefs(() => { if (prefs.app.mapNames !== setting) chooseLabels(setting = prefs.app.mapNames); });
+  onAppPrefs(() => { if (prefs.app.mapNames !== setting) setEnglishOn((setting = prefs.app.mapNames) === "english"); });
   // Which satellite pictures to show close up (Settings → Map): drawn anew when that changes.
-  let sat = prefs.app.satPhotos;
-  onAppPrefs(() => { if (prefs.app.satPhotos !== sat) { sat = prefs.app.satPhotos; if (wanted === "satellite") setLabels("satellite"); } });
+  onAppPrefs(() => setBase());
   // Keep auto-fitting to new pins until the user moves the map themselves.
   for (const ev of ["pointerdown", "wheel"]) $("#map").addEventListener(ev, () => { session.userMoved = true; }, { passive: true });
   for (const layer of Object.values(layers)) layer.addTo(map);
@@ -131,8 +167,8 @@ export function initMap() {
   initLinesGrid(map);
   initPhotos(map);
   $("#photosBtn").onclick = () => openPhotosView();
-  // The Layers button (bottom left): map style and transport lines.
-  initLayerPicker(map, { get: () => wanted, set: chooseLabels });
+  // The Layers button (bottom left): which map, what's on it, and the transport lines.
+  initLayerPicker(map, { get: () => wanted, set: chooseKind });
   // The trip's areas' lines, downloaded ahead in the background (Settings → General → Map); asked again when that changes.
   initLinesDownload(map);
   onAppPrefs(() => { resyncLines(); linesSettingChanged(); gridSettingChanged(); });

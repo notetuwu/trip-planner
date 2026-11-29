@@ -123,13 +123,16 @@ async function byTitle(lang: string, places: PlaceAsked[]): Promise<Hit[]> {
   return [...hits.values()];
 }
 
-/** One place searched for, under each of its names, in English and the country's language. */
-async function bySearch(p: PlaceAsked): Promise<Hit | null> {
+/** One place searched for, under each of its names, in English and the country's language. `located`: only an
+ *  article that says where its subject is (and that's there) counts, not one that merely has the same name: a snack bar
+ *  called "Pomme" isn't the singer. */
+async function bySearch(p: PlaceAsked, located = false): Promise<Hit | null> {
   const town = townOf(p);
   for (const lang of languages(p)) {
     for (const name of lookupNames(p)) {
       const best = (await search(lang, town && !plain(name).includes(plain(town)) ? `${name} ${town}` : name))
         .filter(usable)
+        .filter((article) => !located || (article.lat != null && article.lng != null))
         .map((article) => ({ article, score: matchScore(name, town, article, p) }))
         .filter((x) => x.score > 0)
         .sort((x, y) => y.score - x.score || x.article.index - y.article.index)[0];
@@ -165,15 +168,16 @@ async function fileInfos(hits: Hit[]): Promise<Map<string, PlacePicture | null>>
 }
 
 /** (The number goes up when what's kept can't be trusted any more, e.g. after a fault that kept "no picture".) */
-const cacheKey = (p: PlaceAsked) => `2|${plain(p.name)}|${p.lat.toFixed(3)},${p.lng.toFixed(3)}`;
+const cacheKey = (p: PlaceAsked, located = false) => `${located ? "L" : ""}2|${plain(p.name)}|${p.lat.toFixed(3)},${p.lng.toFixed(3)}`;
 
 /** The pictures of some places (null: there's none). Places not answered are left out: with `quick`, those that have
- *  to be searched for; otherwise those that couldn't be asked about, which are counted in `failed`. */
-export async function placePictures(places: PlaceAsked[], quick = false): Promise<{ pictures: Record<string, PlacePicture | null>; failed: number }> {
+ *  to be searched for; otherwise those that couldn't be asked about, which are counted in `failed`. `located`: as for
+ *  bySearch (kept apart from the answers without it). */
+export async function placePictures(places: PlaceAsked[], quick = false, located = false): Promise<{ pictures: Record<string, PlacePicture | null>; failed: number }> {
   const pictures: Record<string, PlacePicture | null> = {};
-  const keep = (p: PlaceAsked, pic: PlacePicture | null) => { cache.data[cacheKey(p)] = { at: Date.now(), pic }; cache.save(); pictures[p.id] = pic; };
+  const keep = (p: PlaceAsked, pic: PlacePicture | null) => { cache.data[cacheKey(p, located)] = { at: Date.now(), pic }; cache.save(); pictures[p.id] = pic; };
   const rest = places.filter((p) => {
-    const kept = cache.data[cacheKey(p)];
+    const kept = cache.data[cacheKey(p, located)];
     if (!kept || Date.now() - kept.at >= (kept.pic ? KEEP : KEEP_NONE)) return true;
     pictures[p.id] = kept.pic;
     return false;
@@ -189,7 +193,7 @@ export async function placePictures(places: PlaceAsked[], quick = false): Promis
       }
     } else {
       for (const p of rest) {
-        try { const hit = await bySearch(p); if (hit) hits.push(hit); else keep(p, null); }
+        try { const hit = await bySearch(p, located); if (hit) hits.push(hit); else keep(p, null); }
         catch { failed++; } // offline or asked too fast: asked again next time
       }
     }

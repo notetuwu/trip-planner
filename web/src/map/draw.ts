@@ -27,6 +27,9 @@ function drawPlaces(fitToPlaces: boolean, bounds: LatLng[]) {
     }).bindTooltip(esc(p.title), { direction: "top", offset: [0, -6] })
       .bindPopup(placePopupHtml(p), { minWidth: 240, maxWidth: 340 })
       .addTo(layers.places);
+    // (Pointed at: a little bigger.)
+    const r = mark === "must" ? 7 : 5;
+    m.on("mouseover", () => m.setRadius(r + 2.5)).on("mouseout", () => m.setRadius(r));
     placeMarkers.set(p.title, m);
     if (fitToPlaces) bounds.push([loc.lat, loc.lng]);
   }

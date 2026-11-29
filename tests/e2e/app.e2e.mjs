@@ -25,7 +25,8 @@ const STUBS = `(() => {
   window.__e2e = { open: [], requests: [], answer: () => null, delay: 0, stops: { km: 12733, hours: 156, stops: [], picked: "model" } };
   const real = window.fetch.bind(window);
   window.fetch = (u, o = {}) => {
-    const url = String(u), body = () => JSON.parse(o.body || "{}");
+    // (The address, also of a request handed over ready-made, as the 3D map does.)
+    const url = String((u && u.url) || u), body = () => JSON.parse(o.body || "{}");
     if (url.includes("/api/geocode")) {
       const results = {};
       for (const q of body().queries || []) results[geoKey(q.q, q.cc, q.near, q.stop)] = hit(q.q);
@@ -69,6 +70,12 @@ const STUBS = `(() => {
     });
     if (url.includes("World_Imagery/MapServer/tile/")) return tilePic("esri", "#334455");
     if (url.includes("cyberjapandata.gsi.go.jp")) return tilePic("gsi", "#445533");
+    // The heights of the land for the satellite map in 3D: 1000 m everywhere (as its tiles write that).
+    if (url.includes("elevation-tiles-prod")) return new Promise((r) => {
+      const c = document.createElement("canvas"); c.width = c.height = 256;
+      const x = c.getContext("2d"); x.fillStyle = "rgb(131,232,0)"; x.fillRect(0, 0, 256, 256);
+      c.toBlob((b) => r(new Response(b, { status: 200 })), "image/png");
+    });
     // Which satellite picture Esri shows at a spot: a fixed one.
     if (url.includes("World_Imagery/MapServer/identify")) return json({ results: [{ layerId: 0, attributes: { "DATE (YYYYMMDD)": "20260116", "RESOLUTION (M)": "0.34", MinMapLevel: "12", MaxMapLevel: "19" } }] });
     if (url.includes("/api/current")) return json({ at: 0 });
@@ -491,28 +498,87 @@ test("the map can show satellite pictures, picked in the Layers panel and kept f
   await page.waitFor(`!!document.querySelector(".lp-btn")`);
   await page.eval(`document.querySelector(".lp-btn").click()`);
   await page.waitFor(`!!document.querySelector('.lp-panel [data-pick="satellite"]')`);
+  // A first start: the flat map, blank, with the place markers. The map's filters are one group, the names among them.
+  const picked = `[...document.querySelectorAll(".lp-panel [data-pick]")].filter((b) => b.getAttribute("aria-pressed") === "true").map((b) => b.dataset.pick).join(" ")`;
+  assert.equal(await page.eval(picked), "flat blank markers stays routes places");
+  assert.deepEqual(await page.eval(`[...document.querySelectorAll(".lp-panel h4")].map((h) => h.textContent)`), ["Map", "Map filters", "Photos", "Transport lines"]);
+  assert.deepEqual(await page.eval(`[...[...document.querySelectorAll(".lp-panel h4")][1].nextElementSibling.querySelectorAll(".lp-label")].map((l) => l.textContent)`), ["Blank", "Place markers", "English names", "Elevation", "Stay lines", "Day routes", "Saved places"]);
+  // English names is a switch of its own, kept for the next start; Blank off with the local names is OpenStreetMap's own map.
+  await page.eval(`document.querySelector('[data-pick="english"]').click()`);
+  assert.equal(await page.eval(`document.querySelector('[data-pick="english"]').getAttribute("aria-pressed") + localStorage.getItem("trip-planner-map-names")`), "trueenglish");
+  await page.eval(`document.querySelector('[data-pick="english"]').click(); document.querySelector('[data-pick="blank"]').click()`);
+  await page.waitFor(`[...document.querySelectorAll("#map .leaflet-tile-pane img")].some((i) => /tile\\.openstreetmap\\.org/.test(i.src))`, 5000, "OpenStreetMap's own map without Blank");
+  await page.eval(`document.querySelector('[data-pick="blank"]').click()`);
+  await page.waitFor(`![...document.querySelectorAll("#map .leaflet-tile-pane img")].some((i) => /tile\\.openstreetmap\\.org/.test(i.src))`, 5000, "the blank map again");
+  // The flat map has the 3D button too: its own drawing tilted, taking the flat map's place and giving it back.
+  await page.waitFor(`document.querySelector(".sat3d-btn")?.textContent === "3D"`, 8000, "the flat map's 3D button");
+  await page.eval(`document.querySelector(".sat3d-btn").click()`);
+  if (await page.eval(`!document.querySelector(".sat3d-ctl").hidden`)) {
+    await page.waitFor(`!!document.querySelector('#map.sat3d .sat3d-view[data-base="flat"]:not(.opening)')`, 10000, "the flat map in 3D");
+    await page.eval(`document.querySelector(".sat3d-btn").click()`);
+    await page.waitFor(`!document.querySelector(".sat3d-view") && !document.querySelector("#map").classList.contains("sat3d") && !!document.querySelector("#map .leaflet-tile-pane canvas")`, 8000, "the flat map back");
+  }
+  // (A click outside it closed the panel.)
+  if (await page.eval(`!document.querySelector(".lp-panel")`)) await page.eval(`document.querySelector(".lp-btn").click()`);
+  await page.waitFor(`!!document.querySelector('.lp-panel [data-pick="satellite"]')`);
   await page.eval(`document.querySelector('[data-pick="satellite"]').click()`);
-  const sat = `document.querySelector("#map").classList.contains("satellite") && [...document.querySelectorAll("#map .leaflet-tile-pane img")].some((i) => /World_Imagery/.test(i.src))`;
+  const sat =`document.querySelector("#map").classList.contains("satellite") && [...document.querySelectorAll("#map .leaflet-tile-pane img")].some((i) => /World_Imagery/.test(i.src))`;
   await page.waitFor(sat, 5000, "the satellite tiles");
   assert.equal(await page.eval(`[...document.querySelectorAll("#map .leaflet-tile-pane img")].some((i) => /tile\\.openstreetmap\\.org/.test(i.src))`), false, "the street map is gone");
+  // Blank: the pictures without their own names; with Blank off they're written over them.
+  const named = `[...document.querySelectorAll("#map .leaflet-tile-pane img")].some((i) => /World_Boundaries_and_Places/.test(i.src))`;
+  assert.equal(await page.eval(named), false, "no names on the blank satellite map");
+  await page.eval(`document.querySelector('[data-pick="blank"]').click()`);
+  await page.waitFor(named, 5000, "the pictures' names without Blank");
+  await page.eval(`document.querySelector('[data-pick="blank"]').click()`);
+  await page.waitFor(`!(${named})`, 5000, "the names gone again");
   assert.equal(await page.eval(`document.querySelector('[data-pick="satellite"]').getAttribute("aria-pressed")`), "true");
   assert.match(await page.eval(`document.querySelector(".lp-live img").src`), /World_Imagery/, "the button shows it too");
   // Its 3D button (flat until asked): a tilting map over the flat one, with a compass; the button goes back to the
   // flat map. (Where the browser can't draw it, the buttons are hidden.)
   await page.waitFor(`!!document.querySelector(".sat3d-btn")`, 5000, "the 3D button");
   assert.equal(await page.eval(`document.querySelector(".sat3d-btn").textContent + !!document.querySelector(".sat3d-view") + document.querySelector(".sat3d-compass").hidden`), "3Dfalsetrue", "flat to begin with");
+  // (Close up over land 1000 m high: where a camera that took the land for sea level would be much too near.)
+  await page.eval(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); planner.map().setView([46.5, 9.8], 14, { animate: false }); 0`);
   await page.eval(`document.querySelector(".sat3d-btn").click()`);
   if (await page.eval(`!document.querySelector(".sat3d-ctl").hidden`)) {
-    assert.ok(await page.eval(`!!document.querySelector("#map.sat3d .sat3d-view canvas") && !document.querySelector(".sat3d-compass").hidden`), "the 3D view is over the map, with the compass");
     assert.equal(await page.eval(`document.querySelector(".sat3d-btn").textContent + localStorage.getItem("trip-planner-sat-3d")`), "2D1");
+    // It takes the flat map's place once it shows the same, as large (the point looked at on the land, not at sea
+    // level), then tilts around that point: the zoom stays the flat map's.
+    const gl = `document.querySelector(".sat3d-view").gl`;
+    await page.waitFor(`!!document.querySelector("#map.sat3d .sat3d-view:not(.opening) canvas") && !document.querySelector(".sat3d-compass").hidden`, 8000, "the 3D view over the map, with the compass");
+    await page.waitFor(`Math.round(${gl}.getPitch()) === 55`, 5000, "tilted");
+    assert.deepEqual(await page.eval(`[+${gl}.getZoom().toFixed(2), Math.round(${gl}.getCenterElevation()), +${gl}.getCenter().lat.toFixed(4)]`), [13, 1000, 46.5], "as large as the flat map, around the same point");
+    // Blank: none of the pictures' own names here either.
+    assert.equal(await page.eval(`${gl}.getLayoutProperty("names", "visibility")`), "none");
+    // The compass's arrow points the way the view looks; a click on it turns the map north up.
+    assert.equal(await page.eval(`document.querySelector(".sat3d-compass").dataset.way`), "0");
+    await page.eval(`${gl}.jumpTo({ bearing: 90, elevation: ${gl}.getCenterElevation() }); 0`);
+    assert.equal(await page.eval(`document.querySelector(".sat3d-compass").dataset.way + " " + document.querySelector(".sat3d-needle").style.transform + " " + document.querySelector(".sat3d-compass").title`), "90 rotate(90deg) Looking east. Click to turn the map north up");
     if (process.env.E2E_SHOTS) await page.screenshot(`${process.env.E2E_SHOTS}/map-satellite-3d.png`, ".map-wrap");
+    await page.eval(`document.querySelector(".sat3d-compass").click()`);
+    await page.waitFor(`document.querySelector(".sat3d-compass").dataset.way === "0"`, 5000, "north up again");
+    // Dragged across the land: the camera stays where the drag left it (no jump when it comes to rest).
+    const at = await page.eval(`(() => { const r = document.querySelector(".sat3d-view canvas").getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    await page.mouse("mousePressed", at.x, at.y);
+    for (let i = 1; i <= 10; i++) await page.mouse("mouseMoved", at.x + i * 8, at.y + i * 6);
+    const cam = `(() => { const t = ${gl}.transform, c = t.getCameraLngLat(); return [Math.round(t.getCameraAltitude() / 10), +c.lat.toFixed(3), +c.lng.toFixed(3)]; })()`;
+    const dragged = await page.eval(cam);
+    await page.mouse("mouseReleased", at.x + 80, at.y + 60);
+    await page.sleep(1200);
+    assert.notEqual(await page.eval(`+${gl}.getCenter().lat.toFixed(4)`), 46.5, "the drag moved the view");
+    await page.waitFor(`!${gl}.isMoving()`, 5000, "at rest");
+    const rested = await page.eval(cam);
+    assert.ok(Math.abs(rested[0] - dragged[0]) <= 30 && Math.abs(rested[1] - dragged[1]) < 0.02 && Math.abs(rested[2] - dragged[2]) < 0.02, `the camera where the drag left it, give or take its glide: ${JSON.stringify([dragged, rested])}`);
+    // Back to 2D: it flattens to the flat map's view, then makes way for it.
     await page.eval(`document.querySelector(".sat3d-btn").click()`);
-    assert.equal(await page.eval(`!!document.querySelector(".sat3d-view") || document.querySelector("#map").classList.contains("sat3d")`), false, "the flat map again");
-    assert.equal(await page.eval(`document.querySelector(".sat3d-btn").textContent + localStorage.getItem("trip-planner-sat-3d")`), "3D0");
+    await page.waitFor(`!document.querySelector(".sat3d-view") && !document.querySelector("#map").classList.contains("sat3d")`, 5000, "the flat map again");
+    assert.equal(await page.eval(`document.querySelector(".sat3d-btn").textContent + localStorage.getItem("trip-planner-sat-3d") + planner.map().getZoom()`), "3D014");
   }
   if (process.env.E2E_SHOTS) await page.screenshot(`${process.env.E2E_SHOTS}/map-satellite.png`, ".map-wrap");
   // Zoomed in somewhere with no photos of its own: when Esri's picture there was taken.
-  await page.eval(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); planner.map().setView([30.0444, 31.2357], 16, { animate: false }); 0`);
+  await page.sleep(500);
+  await page.eval(`window.__e2e.tiles = []; document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); planner.map().setView([30.0444, 31.2357], 16, { animate: false }); 0`);
   await page.waitFor(`/January 2026 · 34 cm per pixel/.test(document.querySelector(".sat-note")?.textContent || "")`, 5000, "the picture's date");
   assert.deepEqual(await page.eval(`[...new Set(window.__e2e.tiles)]`), ["esri"], "only Esri's pictures asked for there");
   // In a country that publishes its own photos: those and not Esri's as well (each tile from one source), credited
@@ -543,9 +609,10 @@ test("the map can show satellite pictures, picked in the Layers panel and kept f
   await page.waitFor(sat, 5000, "satellite again after a reload");
   // And back to the street map.
   await page.eval(`document.querySelector(".lp-btn").click()`);
-  await page.waitFor(`!!document.querySelector('.lp-panel [data-pick="local"]')`);
-  await page.eval(`document.querySelector('[data-pick="local"]').click()`);
-  await page.waitFor(`!document.querySelector("#map").classList.contains("satellite") && [...document.querySelectorAll("#map .leaflet-tile-pane img")].some((i) => /tile\\.openstreetmap\\.org/.test(i.src))`);
+  await page.waitFor(`!!document.querySelector('.lp-panel [data-pick="flat"]')`);
+  await page.eval(`document.querySelector('[data-pick="flat"]').click()`);
+  await page.waitFor(`!document.querySelector("#map").classList.contains("satellite") && ![...document.querySelectorAll("#map .leaflet-tile-pane img")].some((i) => /World_Imagery/.test(i.src))`);
+  assert.equal(await page.eval(`document.querySelector('[data-pick="flat"]').getAttribute("aria-pressed") + localStorage.getItem("trip-planner-map-kind")`), "trueflat");
 });
 
 test("a stay can be put on its exact spot by hand, and back on its address", async () => {
@@ -579,9 +646,100 @@ test("setting a stop's location: the map waits for a click from the start, next 
   assert.deepEqual(await page.eval(`[planner.state().itinerary.days[0].items[0].lat, !!document.querySelector(".pin-panel"), document.querySelector("#map").classList.contains("picking")]`), [45.41, false, false]);
   // Closing the panel stops the map waiting.
   await page.eval(`document.querySelector('[data-pin="0-0"]').click()`);
-  await page.waitFor(`document.querySelector("#map").classList.contains("picking")`);
+  await page.waitFor(`document.querySelector("#map").classList.contains("picking") && !!document.querySelector(".pin-panel [data-pin-close]")`);
   await page.eval(`document.querySelector(".pin-panel [data-pin-close]").click()`);
   assert.equal(await page.eval(`document.querySelector("#map").classList.contains("picking")`), false);
+});
+
+test("your taste: thumbs on the day as it went once switched on, why a place was liked, kept on this computer and shown in Settings", async () => {
+  const taste = () => page.eval(`fetch("/api/taste").then((r) => r.json())`);
+  const setApp = (app) => page.eval(`fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ app: ${JSON.stringify(app)} }) })`);
+  try {
+    await trip(PADUA_MILANO);
+    // A plan of two days; the first is worked out from the journal ("as it went"), the second is still as planned.
+    await page.eval(`(() => { const went = day("2027-09-14", "Padua", [stop("10:00", "Cappella degli Scrovegni", { lat: 45.4115, lng: 11.8795, pinned: true, kind: "sight" }), stop("13:00", "Lunch", { kind: "meal" })]);
+      planner.applyState({ ...planner.state(), itinerary: { summary: "", totalEstimatedCost: 0, days: [went, day("2027-09-15", "Padua", [stop("10:00", "Palazzo della Ragione", { kind: "sight" })])] }, actual: { "2027-09-14": { ...went, from: 1 } } }); })()`);
+    await page.waitFor(`document.querySelectorAll("#output .item").length === 3`, 10000, "the plan");
+    // The plan has no thumbs: it isn't what happened.
+    assert.equal(await page.eval(`document.querySelectorAll("#output [data-thumbs]").length`), 0);
+    await page.eval(`document.querySelector('[data-actual="1"]').click()`);
+    await page.waitFor(`document.querySelectorAll("#output .actual-day").length === 2`, 5000, "the days as they went");
+    // Off until switched on: the thumbs are there but hidden. Only on the day that's worked out, and only for a real place (not "Lunch").
+    assert.deepEqual(await page.eval(`[document.querySelectorAll("#output [data-thumbs]").length, document.querySelector("#output [data-thumbs]").hidden, !!document.querySelector("#output .as-planned [data-thumbs]")]`), [1, true, false]);
+    // Settings → Plan style → Your taste → On.
+    await page.eval(`document.querySelector("#settingsBtn").click()`);
+    await page.waitFor(`!!document.querySelector('[data-tab="planning"]')`, 10000, "the settings");
+    await page.eval(`document.querySelector('[data-tab="planning"]').click()`);
+    await page.waitFor(`!!document.querySelector('[data-app="taste"][data-v="true"]')`, 10000, "the taste switch");
+    await page.eval(`document.querySelector('[data-app="taste"][data-v="true"]').click()`);
+    await page.waitFor(`!!document.querySelector("#tasteProfile") && document.querySelector("#output [data-thumbs]").hidden === false`, 5000, "the card and the thumbs");
+    assert.match(await page.eval(`document.querySelector(".taste-row").textContent`), /None yet/);
+    assert.equal(await page.eval(`document.querySelector("#tasteWrite").disabled`), true);
+    // A model that isn't on this computer isn't sent the ratings; the card offers to allow that, behind a warning.
+    assert.match(await page.eval(`fetch("/api/taste/write", { method: "POST", body: JSON.stringify({ model: "claude-x" }) }).then((r) => r.text())`), /only go to a model on this computer/);
+    // The card has its own menu for the model that writes the profile: the planning model unless another is picked.
+    assert.deepEqual(await page.eval(`[document.querySelector("#tasteModel").value, /^Same as planning/.test(document.querySelector("#tasteModel").options[0].textContent)]`), ["", true]);
+    if (await page.eval(`!planner.state().model.startsWith("local|")`)) {
+      assert.deepEqual(await page.eval(`[!!document.querySelector(".taste-warn"), document.querySelector('[data-taste-cloud="0"]').classList.contains("on")]`), [false, true]);
+      await page.eval(`document.querySelector('[data-taste-cloud="1"]').click()`);
+      await page.waitFor(`/Send your taste to other companies/.test(document.querySelector(".ask-dialog[open] h3")?.textContent || "")`, 5000, "the warning before it's allowed");
+      await page.eval(`document.querySelector(".ask-dialog[open] button[type=submit]").click()`);
+      await page.waitFor(`!!document.querySelector(".taste-warn") && document.querySelector('[data-taste-cloud="1"]').classList.contains("on")`, 5000, "the warning on the card");
+      assert.match(await page.eval(`document.querySelector(".taste-warn").textContent`), /Risky: .* doesn't run on this computer/);
+      if (process.env.E2E_SHOTS) { await page.eval(`document.querySelector(".taste-card").scrollIntoView({ block: "start" })`); await page.screenshot(`${process.env.E2E_SHOTS}/taste-warning.png`); }
+      await page.eval(`document.querySelector('[data-taste-cloud="0"]').click()`);
+      await page.waitFor(`!document.querySelector(".taste-warn")`, 5000, "local only again");
+    }
+    await page.eval(`document.querySelector("#settingsDialog").close()`);
+    // Thumbs up: kept with what the stop is and where, and a box asks why.
+    await page.eval(`document.querySelector('#output [data-thumb="up"]').click()`);
+    await page.waitFor(`!!document.querySelector('#output .thumb.up.set') && !!document.querySelector(".thumb-why")`, 5000, "the thumb set and the why box");
+    await page.eval(`document.querySelector('.thumb-why [data-why="The atmosphere"]').click()`);
+    await page.waitFor(`fetch("/api/taste").then((r) => r.json()).then((t) => t.ratings[0]?.why?.[0] === "The atmosphere")`, 5000, "the reason kept");
+    const { at, ...kept } = (await taste()).ratings[0];
+    assert.deepEqual(kept, { name: "Cappella degli Scrovegni", like: true, why: ["The atmosphere"], kind: "sight", city: "Padua", lat: 45.4115, lng: 11.8795, group: 1 });
+    assert.match(at, /^\d{4}-\d{2}-\d{2}$/);
+    if (process.env.E2E_SHOTS) await page.screenshot(`${process.env.E2E_SHOTS}/taste-why.png`);
+    // Escape puts the box away. Thumbs down instead: the rating changes; the same thumb again takes it back.
+    await page.eval(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+    assert.equal(await page.eval(`!!document.querySelector(".thumb-why")`), false);
+    await page.eval(`document.querySelector('#output [data-thumb="down"]').click()`);
+    await page.waitFor(`!!document.querySelector('#output .thumb.down.set') && !document.querySelector('#output .thumb.up.set')`, 5000, "the other thumb");
+    assert.deepEqual((await taste()).ratings.map((r) => [r.like, r.why]), [[false, undefined]]);
+    await page.eval(`document.querySelector('#output [data-thumb="down"]').click()`);
+    await page.waitFor(`!document.querySelector('#output .thumb.set')`, 5000, "the rating taken back");
+    assert.deepEqual((await taste()).ratings, []);
+    // The profile can be written by hand; it's what the planner would be told.
+    await page.eval(`document.querySelector("#settingsBtn").click()`);
+    await page.waitFor(`!!document.querySelector("#tasteProfile")`, 10000, "the card again");
+    await page.eval(`(() => { const a = document.querySelector("#tasteProfile"); a.value = "- Likes small chapels"; a.dispatchEvent(new Event("change")); })()`);
+    await page.waitFor(`fetch("/api/taste").then((r) => r.json()).then((t) => t.profile === "- Likes small chapels")`, 5000, "the profile saved");
+    if (process.env.E2E_SHOTS) { await page.eval(`document.querySelector(".taste-card").scrollIntoView({ block: "start" })`); await page.screenshot(`${process.env.E2E_SHOTS}/taste-settings.png`); }
+    // Other models allowed, and something to send: every plan asks first. "Without it" plans without; "Send my taste" says so in the request.
+    if (await page.eval(`!planner.state().model.startsWith("local|")`)) {
+      await page.eval(`document.querySelector('[data-taste-cloud="1"]').click()`);
+      await page.waitFor(`!!document.querySelector(".ask-dialog[open] button[type=submit]")`, 5000, "the warning");
+      await page.eval(`document.querySelector(".ask-dialog[open] button[type=submit]").click()`);
+      await page.waitFor(`!!document.querySelector(".taste-warn")`, 5000, "allowed");
+      await page.eval(`document.querySelector("#settingsDialog").close()`);
+      for (const [button, sent] of [["[data-no]", undefined], ["button[type=submit]", true]]) {
+        const before = await page.eval(`window.__e2e.requests.length`);
+        await page.eval(`document.querySelector("#generate").click()`);
+        await page.waitFor(`/Send your taste to/.test(document.querySelector(".ask-dialog[open] h3")?.textContent || "")`, 5000, "the question before the plan");
+        if (process.env.E2E_SHOTS && sent) await page.screenshot(`${process.env.E2E_SHOTS}/taste-ask.png`);
+        await page.eval(`document.querySelector(".ask-dialog[open] ${button}").click()`);
+        await page.waitFor(`window.__e2e.requests.length > ${before}`, 5000, "the plan asked for");
+        assert.equal(await page.eval(`window.__e2e.requests.at(-1).tasteOk`), sent);
+        await page.waitFor(`!document.querySelector("#generate").disabled`, 10000, "the plan made");
+      }
+    }
+    await page.eval(`document.querySelector("#settingsDialog").close()`);
+  } finally {
+    await page.eval(`document.querySelector('[data-actual="0"]')?.click()`);
+    await page.eval(`fetch("/api/taste/forget", { method: "POST", body: "{}" })`);
+    await setApp({ taste: false, tasteCloud: false, tasteModel: "" });
+    await page.eval(`document.querySelectorAll("dialog[open]").forEach((d) => d.close())`);
+  }
 });
 
 test("a day split by name: in time order, a meet-up as one card, whoever is away noted", async () => {
@@ -1458,17 +1616,30 @@ const SX_NONE = { installed: false, linked: false, running: false, container: ""
 test("the quick start shows what's there and what's missing; without Claude Code the model menu has no Claude", async () => {
   await page.eval(`window.__e2e.setup = { claude: false, keys: ${JSON.stringify(NO_KEYS)}, ollama: { installed: true, running: true }, localModels: 0,
     search: "auto", braveKey: false, searxngUrl: "", searxng: ${JSON.stringify(SX_NONE)} }; document.querySelector("#quickstartBtn").click()`);
-  await page.waitFor(`/One thing left/.test(document.querySelector(".qs-hero h2")?.textContent || "")`, 5000, "the checks");
-  assert.equal(await page.eval(`document.querySelectorAll(".qs-check").length`), 5);
-  assert.match(await page.eval(`document.querySelector(".qs-check:nth-child(1)").textContent`), /Claude Code.*Not found/);
-  assert.match(await page.eval(`document.querySelector(".qs-check:nth-child(3)").textContent`), /Ollama.*No model yet/);
-  assert.equal(await page.eval(`document.querySelectorAll("#qsKeys [data-kf]").length`), 4, "the API key inputs (Gemini, Anthropic, OpenAI, OpenRouter)");
-  // Choosing SearXNG shows its steps (Docker first).
+  await page.waitFor(`/Ready to plan by hand/.test(document.querySelector(".qs-hero h2")?.textContent || "")`, 5000, "the checks");
+  // Four steps, one page at a time. Without a model (plans can still be made by hand) it opens on the model, which says there's none yet.
+  assert.deepEqual(await page.eval(`[...document.querySelectorAll(".qs-step")].map((b) => b.textContent.replace(/\\s+/g, " ").trim())`),
+    ["1 A model to plan withNone yet", "2 Your first tripFour steps to a plan", "3 Web researchOnly for local models", "4 Make it yoursOptional"]);
+  assert.deepEqual(await page.eval(`[document.querySelector(".qs-pane").dataset.pane, document.querySelector(".qs-step.on").dataset.step, document.querySelector("#qsBack").hidden, document.querySelector("#qsNext").hidden]`), ["model", "model", true, false]);
+  const opts = await page.eval(`[...document.querySelectorAll(".qs-opt-head")].map((h) => h.textContent.replace(/\\s+/g, " ").trim())`);
+  assert.match(opts[0], /Claude Code.*Not found/);
+  assert.match(opts[1], /Local models \(Ollama\).*Running, no model yet/);
+  assert.deepEqual(await page.eval(`[document.querySelectorAll("#qsKeys [data-kf]").length, document.querySelector(".qs-fold").open]`), [4, true], "the API key inputs (Gemini, Anthropic, OpenAI, OpenRouter), unfolded while there's nothing to plan with");
+  // Next: the first trip's four steps, and what to do with a plan.
+  await page.eval(`document.querySelector("#qsNext").click()`);
+  assert.deepEqual(await page.eval(`[document.querySelector(".qs-pane").dataset.pane, document.querySelectorAll(".qs-trip-step").length, document.querySelectorAll(".qs-more-item").length, document.querySelector("#qsBack").hidden]`), ["trip", 4, 4, false]);
+  if (process.env.E2E_SHOTS) await page.screenshot(`${process.env.E2E_SHOTS}/quickstart.png`);
+  // Web research; choosing SearXNG shows its steps (Docker first).
+  await page.eval(`document.querySelector('[data-step="research"]').click()`);
   await page.eval(`document.querySelector('[data-search="searxng"]').click()`);
   await page.waitFor(`document.querySelectorAll("#qsSearxng .sx-step").length === 5`, 5000, "the SearXNG steps");
   assert.match(await page.eval(`document.querySelector("#qsSearxng .sx-step").textContent`), /Docker installed/);
   await page.eval(`fetch("/api/settings", { method: "POST", body: JSON.stringify({ tune: { search: "auto" } }) })`);
+  // The last step has no Next: "Start planning" closes the guide (from any step).
+  await page.eval(`document.querySelector('[data-step="extras"]').click()`);
+  assert.deepEqual(await page.eval(`[document.querySelector("#qsNext").hidden, document.querySelector("#qsDone").classList.contains("solid")]`), [true, true]);
   await page.eval(`document.querySelector("#qsDone").click()`);
+  assert.equal(await page.eval(`document.querySelector("#quickstartDialog").open`), false);
   // A model with no Claude Code: no Claude in the menu, and the trip switches to a model that's there.
   await page.eval(`window.__e2e.models = { claude: false, local: [{ id: "local|ollama|http://x|qwen3:8b", name: "qwen3:8b", server: "Ollama" }], cloud: [], keys: ${JSON.stringify(NO_KEYS)}, errors: {}, ollama: { installed: true, running: true } };
     document.querySelector("#refreshModels").click()`);

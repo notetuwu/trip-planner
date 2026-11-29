@@ -1,11 +1,15 @@
 // The lines at a station, and a line with all its stops, for the map's place panel: clicking a station (a train or
 // metro station, a tram or bus stop, a ferry terminal, a lift's station) lists the lines calling there; clicking one
-// shows its whole way. From OpenStreetMap through Overpass, asked as someone looks (two small queries), not from the
-// map's downloaded line areas, so it works anywhere without setting anything up. The public Overpass servers are often
-// busy: both are asked at once and the first good answer counts; when neither answers, the panel says so. Kept for a
-// day. (Flights aren't in OpenStreetMap: an airport lists the trains and buses that stop at it.)
+// shows its whole way. A station's lines come from the map's downloaded line areas where the station lies in one
+// (at once, nothing asked); anywhere else, and for a line's whole way, from OpenStreetMap through Overpass, asked as
+// someone looks (two small queries), so it works without setting anything up. The public Overpass servers are often
+// busy: both are asked at once and the first good answer counts; when neither answers, the panel says so. What they
+// answered is kept on disk for a month (lines change rarely), so a station or a line is asked once, not after every
+// start. (Flights aren't in OpenStreetMap: an airport lists the trains and buses that stop at it.)
 import { USER_AGENT } from "../config";
 import { OVERPASS } from "../trip/overpass";
+import { diskCache } from "../util/disk-cache";
+import { linesNear } from "./transit-lines";
 
 export type RouteKind = "bus" | "tram" | "metro" | "train" | "boat" | "lift";
 /** OpenStreetMap's route types as the map's kinds of line. */
@@ -25,7 +29,7 @@ export interface LineDetails {
   stops: LineStop[];
 }
 
-const DAY = 864e5;
+const KEEP = 30 * 864e5;
 const km = (a: [number, number], b: [number, number]) => Math.hypot(a[0] - b[0], (a[1] - b[1]) * Math.cos((a[0] * Math.PI) / 180)) * 111.2;
 const colourOf = (c: unknown) => { const s = String(c || "").trim(); return /^#[0-9a-f]{3,8}$/i.test(s) ? s : /^[a-z]{3,20}$/i.test(s) ? s.toLowerCase() : ""; };
 
@@ -42,14 +46,33 @@ async function overpass(q: string, ms = 30000): Promise<any[]> {
   catch (e) { throw new Error(`OpenStreetMap's servers for transport lines are busy right now (${String(((e as AggregateError).errors?.[0] as Error)?.message || "no answer")}).`); }
 }
 
-const kept = new Map<string, { at: number; value: unknown }>();
+/** What was answered, by what was asked: on disk, the oldest dropped past 600. Two asking the same at once share one
+ *  question. */
+const kept = diskCache<{ at: number; value: unknown }>("station-lines.json");
+const asking = new Map<string, Promise<unknown>>();
 async function keep<T>(key: string, get: () => Promise<T>): Promise<T> {
-  const k = kept.get(key);
-  if (k && Date.now() - k.at < DAY) return k.value as T;
-  const value = await get();
-  kept.set(key, { at: Date.now(), value });
-  if (kept.size > 400) kept.delete(kept.keys().next().value!);
-  return value;
+  const k = kept.data[key];
+  if (k && Date.now() - k.at < KEEP) return k.value as T;
+  const running = asking.get(key);
+  if (running) return running as Promise<T>;
+  const ask = get().then((value) => {
+    kept.data[key] = { at: Date.now(), value };
+    const keys = Object.keys(kept.data);
+    if (keys.length > 600) for (const old of keys.sort((a, b) => kept.data[a].at - kept.data[b].at).slice(0, keys.length - 600)) delete kept.data[old];
+    kept.save();
+    return value;
+  }).finally(() => asking.delete(key));
+  asking.set(key, ask);
+  return ask;
+}
+
+/** A downloaded line's label ("5 · Kriens – Luzern", "RB 2 · Zwickau => Plauen => Adorf", "S41", "Yamanote Line") as
+ *  a line's number, name and ends (the first and the last place its name goes through). */
+export function fromLabel(n: string): { ref: string; name: string; from: string; to: string } {
+  const [head, ...rest] = n.split(" · "), tail = rest.join(" · ").trim();
+  const ref = tail || /^[\p{L}\p{N}.\-/]{1,6}$/u.test(head.trim()) ? head.trim() : "";
+  const name = tail || (ref ? "" : n.trim()), ends = name.split(/\s+(?:–|=>|→|<=>)\s+/);
+  return { ref, name, ...(ends.length >= 2 ? { from: ends[0].trim(), to: ends[ends.length - 1].trim() } : { from: "", to: "" }) };
 }
 
 /** How far around a station its stops and platforms are looked for (metres), by what it is. */
@@ -62,14 +85,22 @@ const ORDER: RouteKind[] = ["train", "metro", "tram", "bus", "boat", "lift"];
 
 /** The lines calling at the stops and platforms within `metres` of a point: each line once (its directions together),
  *  trains first, by number. */
-export function linesAt(lat: number, lng: number, metres: number): Promise<StationLine[]> {
+export async function linesAt(lat: number, lng: number, metres: number): Promise<StationLine[]> {
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) throw new Error("Not a place on the map.");
   const r = Math.max(30, Math.min(900, Math.round(metres))), at = `${lat.toFixed(5)},${lng.toFixed(5)}`;
+  const sorted = (lines: StationLine[]) => lines.sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind) || num(a.ref) - num(b.ref) || a.ref.localeCompare(b.ref) || a.to.localeCompare(b.to)).slice(0, 120);
+  // Downloaded already (Layers → Transport lines, or the trip's areas in the background): from there, at once. (Not
+  // when it knows of no line there: a stop the download left out is still asked for.)
+  const local = linesNear(lat, lng, r);
+  if (local?.length) return sorted(local.filter((l) => l.r?.length).map((l) => ({ ids: l.r!, kind: l.k, ...fromLabel(l.n), ...(l.c ? { colour: l.c } : {}) })));
   return keep(`at|${at}|${r}`, async () => {
-    const stop = `["public_transport"~"^(stop_position|platform|station)$"]`;
+    // (Each kind of stop by its own tag: asked by a pattern over the tags' names, the servers go through every tag
+    // of everything around, which is the slowest way to ask them.)
+    const near = `(around:${r},${at})`;
     const q = `[out:json][timeout:25];
-      (node(around:${r},${at})${stop}; way(around:${r},${at})${stop};
-       node(around:${r},${at})[~"^(railway|highway|amenity|aerialway)$"~"^(station|halt|tram_stop|bus_stop|bus_station|ferry_terminal|stop)$"];)->.s;
+      (node${near}["public_transport"]; way${near}["public_transport"];
+       node${near}["railway"~"^(station|halt|tram_stop|stop)$"]; node${near}["highway"="bus_stop"];
+       node${near}["amenity"~"^(bus_station|ferry_terminal)$"]; node${near}["aerialway"="station"];)->.s;
       (rel(bn.s)["type"="route"]; rel(bw.s)["type"="route"];);
       out tags 400;`;
     const lines = new Map<string, StationLine>();
@@ -87,7 +118,7 @@ export function linesAt(lat: number, lng: number, metres: number): Promise<Stati
         ...(colour ? { colour } : {}), ...(t.network ? { network: String(t.network) } : {}), ...(t.operator ? { operator: String(t.operator) } : {}),
       });
     }
-    return [...lines.values()].sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind) || num(a.ref) - num(b.ref) || a.ref.localeCompare(b.ref) || a.to.localeCompare(b.to)).slice(0, 120);
+    return sorted([...lines.values()]);
   });
 }
 

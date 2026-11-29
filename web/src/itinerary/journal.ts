@@ -16,6 +16,8 @@ import { isReadOnly } from "../saves/read-only";
 import { PHONE_EXPENSES } from "../export/offline-extras";
 import { cleanNames } from "../../../shared/people";
 import { shown } from "./costs-data";
+import { genericMeal } from "../core/maps-links";
+import { thumbsHtml } from "../taste/taste";
 
 let dlg: HTMLDialogElement | null = null, redraw: () => void = () => {};
 /** The days being worked out now (by date), with what the model is doing. */
@@ -108,8 +110,10 @@ async function importPhone(file: File) {
 }
 
 /** One stop of a day as it went. */
-const stopRow = (x: Day["items"][number], cur: string, kept = false) => `<li${kept ? ' class="kept"' : ""}><span class="jr-time">${esc(x.time || "")}</span><div><b>${esc(x.place)}</b>${kept ? ` <span class="jr-kept">as planned</span>` : ""}${x.who?.length ? ` <span class="hint">${esc(x.who.join(", "))}</span>` : ""}
-  ${x.description ? `<div>${esc(x.description)}</div>` : ""}${x.transport ? `<div class="hint">${esc(x.transport)}</div>` : ""}</div>${x.cost ? `<span class="jr-cost">${esc(shown(x.cost, cur))}</span>` : ""}</li>`;
+/** A stop of a day as it went. `city`: the day's town, for a thumb up or down on the place (your taste: only on days
+ *  that are worked out from the journal, which is what really happened; not on rides or a meal without a name). */
+const stopRow = (x: Day["items"][number], cur: string, kept = false, city?: string) => `<li${kept ? ' class="kept"' : ""}><span class="jr-time">${esc(x.time || "")}</span><div><b>${esc(x.place)}</b>${kept ? ` <span class="jr-kept">as planned</span>` : ""}${x.who?.length ? ` <span class="hint">${esc(x.who.join(", "))}</span>` : ""}
+  ${x.description ? `<div>${esc(x.description)}</div>` : ""}${x.transport ? `<div class="hint">${esc(x.transport)}</div>` : ""}</div>${x.cost ? `<span class="jr-cost">${esc(shown(x.cost, cur))}</span>` : ""}${city !== undefined && x.kind !== "transfer" && !genericMeal(x.place) ? thumbsHtml({ name: x.place, ...(typeof x.lat === "number" && typeof x.lng === "number" ? { lat: x.lat, lng: x.lng } : {}), kind: x.kind, city }) : ""}</li>`;
 
 function actualBlock(a: ActualDay, date: string, ro: boolean) {
   const cur = state.currency;
@@ -164,7 +168,7 @@ function draw() {
       const actual = { ...(state.actual || {}) };
       delete actual[date];
       state.actual = Object.keys(actual).length ? actual : undefined;
-      if (!hasActual()) session.showActual = false;
+      // (Actual stays picked with none left: it shows the days as planned, and says why.)
       save(); draw(); redraw();
     };
   }
@@ -189,12 +193,14 @@ export function openJournal() {
   draw();
 }
 
-/** The Planned / Actual switch above the days (only once a day has been worked out). */
+/** The Planned / Actual switch above the days: always there (before any day has been worked out, Actual says how
+ *  it gets its days). */
 export function actualSwitchHtml() {
-  if (!hasActual()) return "";
   const n = Object.keys(state.actual || {}).filter((date) => days().some((d) => d.date === date)).length;
   return `<div class="actual-switch"><div class="segs"><button type="button" class="seg${session.showActual ? "" : " on"}" data-actual="0">Planned</button><button type="button" class="seg${session.showActual ? " on" : ""}" data-actual="1">Actual</button></div>
-    <span class="hint">${session.showActual ? `As it really went, from your journal: ${n} of ${days().length} days; the others as planned. To change it, edit the journal.` : "The plan. Actual shows the trip as it really went, from your journal."}</span></div>`;
+    <span class="hint">${!session.showActual ? "The plan. Actual shows the trip as it really went, from your journal."
+      : n ? `As it really went, from your journal: ${n} of ${days().length} days; the others as planned. To change it, edit the journal.`
+      : "No day has been worked out yet, so these are the days as planned. Write what you really did in the journal and work out the day: it shows here."}</span></div>`;
 }
 
 /** The trip as it really went, to read (not to edit: that's the journal): each day's actual version, or the planned
@@ -206,7 +212,7 @@ export function actualDaysHtml(cur: string) {
       <div class="day-head"><h4><span class="date">Day ${i + 1} · ${esc(fmtDate(d.date) || d.date)}</span>${esc(d.title || "")}</h4>
         <span class="right"><span class="actual-tag${real ? " real" : ""}">${real ? `${icon("check")} as it went` : "as planned"}</span>${d.estimatedCost ? `<span class="budget-pill">${esc(shown(d.estimatedCost, cur))}</span>` : ""}</span></div>
       ${d.notes ? `<p class="day-notes">${esc(d.notes)}</p>` : ""}
-      <ul class="jr-stops">${d.items.map((x, k) => stopRow(x, cur, real && !!a.kept?.includes(k))).join("")}</ul>
+      <ul class="jr-stops">${d.items.map((x, k) => stopRow(x, cur, real && !!a.kept?.includes(k), real ? d.city : undefined)).join("")}</ul>
       ${real && a.unclear?.length ? `<p class="hint jr-unclear">${icon("info")} Left open: ${esc(a.unclear.join("; "))}</p>` : ""}
     </div>`;
   }).join("");

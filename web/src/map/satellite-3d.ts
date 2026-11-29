@@ -1,25 +1,41 @@
-// The satellite map in 3D: the same pictures laid over the land's heights (free elevation tiles, no key), the map
-// tilted, so hills, valleys and mountains stand up. Buildings stay flat (no free source has them in 3D worldwide).
-// It's a second map (MapLibre, which can tilt; Leaflet can't) laid over the flat one, which stays underneath and in
+// The map in 3D: the satellite pictures, or the flat map's own drawing, laid over the land's heights (free elevation
+// tiles, no key), the map tilted, so hills, valleys and mountains stand up. On the flat map the buildings stand up
+// too (its data says how high they are); on the satellite pictures they stay flat (no free source has them in 3D
+// worldwide). It's a second map (MapLibre, which can tilt; Leaflet can't) laid over the flat one, which stays underneath and in
 // step: whatever is drawn on the flat map (pins, routes, saved places, search results, photos) is copied onto this
-// one, a click here is handed to the flat map, and its popups show here. An option of the satellite map, like Google
-// Maps': a 3D / 2D button in the corner (the choice is kept in this browser) and, in 3D, a compass over it that shows
-// where north is and turns the map back to it.
+// one, a click here is handed to the flat map, and its popups show here. An option of either map, like Google
+// Maps': a 3D / 2D button in the corner (the choice is kept in this browser) and, in 3D, a compass over it whose arrow
+// points the way the view looks (north at the top) and turns the map back north.
+// It opens showing what the flat map showed, as large, and only then tilts; going back it flattens first. The point
+// it looks at lies on the ground: put there by this file, not by the map (see `ground` below).
 import * as L from "leaflet";
 import "maplibre-gl/dist/maplibre-gl.css";
-import { Map as GlMap, Popup, addProtocol } from "maplibre-gl";
+import { Map as GlMap, LngLat, MercatorCoordinate, Popup, addProtocol } from "maplibre-gl";
+import { session } from "../core/state";
 import { SAT_CLOSE, closeTile, esriNames, esriTile } from "./satellite";
-import { onPoisChange, poisOn } from "./poi-setting";
+import { FLAT_STYLE, restyle } from "./english-map";
+import { blankOn, elevationOn, englishOn, onBlankChange, onElevationChange, onEnglishChange, onPoisChange, poisOn } from "./poi-setting";
 import type { MapPoi } from "./poi-layer";
 
 const KEY = "trip-planner-sat-3d";
 /** Heights of the land: Mapzen's Terrain Tiles on AWS's open data (free, no key). */
 const HEIGHTS = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png";
-const CREDIT = 'Imagery &copy; <a href="https://www.esri.com" target="_blank">Esri</a>, Maxar, Earthstar Geographics, heights: <a href="https://registry.opendata.aws/terrain-tiles/" target="_blank">Mapzen Terrain Tiles</a>';
+const HEIGHTS_CREDIT = 'heights: <a href="https://registry.opendata.aws/terrain-tiles/" target="_blank">Mapzen Terrain Tiles</a>';
+const PLACES_CREDIT = '<a href="https://openfreemap.org" target="_blank">OpenFreeMap</a> &copy; <a href="https://www.openmaptiles.org/" target="_blank">OpenMapTiles</a>, data &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a>';
+const CREDITS = {
+  satellite: `Imagery &copy; <a href="https://www.esri.com" target="_blank">Esri</a>, Maxar, Earthstar Geographics, ${HEIGHTS_CREDIT}`,
+  flat: `${PLACES_CREDIT}, ${HEIGHTS_CREDIT}`,
+};
+/** The flat map's own layer of place markers, off while a 3D view shows (poi-layer.ts). */
+const pausePois = (on: boolean) => { import("./poi-layer").then((m) => m.pausePois(on)).catch(() => { /* no WebGL: there is none */ }); };
+/** Which map is tilted: the satellite pictures, or the flat map's drawing. */
+export type Base3d = keyof typeof CREDITS;
 /** Tilted this much (degrees) when switched on. */
 const TILT = 55;
-/** The compass: a needle, red to the north. */
-const NEEDLE = `<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 2.5 L16 12 H8 Z" fill="#e5383b"/><path d="M12 21.5 L8 12 H16 Z" fill="currentColor" opacity=".55"/></svg>`;
+/** The compass: north marked at the top, and an arrow that points the way the view looks. */
+const NEEDLE = `<svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><text x="16" y="8.6" text-anchor="middle" font-size="7.5" font-weight="800" fill="#e5383b">N</text>`
+  + `<g class="sat3d-needle"><path d="M16 9.8 L20.4 21.2 L16 18.6 L11.6 21.2 Z" fill="currentColor"/></g></svg>`;
+const WAYS = ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"];
 
 // The pictures, asked for by this map as "sat3d://z/x/y": put together as on the flat map close up, Esri's further out.
 let protocol = false;
@@ -36,31 +52,134 @@ function addPictures() {
   });
 }
 
-const STYLE = {
-  version: 8,
+/** What this file puts on either map: the land's heights, and what's copied from the flat map (shapes, lines, dots). */
+const OURS = {
   sources: {
-    sat: { type: "raster", tiles: ["sat3d://{z}/{x}/{y}"], tileSize: 256, maxzoom: 20 },
-    names: { type: "raster", tiles: [esriNames(0, 0, 0).replace("/0/0/0", "/{z}/{y}/{x}")], tileSize: 256, maxzoom: 16 },
     // (Its 256-pixel tiles used as 512: one level coarser, a quarter as many to load and to shape the land from.)
     heights: { type: "raster-dem", tiles: [HEIGHTS], encoding: "terrarium", tileSize: 512, maxzoom: 15 },
     fills: { type: "geojson", data: { type: "FeatureCollection", features: [] } },
     lines: { type: "geojson", data: { type: "FeatureCollection", features: [] } },
     dots: { type: "geojson", data: { type: "FeatureCollection", features: [] } },
+    // (Where a line can be hovered and clicked: the line itself and a little to each side, as on the flat map.)
+    bands: { type: "geojson", data: { type: "FeatureCollection", features: [] } },
   },
-  terrain: { source: "heights", exaggeration: 1 },
-  sky: { "sky-color": "#7fb2e6", "horizon-color": "#dbe8f4", "fog-color": "#dbe8f4", "sky-horizon-blend": 0.6, "horizon-fog-blend": 0.7, "fog-ground-blend": 0.5 },
   layers: [
-    { id: "bg", type: "background", paint: { "background-color": "#1a2430" } },
-    { id: "sat", type: "raster", source: "sat" },
-    // (Names lie on the ground here: close up, where they would be smeared over the slopes, they are left out.)
-    { id: "names", type: "raster", source: "names", maxzoom: 14 },
     { id: "fills", type: "fill", source: "fills", paint: { "fill-color": ["get", "c"], "fill-opacity": ["get", "o"] } },
+    // (Not seen. Its opacity comes from the data, 0 for each: a layer said to be see-through as a whole isn't drawn at
+    // all, and then nothing on it can be found under the pointer.)
+    { id: "bands", type: "line", source: "bands", layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-width": ["get", "w"], "line-opacity": ["get", "o"] } },
     { id: "dots", type: "circle", source: "dots", paint: {
       "circle-radius": ["get", "r"], "circle-color": ["get", "f"], "circle-opacity": ["get", "fo"],
       "circle-stroke-color": ["get", "c"], "circle-stroke-width": ["get", "w"], "circle-stroke-opacity": ["get", "o"], "circle-pitch-alignment": "viewport",
     } },
   ],
 };
+/** (Its layers: not the map's own drawing.) */
+const OWN = /^(relief|fills|bands|dots|lines-\d+|places-.*)$/;
+/** The land's shape shaded on the flat map's drawing (its hillsides are one flat colour: from above, nothing tells a
+ *  mountain from a plain), while Elevation is on. From the same heights, as a source of its own (the map asks for
+ *  that). Shadow and light that read on the light map and on the dark one. */
+const RELIEF = {
+  source: { type: "raster-dem", tiles: [HEIGHTS], encoding: "terrarium", tileSize: 256, maxzoom: 14 },
+  layer: (on: boolean) => ({
+    id: "relief", type: "hillshade", source: "relief", layout: { visibility: on ? "visible" : "none" },
+    paint: { "hillshade-exaggeration": 0.55, "hillshade-shadow-color": "rgba(20,24,32,.55)", "hillshade-highlight-color": "rgba(255,255,255,.3)", "hillshade-accent-color": "rgba(20,24,32,.25)" },
+  }),
+};
+/** The land's shape: a switch in the Layers panel (Elevation), for each of the two maps. Off for the flat map until
+ *  switched on: laid over the land, every layer of its drawing is painted onto the land's tiles first and every name
+ *  and marker is given its height, at each frame, which is several times the work. (The satellite pictures are one
+ *  layer.) */
+const TERRAIN = { source: "heights", exaggeration: 1 };
+const SKY = { "sky-color": "#7fb2e6", "horizon-color": "#dbe8f4", "fog-color": "#dbe8f4", "sky-horizon-blend": 0.6, "horizon-fog-blend": 0.7, "fog-ground-blend": 0.5 };
+/** (Over the flat map in the dark theme.) */
+const NIGHT = { ...SKY, "sky-color": "#0c1622", "horizon-color": "#243140", "fog-color": "#243140" };
+/** The satellite pictures. */
+const STYLE = {
+  version: 8,
+  sources: {
+    sat: { type: "raster", tiles: ["sat3d://{z}/{x}/{y}"], tileSize: 256, maxzoom: 20 },
+    names: { type: "raster", tiles: [esriNames(0, 0, 0).replace("/0/0/0", "/{z}/{y}/{x}")], tileSize: 256, maxzoom: 16 },
+    ...OURS.sources,
+  },
+  terrain: TERRAIN,
+  sky: SKY,
+  layers: [
+    { id: "bg", type: "background", paint: { "background-color": "#1a2430" } },
+    { id: "sat", type: "raster", source: "sat" },
+    // (Names lie on the ground here: close up, where they would be smeared over the slopes, they are left out.)
+    { id: "names", type: "raster", source: "names", maxzoom: 14, layout: { visibility: "none" } },
+    ...OURS.layers,
+  ],
+};
+/** The buildings' colour. In the dark theme lighter than the ground they stand on (put through the theme's filter
+ *  like the rest, they'd be the ground's own dark grey: blocks that can't be told from the streets between them). */
+const BUILDING = { light: "#d9d0c9", dark: "#6a655f" };
+/** The buildings standing up, as high as the map's data says (the drawing itself has them flat): from close up. */
+const BUILDINGS = (source: string) => ({
+  id: "building-3d", type: "fill-extrusion", source, "source-layer": "building", minzoom: 14,
+  // (Solid, not see-through: a street full of glassy blocks with the names and roads behind showing through reads as
+  // a jumble, and costs an extra pass to draw.)
+  paint: { "fill-extrusion-base": ["get", "render_min_height"], "fill-extrusion-height": ["get", "render_height"], "fill-extrusion-color": BUILDING.light },
+});
+/** The flat map's drawing (OpenFreeMap's, as english-map.ts restyles it), with this file's parts put on it. The
+ *  buildings stand on everything that lies on the ground: the drawing's roads, rails and borders (it draws those
+ *  after its flat buildings: they'd be painted across the standing ones) and the trip's own shapes and lines (those
+ *  are put under "building-3d", see `copy`); only names, markers and dots are over them. */
+const withOurs = (_before: unknown, next: { sources: object; layers: { id: string; type: string; source?: string }[] }) => {
+  const flat = next.layers.find((l) => l.id === "building-top"), layers: unknown[] = [...next.layers];
+  let top = layers.length;
+  while (top > 0 && next.layers[top - 1].type === "symbol") top--;
+  const [fills, ...over] = OURS.layers;
+  layers.splice(top, 0, fills, ...(flat?.source ? [BUILDINGS(flat.source)] : []));
+  // (The shading over the land and water, under the buildings, roads and everything after.)
+  const ground = next.layers.findIndex((l) => l.id === "building");
+  layers.splice(ground >= 0 ? ground : top, 0, RELIEF.layer(elevationOn("flat")));
+  return { ...next, sources: { ...next.sources, ...OURS.sources, relief: RELIEF.source }, ...(elevationOn("flat") ? { terrain: TERRAIN } : {}), sky: SKY, layers: [...layers, ...over] };
+};
+
+// ---- The flat map in the dark theme. In 2D the whole drawing is turned dark by a filter (map.css); here the pins,
+// lines and markers are in the same picture and must keep their colours, so each colour of the drawing is put through
+// what that filter does: invert(1) hue-rotate(180deg) brightness(.9) contrast(.9) saturate(.6). -----------------------
+const isDark = () => document.documentElement.dataset.theme === "dark";
+const unit = (v: number) => Math.max(0, Math.min(1, v));
+function darkOf(rgb: number[]): number[] {
+  let c = rgb.map((v) => 1 - v);
+  const mix = (m: number[]) => { const [r, g, b] = c; c = [0, 1, 2].map((i) => unit(m[i * 3] * r + m[i * 3 + 1] * g + m[i * 3 + 2] * b)); };
+  mix([-0.574, 1.43, 0.144, 0.426, 0.43, 0.144, 0.426, 1.43, -0.856]);
+  c = c.map((v) => unit(unit(v * 0.9) * 0.9 + 0.05));
+  const s = 0.6;
+  mix([0.213 + 0.787 * s, 0.715 - 0.715 * s, 0.072 - 0.072 * s, 0.213 - 0.213 * s, 0.715 + 0.285 * s, 0.072 - 0.072 * s, 0.213 - 0.213 * s, 0.715 - 0.715 * s, 0.072 + 0.928 * s]);
+  return c;
+}
+let ink: CanvasRenderingContext2D | null = null;
+/** A colour as the style writes it ("#fff", "hsl(…)", "rgba(…)") as [r, g, b, a] from 0 to 1; null for anything else. */
+function colourOf(text: string): number[] | null {
+  ink ||= document.createElement("canvas").getContext("2d");
+  if (!ink) return null;
+  // (The browser reads it: what isn't a colour leaves the one set before.)
+  ink.fillStyle = "#010203"; ink.fillStyle = text; const read = ink.fillStyle;
+  ink.fillStyle = "#040506"; ink.fillStyle = text;
+  if (ink.fillStyle !== read) return null;
+  const hex = /^#(..)(..)(..)$/.exec(read);
+  if (hex) return [...hex.slice(1).map((h) => parseInt(h, 16) / 255), 1];
+  const n = /^rgba?\(([^)]+)\)$/.exec(read)?.[1].split(",").map(Number);
+  return n && n.length >= 3 ? [n[0] / 255, n[1] / 255, n[2] / 255, n[3] ?? 1] : null;
+}
+/** A colour, or a rule that gives colours (by zoom, by kind of road), for the dark theme. */
+function darken(value: unknown): unknown {
+  if (typeof value === "string") {
+    const c = colourOf(value);
+    if (!c) return value;
+    const [r, g, b] = darkOf(c).map((v) => Math.round(v * 255));
+    return `rgba(${r},${g},${b},${c[3]})`;
+  }
+  if (Array.isArray(value)) return value.map(darken);
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, darken(v)]));
+  return value;
+}
+/** How the view stood when it was last taken off at once (the other map picked): the next one tilts and turns to that. */
+let carried: { pitch: number; bearing: number; at: number } | null = null;
 
 type Feature = { type: "Feature"; properties: Record<string, unknown>; geometry: { type: string; coordinates: unknown } };
 const xy = (p: L.LatLng) => [p.lng, p.lat];
@@ -72,10 +191,10 @@ const paths = (v: unknown): number[][][] => {
   return (a as (L.LatLng[] | L.LatLng[][])[]).flatMap(paths);
 };
 
-/** Puts the 3D option on the satellite map (while that's the map shown): its 3D / 2D button and, in 3D, the compass.
+/** Puts the 3D option on the map (while `kind` is the map shown): its 3D / 2D button and, in 3D, the compass.
  *  `moved` is told when the pictures in view changed (for the line saying whose they are), `flat` whether the flat
  *  map's own pictures are wanted (not while this one covers them: they'd be loaded and drawn for nothing). */
-export function attach3d(lmap: L.Map, moved: () => void, flat: (shown: boolean) => void): { remove(): void } {
+export function attach3d(lmap: L.Map, kind: Base3d, moved: () => void, flat: (shown: boolean) => void): { remove(): void } {
   let view: ReturnType<typeof open3d> | null = null;
   const Ctl = L.Control.extend({
     onAdd() {
@@ -88,83 +207,237 @@ export function attach3d(lmap: L.Map, moved: () => void, flat: (shown: boolean) 
   });
   const ctl = new Ctl({ position: "bottomright" }).addTo(lmap), box = ctl.getContainer()!;
   const btn = box.querySelector<HTMLButtonElement>(".sat3d-btn")!, compass = box.querySelector<HTMLButtonElement>(".sat3d-compass")!;
-  /** The needle points north as the map is turned. */
+  /** The arrow points the way the view looks, as the map is turned. */
   const turned = (bearing: number) => {
-    (compass.firstElementChild as HTMLElement).style.transform = `rotate(${-bearing}deg)`;
-    compass.title = Math.abs(bearing) < 1 ? "North is up" : "Turn the map north up";
+    const way = ((bearing % 360) + 360) % 360;
+    compass.querySelector<SVGElement>(".sat3d-needle")!.style.transform = `rotate(${way.toFixed(1)}deg)`;
+    compass.dataset.way = String(Math.round(way) % 360);
+    compass.title = `Looking ${WAYS[Math.round(way / 45) % 8]}${Math.round(way) % 360 ? ". Click to turn the map north up" : ": north is up"}`;
   };
-  const set = (on: boolean) => {
-    if (on && !view) { try { view = open3d(lmap, moved, turned); } catch { view = null; box.hidden = true; /* no WebGL here */ } }
-    else if (!on && view) { view.remove(); view = null; }
-    flat(!view);
+  const label = () => {
     btn.textContent = view ? "2D" : "3D";
-    btn.title = view ? "Back to the flat map" : "Tilt the map: hills and mountains in 3D";
+    btn.title = view ? "Back to the flat map" : kind === "flat" ? "Tilt the map: hills, mountains and buildings in 3D" : "Tilt the map: hills and mountains in 3D";
     btn.setAttribute("aria-pressed", String(!!view));
     compass.hidden = !view;
+  };
+  /** Switches it on or off. `now`: off at once (the satellite map itself is going), not flattening first. */
+  const set = (on: boolean, now = false) => {
+    if (on && !view) {
+      // (The flat map's pictures stay until this one shows what they show.)
+      try { view = open3d(lmap, kind, moved, turned, () => flat(false)); } catch { view = null; box.hidden = true; /* no WebGL here */ }
+    } else if (!on && view) {
+      const closing = view;
+      view = null;
+      flat(true);
+      if (now) closing.remove();
+      else { btn.disabled = true; closing.close(() => { btn.disabled = false; }); }
+    }
+    label();
   };
   btn.onclick = () => { const on = !view; localStorage.setItem(KEY, on ? "1" : "0"); set(on); };
   compass.onclick = () => view?.north();
   // (Off until switched on; then as last left.)
   set(localStorage.getItem(KEY) === "1");
-  return { remove() { set(false); ctl.remove(); } };
+  return { remove() { set(false, true); ctl.remove(); } };
 }
 
-function open3d(lmap: L.Map, moved: () => void, turned: (bearing: number) => void): { remove(): void; /** Turns north up. */ north(): void } {
-  addPictures();
+interface View3d {
+  /** Takes it off at once. */ remove(): void;
+  /** Flattens it to what the flat map shows, then takes it off (`done` is told). */ close(done: () => void): void;
+  /** Turns north up. */ north(): void;
+}
+
+function open3d(lmap: L.Map, kind: Base3d, moved: () => void, turned: (bearing: number) => void, shown: () => void): View3d {
+  if (kind === "satellite") addPictures();
+  // (The place markers' layer on the flat map credits the same map data already: only the heights then.)
+  // (The map data's makers once: the flat map's own layers name them already, and their line stays while this shows.)
+  const named = /OpenFreeMap/.test(lmap.attributionControl?.getContainer()?.textContent || "");
+  const CREDIT = named ? (kind === "flat" ? HEIGHTS_CREDIT.replace("heights", "Heights") : CREDITS.satellite) : CREDITS[kind] + (kind === "satellite" && poisOn() ? `, places: ${PLACES_CREDIT}` : "");
   const host = lmap.getContainer(), box = document.createElement("div");
-  box.className = "sat3d-view";
+  // (Not seen, and the pointer goes through it to the flat map, until it shows what that one shows: see `reveal`.)
+  box.className = "sat3d-view opening";
+  box.dataset.base = kind;
   // (Its clicks, drags and wheel are its own: the flat map underneath hears of them through the code below only.)
   for (const ev of ["click", "dblclick", "mousedown", "touchstart", "contextmenu", "wheel"]) box.addEventListener(ev, (e) => e.stopPropagation());
+  // (Moved by hand, as on the flat map: the map no longer fits itself to new pins.)
+  box.addEventListener("wheel", () => { session.userMoved = true; }, { passive: true });
   host.append(box);
   const c0 = lmap.getCenter();
   const gl = new GlMap({
-    container: box, style: STYLE as never, center: [c0.lng, c0.lat], zoom: Math.max(0, lmap.getZoom() - 1), pitch: 0,
+    container: box, ...(kind === "satellite" ? { style: STYLE as never } : {}), center: [c0.lng, c0.lat], zoom: Math.max(0, lmap.getZoom() - 1), pitch: 0,
     // (Not tilted all the way to the horizon, and tiles shown as they come, not faded in: both cost a lot here.)
     maxPitch: 72, maxZoom: 21, attributionControl: false, fadeDuration: 0,
+    // (How high the point looked at lies is set here, not by the map: see `ground`.)
+    centerClampedToGround: false,
+    // Turned by dragging sideways, the same way wherever the pointer is. (The map's own way turns it like a disc
+    // around the middle of the view: a drag to the side slows to a stop as it comes level with the middle, and above
+    // the middle the same drag turns it the other way.)
+    aroundCenter: false,
   });
-  host.classList.add("sat3d");
+  // (The flat map's drawing, asked for once. Blank, the place markers and the names switch its layers in place, see
+  // `look`: asked for anew while the land's shape is on it, the map trips over itself and stops drawing.)
+  if (kind === "flat") gl.setStyle(FLAT_STYLE, { diff: false, transformStyle: withOurs as never });
+  // (A tile or a letter that doesn't come: nothing to say, the map without it.)
+  gl.on("error", () => { /* quiet */ });
+  // (For looking into it from the browser's console, and for the tests.)
+  Object.assign(box, { gl });
   lmap.attributionControl?.addAttribution(CREDIT);
+  const offs: (() => void)[] = [];
 
   // ---- The two maps in step: where this one looks, the flat one looks (its tiles' credits, searches "in view" and
   // the like follow), and a move asked of the flat one (a day picked, a search result) is made here. -----------------
-  let mine = false, auto = true, gone = false, glide = 0, gliding = false;
-  /** Tilts and turns to these degrees over a moment. (Step by step here, not with the map's own animated moves:
-   *  after one of those over land whose heights were still loading, it went on looking at a point far under the
-   *  ground.) */
-  const glideTo = (to: { pitch?: number; bearing?: number }) => {
-    const p0 = gl.getPitch(), b0 = gl.getBearing(), t0 = performance.now(), id = ++glide;
+  let mine = false, gone = false, glide = 0, gliding = false, revealed = false, tilted = false, flatZoom = lmap.getZoom(), popAt = 0;
+  /** The view put somewhere at once. (Always with the height of the point looked at: left out, the map would take the
+   *  land's height there as it knows it just then, 0 while that's still loading.) */
+  const jump = (to: { center?: [number, number]; zoom?: number; pitch?: number; bearing?: number; elevation?: number }) => gl.jumpTo({ elevation: gl.getCenterElevation(), ...to });
+
+  // ---- The point looked at, on the ground. The map's zoom is how far the camera is from the point it looks at, and
+  // that point has a height. Left to the map, it takes the land's height there at every frame, as 0 where the heights
+  // haven't loaded yet, and moves the camera up or down to match: the view jumped closer and further as the land
+  // loaded (when switched on, and after every drag over mountains). So the height is set here, in two ways only:
+  // after a move by hand, the point is put where the view's middle meets the ground without moving the camera
+  // (nothing to see; turning and zooming then go around what's in the middle); after being sent somewhere (switched
+  // on, a day picked), the point stays and takes the land's height once that has loaded (so the place is as large as
+  // on the flat map). In between, while dragging or zooming, it's left alone. -----------------------------------------
+  let snap = true, grounding = false, loaded = false, groundTimer: number | undefined;
+  const heightAt = (at: LngLat) => gl.terrain?.getElevationForLngLatZoom(at, gl.transform.tileZoom) || 0;
+  /** The heights in view have loaded (or the land lies flat: Elevation is off). */
+  const heightsHere = () => loaded && (!gl.terrain || (!!gl.getSource("heights") && gl.isSourceLoaded("heights")));
+  /** The land's shape on or off, as its switch says (Layers → Elevation). The point looked at then takes the land's
+   *  height there, or sea level: it stays where it is, as large. */
+  const hills = () => {
+    if (gone || !loaded || !gl.getSource("heights")) return;
+    const want = elevationOn(kind);
+    if (want === !!gl.terrain) return;
+    gl.setTerrain(want ? TERRAIN : null);
+    if (gl.getLayer("relief")) gl.setLayoutProperty("relief", "visibility", want ? "visible" : "none");
+    // (On: once the heights have loaded. Off: sea level, at once.)
+    snap = want;
+    if (!want) jump({ elevation: 0 });
+    gl.triggerRepaint();
+  };
+  /** Where the line from the camera through the view's middle first meets the ground, as a share of the way to the
+   *  point looked at now (1: that very point); "under" when the camera itself is under the land; null when it never
+   *  does. However far behind the point looked at that is: a point left hanging in the air (dragged off a mountain
+   *  out over the valley, or still as high as the place the view came from) is as close as the camera gets, since
+   *  the zoom is the way to that point; zooming in then stops high over the ground, as if at the closest zoom. */
+  const meets = (): { s: number; at: MercatorCoordinate } | "under" | null => {
+    const tr = gl.transform, cam = MercatorCoordinate.fromLngLat(tr.getCameraLngLat(), tr.getCameraAltitude());
+    const to = MercatorCoordinate.fromLngLat(gl.getCenter(), gl.getCenterElevation());
+    const at = (s: number) => new MercatorCoordinate(cam.x + (to.x - cam.x) * s, cam.y + (to.y - cam.y) * s, cam.z! + (to.z! - cam.z!) * s);
+    // (How far over the ground the line is there. The sea's floor isn't ground.)
+    const over = (s: number) => { const p = at(s); return p.toAltitude() - Math.max(-450, heightAt(p.toLngLat())); };
+    let a = 0.02;
+    if (over(a) <= 0) return "under";
+    for (let b = a * 1.05; b < 2000; a = b, b *= 1.05) {
+      if (over(b) > 0) continue;
+      for (let i = 0; i < 16; i++) { const m = (a + b) / 2; if (over(m) > 0) a = m; else b = m; }
+      return { s: b, at: at(b) };
+    }
+    return null;
+  };
+  const ground = () => {
+    if (gone || gliding || grounding || !heightsHere()) return;
+    grounding = true;
+    try {
+      if (snap) {
+        snap = false;
+        jump({ elevation: heightAt(gl.getCenter()) });
+      } else if (!gl.isMoving()) {
+        const hit = meets();
+        // (The camera under the land: the point looked at onto the land there, and the camera up with it.)
+        if (hit === "under") { const up = heightAt(gl.getCenter()); if (Math.abs(up - gl.getCenterElevation()) > 1) jump({ elevation: up }); return; }
+        if (!hit || Math.abs(hit.s - 1) < 0.002) return;
+        const tr = gl.transform, to = gl.calculateCameraOptionsFromTo(tr.getCameraLngLat(), tr.getCameraAltitude(), hit.at.toLngLat(), hit.at.toAltitude());
+        const c = LngLat.convert(to.center!);
+        jump({ center: [c.lng, c.lat], zoom: to.zoom, elevation: to.elevation });
+      }
+    } finally { grounding = false; }
+  };
+  /** A moment later: the heights come tile by tile. */
+  const groundSoon = () => { clearTimeout(groundTimer); groundTimer = window.setTimeout(() => { if (snap) arrived(); else ground(); }, 120); };
+  gl.on("sourcedata", (e) => { if ((e as { sourceId?: string }).sourceId === "heights" && !snap) groundSoon(); });
+
+  /** Tilts, turns and zooms to these over a moment, around the point looked at. (Step by step here, not with the
+   *  map's own animated moves: those set the height of the point looked at themselves.) */
+  const glideTo = (to: { pitch?: number; bearing?: number; zoom?: number }, ms: number, done?: () => void) => {
+    const p0 = gl.getPitch(), z0 = gl.getZoom(), t0 = performance.now(), id = ++glide;
+    // (Turned the short way round.)
+    const b0 = to.bearing == null ? gl.getBearing() : to.bearing + ((((gl.getBearing() - to.bearing) % 360) + 540) % 360) - 180;
     gliding = true;
     const step = (now: number) => {
       if (gone || id !== glide) return;
-      const k = Math.min(1, (now - t0) / 700), e = k * (2 - k);
-      gl.jumpTo({ pitch: to.pitch == null ? p0 : p0 + (to.pitch - p0) * e, bearing: to.bearing == null ? b0 : b0 + (to.bearing - b0) * e });
-      if (k < 1) requestAnimationFrame(step); else { gliding = false; settled(); }
+      const k = Math.min(1, (now - t0) / ms), e = k * k * (3 - 2 * k), mix = (from: number, end?: number) => (end == null ? from : from + (end - from) * e);
+      jump({ pitch: mix(p0, to.pitch), bearing: mix(b0, to.bearing), zoom: mix(z0, to.zoom) });
+      if (k < 1) requestAnimationFrame(step); else { gliding = false; if (done) done(); else settled(); }
     };
     requestAnimationFrame(step);
   };
-  /** Tilted to begin with (that's what it was switched on for), until tilted or turned by hand. */
-  const tilt = () => { if (auto && !gone && !gliding && Math.abs(gl.getPitch() - TILT) > 1) glideTo({ pitch: TILT }); };
-  const byHand = (e: unknown) => { if ((e as { originalEvent?: unknown }).originalEvent) { auto = false; glide++; gliding = false; } };
+  /** Tilted to begin with (that's what it was switched on for), once, from looking straight down as the flat map does. */
+  const tilt = () => {
+    if (tilted || gone) return;
+    tilted = true;
+    // (The other map was tilted until a moment ago: as that one stood.)
+    const was = carried && Date.now() - carried.at < 6000 && carried.pitch > 1 ? carried : null;
+    carried = null;
+    if (was) glideTo({ pitch: was.pitch, bearing: was.bearing }, 800); else if (gl.getPitch() < TILT - 1) glideTo({ pitch: TILT }, 1100);
+  };
+  // (Taken over by hand: a tilt or a turn under way stops.)
+  const byHand = (e: unknown) => { if ((e as { originalEvent?: unknown }).originalEvent) { tilted = true; glide++; gliding = false; } };
   gl.on("pitchstart", byHand);
   gl.on("rotatestart", byHand);
+
+  /** Shown, in place of the flat map: once it shows what that one does (the pictures drawn, the point looked at as
+   *  high as the land there, so everything is as large as it was), or after a few seconds of waiting for that. Then it
+   *  tilts. */
+  let openTimer: number | undefined;
+  const reveal = () => {
+    clearTimeout(openTimer);
+    if (gone || revealed) return;
+    revealed = true;
+    box.classList.remove("opening");
+    host.classList.add("sat3d");
+    shown();
+    pausePois(true);
+    tilt();
+  };
+  /** Everything asked for has come and is drawn: the point looked at takes the land's height (see `ground`); shown
+   *  after that. */
+  const arrived = () => {
+    if (gone) return;
+    const was = snap;
+    if (snap && heightsHere()) ground();
+    if (revealed || snap) return;
+    // (Drawn once more with that height first.)
+    if (was) { gl.once("idle", reveal); clearTimeout(openTimer); openTimer = window.setTimeout(reveal, 300); } else reveal();
+  };
+  gl.on("idle", arrived);
+  gl.once("load", () => { loaded = true; hills(); });
+  offs.push(onElevationChange(hills));
+  openTimer = window.setTimeout(reveal, 4000);
+
   /** The flat map looks where this one does. Told a moment after this one comes to rest, not at every step of a
-   *  drag or the wheel (it redraws its lines, places and photos each time); at once before a click is handed to it. */
+   *  drag or the wheel (it redraws its lines, places and photos each time); at once before a click is handed to it.
+   *  `again`: even when this one hasn't moved since (the flat one has). */
   let syncTimer: number | undefined, unsynced = false;
-  const sync = () => {
+  const sync = (again = false) => {
     clearTimeout(syncTimer);
-    if (gone || !unsynced) return;
+    if (gone || (!unsynced && !again) || !revealed) return;
     unsynced = false;
-    const c = gl.getCenter();
+    const c = gl.getCenter(), z = Math.round(gl.getZoom() + 1);
     mine = true;
-    try { lmap.setView([c.lat, c.lng], Math.round(gl.getZoom() + 1), { animate: false }); } finally { mine = false; }
+    try { lmap.setView([c.lat, c.lng], z, { animate: false }); } finally { mine = false; }
+    flatZoom = lmap.getZoom();
     moved();
   };
   const settled = () => {
     if (gone || gliding) return;
+    box.dataset.view = `${gl.getZoom().toFixed(1)}/${Math.round(gl.getPitch())}/${Math.round(gl.getBearing())}`;
+    if (!revealed) return;
     unsynced = true;
     clearTimeout(syncTimer); syncTimer = window.setTimeout(sync, 400);
-    box.dataset.view = `${gl.getZoom().toFixed(1)}/${Math.round(gl.getPitch())}/${Math.round(gl.getBearing())}`;
-    tilt();
+    // (A moment later: the map still counts as moving while it tells of having stopped.)
+    if (!snap && !grounding) groundSoon();
   };
   gl.on("moveend", settled);
   const turn = () => turned(gl.getBearing());
@@ -172,8 +445,14 @@ function open3d(lmap: L.Map, moved: () => void, turned: (bearing: number) => voi
   turn();
   const follow = () => {
     if (mine || gone) return;
-    const c = lmap.getCenter();
-    gl.jumpTo({ center: [c.lng, c.lat], zoom: Math.max(0, lmap.getZoom() - 1) });
+    // (The flat map made room for a popup it opened: that popup shows here, and has room. Back where this one looks.)
+    if (revealed && Date.now() - popAt < 900) return sync(true);
+    const c = lmap.getCenter(), z = lmap.getZoom();
+    // (Its zoom only when that changed: the flat map's is a whole number, this one's needn't be.)
+    jump({ center: [c.lng, c.lat], ...(z !== flatZoom ? { zoom: Math.max(0, z - 1) } : {}) });
+    flatZoom = z;
+    snap = true;
+    gl.triggerRepaint();
   };
   lmap.on("moveend", follow);
   const resized = () => gl.resize();
@@ -184,7 +463,7 @@ function open3d(lmap: L.Map, moved: () => void, turned: (bearing: number) => voi
   /** The pins: copies of the flat map's, put in place here on each frame drawn. (Not the 3D map's own markers: for
    *  each one of those it reads the picture back from the graphics card, to see whether a hill hides it, which with a
    *  trip's couple of hundred pins made everything crawl.) */
-  interface Pin { el: HTMLElement; lng: number; lat: number; ax: number; ay: number; shown: boolean }
+  interface Pin { el: HTMLElement; lng: number; lat: number; ax: number; ay: number; shown: boolean; /** The flat map's pin it copies. */ of: L.Marker }
   const pinBox = document.createElement("div");
   pinBox.className = "sat3d-pins";
   gl.getCanvasContainer().append(pinBox);
@@ -200,10 +479,14 @@ function open3d(lmap: L.Map, moved: () => void, turned: (bearing: number) => voi
     }
   };
   gl.on("render", place);
-  const hideTip = () => { tip?.remove(); tip = null; };
+  let tipOf: L.Layer | null = null;
+  const hideTip = () => { tip?.remove(); tip = null; tipOf = null; };
   const showTip = (of: L.Layer, at: [number, number]) => {
+    // (Along a line it follows the pointer.)
+    if (tip && tipOf === of) { tip.setLngLat(at); return; }
     const t = of.getTooltip?.(), html = t?.getContent();
     hideTip();
+    tipOf = of;
     if (!t || typeof html !== "string" || !html || t.options.permanent) return;
     tip = new Popup({ closeButton: false, closeOnClick: false, className: "sat3d-tip", offset: 14, maxWidth: "320px" }).setLngLat(at).setHTML(html).addTo(gl);
   };
@@ -221,7 +504,7 @@ function open3d(lmap: L.Map, moved: () => void, turned: (bearing: number) => voi
     });
     if (now === drawn) return;
     drawn = now;
-    const fills: Feature[] = [], lines: Feature[] = [], dots: Feature[] = [], dashes = new Set<string>();
+    const fills: Feature[] = [], lines: Feature[] = [], dots: Feature[] = [], bands: Feature[] = [], dashes = new Set<string>();
     pinBox.replaceChildren();
     pins = []; byId.clear();
     lmap.eachLayer((l) => {
@@ -251,7 +534,7 @@ function open3d(lmap: L.Map, moved: () => void, turned: (bearing: number) => voi
         pin.addEventListener("mouseleave", hideTip);
         pin.style.display = "none";
         pinBox.append(pin);
-        pins.push({ el: pin, lng: at.lng, lat: at.lat, ax, ay, shown: false });
+        pins.push({ el: pin, lng: at.lng, lat: at.lat, ax, ay, shown: false, of: l });
       } else if (l instanceof L.CircleMarker && !(l instanceof L.Circle)) {
         const o = l.options;
         byId.set(id, l);
@@ -263,16 +546,23 @@ function open3d(lmap: L.Map, moved: () => void, turned: (bearing: number) => voi
         const o = l.options, parts = paths(l.getLatLngs());
         if (!parts.length) return;
         if (l instanceof L.Polygon && o.fill !== false) fills.push({ type: "Feature", properties: { c: o.fillColor || o.color || "#3388ff", o: o.fillOpacity ?? 0.2 }, geometry: { type: "Polygon", coordinates: parts.map((r) => [...r, r[0]]) } });
-        // (A line that isn't drawn, only there to be hovered: not copied.)
-        if (o.stroke === false || o.opacity === 0) return;
-        const w = o.weight ?? 3, dash = o.dashArray ? String(o.dashArray).split(/[ ,]+/).map((n) => Math.max(0.1, +n / w).toFixed(2)).join(" ") : "";
+        if (o.stroke === false) return;
+        const w = o.weight ?? 3, line = l instanceof L.Polygon ? parts.map((r) => [...r, r[0]]) : parts;
+        // A line that can be hovered or clicked (a route's leg, a transport line; on the flat map often a wide line
+        // that isn't seen, laid over the one that is): where the pointer finds it.
+        if (o.interactive !== false && (l.getTooltip() || l.listens("click"))) {
+          byId.set(id, l);
+          bands.push({ type: "Feature", properties: { id, w: Math.max(w, 12), o: 0 }, geometry: { type: "MultiLineString", coordinates: line } });
+        }
+        // (One that isn't drawn, only there to be hovered: nothing to see.)
+        if (o.opacity === 0) return;
+        const dash = o.dashArray ? String(o.dashArray).split(/[ ,]+/).map((n) => Math.max(0.1, +n / w).toFixed(2)).join(" ") : "";
         dashes.add(dash);
-        lines.push({ type: "Feature", properties: { c: o.color || "#3388ff", w, o: o.opacity ?? 1, dash },
-          geometry: { type: "MultiLineString", coordinates: l instanceof L.Polygon ? parts.map((r) => [...r, r[0]]) : parts } });
+        lines.push({ type: "Feature", properties: { c: o.color || "#3388ff", w, o: o.opacity ?? 1, dash }, geometry: { type: "MultiLineString", coordinates: line } });
       }
     });
     const put = (name: string, features: Feature[]) => (gl.getSource(name) as { setData(d: unknown): void } | undefined)?.setData({ type: "FeatureCollection", features });
-    put("fills", fills); put("lines", lines); put("dots", dots);
+    put("fills", fills); put("lines", lines); put("dots", dots); put("bands", bands);
     place();
     // Lines by how they're dashed (a dash pattern can't differ line by line in one layer).
     for (const id of lineLayers) if (gl.getLayer(id)) gl.removeLayer(id);
@@ -281,13 +571,21 @@ function open3d(lmap: L.Map, moved: () => void, turned: (bearing: number) => voi
       gl.addLayer({
         id, type: "line", source: "lines", filter: ["==", ["get", "dash"], dash], layout: { "line-cap": "round", "line-join": "round" },
         paint: { "line-color": ["get", "c"], "line-width": ["get", "w"], "line-opacity": ["get", "o"], ...(dash ? { "line-dasharray": dash.split(" ").map(Number) } : {}) },
-      } as never, "dots");
+      // (On the flat map's drawing under the buildings, which stand on them; else under the dots.)
+      } as never, gl.getLayer("building-3d") ? "building-3d" : "bands");
       return id;
     });
   };
   const later = () => { clearTimeout(timer); timer = window.setTimeout(copy, 60); };
+  // A stop pointed at in the itinerary (map/days.ts): its pin's copy bigger, and in front of the others at the spot.
+  const pinHot = (e: L.LeafletEvent) => {
+    const pin = (e as unknown as { pin?: L.Marker }).pin;
+    for (const p of pins) { const hot = !!pin && p.of === pin; p.el.style.zIndex = hot ? "1000" : ""; p.el.querySelector(".num-pin")?.classList.toggle("hot", hot); }
+  };
+  lmap.on("pinhot", pinHot);
+  offs.push(() => lmap.off("pinhot", pinHot));
   lmap.on("layeradd layerremove", later);
-  gl.once("load", () => { copy(); tilt(); });
+  // (Put on the map once it's drawn: see `styled`.)
 
   // ---- The map's place markers (poi-layer.ts: restaurants, sights, peaks, the towns' names), here too: the same
   // markers, standing on the land at its height (on a peak, at the top). Switched in the Layers panel, as on the
@@ -297,31 +595,110 @@ function open3d(lmap: L.Map, moved: () => void, turned: (bearing: number) => voi
     if (gone) return;
     const on = poisOn();
     for (const id of poiLayers) if (gl.getLayer(id)) gl.setLayoutProperty(id, "visibility", on ? "visible" : "none");
-    // (The towns are named by the markers' layer then: the pictures' own names only far out, not both.)
-    if (gl.getLayer("names")) gl.setLayerZoomRange("names", 0, on && poiLayers.length ? 8 : 14);
+    if (!gl.getLayer("names")) return;
+    // The pictures' own names: none on the blank map (Layers → Blank). (With the markers the towns are named by the
+    // markers' layer: the pictures' own names only far out then, not both.)
+    gl.setLayoutProperty("names", "visibility", blankOn() ? "none" : "visible");
+    gl.setLayerZoomRange("names", 0, on && poiLayers.length ? 8 : 14);
   };
+  /** From which zoom each of the markers' layers shows, as it comes; and how much later they show now (see `thin`). */
+  const poiFrom = new Map<string, number>();
+  let thinned = 0;
+  /** Fewer of the small markers the more the view is tilted: tilted, it shows far more land than the same zoom does
+   *  from above, all the way to the horizon, and every shop on it (thousands in a city: a carpet of markers, and a
+   *  lot to place at each frame). So the single places come in a little closer in then. The towns' names stay. */
+  const thin = () => {
+    if (gone) return;
+    const p = gl.getPitch(), by = p > 62 ? 1.5 : p > 40 ? 0.75 : 0;
+    if (by === thinned && poiFrom.size) return;
+    thinned = by;
+    for (const [id, from] of poiFrom) if (gl.getLayer(id) && /^places-([a-e]|peak-)/.test(id)) gl.setLayerZoomRange(id, from + by, 24);
+  };
+  /** The markers' layers put on the map as it's drawn now (once: not while they're on it). */
+  const putPois = () => {
+    if (gone || !poi || !poisOn() || gl.getSource("places")) return;
+    try {
+      const parts = poi.poiParts(englishOn(), kind === "satellite" || isDark());
+      if (kind === "satellite") gl.setGlyphs(parts.glyphs);
+      gl.addSource("places", parts.source as never);
+      if (!gl.getSource("places-hot")) gl.addSource("places-hot", parts.hot as never);
+      poi.addPoiImages(gl);
+      for (const l of parts.layers) { gl.addLayer(l as never); poiLayers.push(l.id); poiFrom.set(l.id, (l as { minzoom?: number }).minzoom ?? 0); }
+      thinned = -1; thin();
+    } catch { /* the map is being drawn anew just now: put on once that's done (`styled`) */ }
+    showPois();
+  };
+  gl.on("pitchend", thin);
   const addPois = async () => {
     if (!poisOn() || poi || gone) return;
     const m = await import("./poi-layer");
     if (gone || poi) return;
     poi = m;
-    const parts = m.poiParts();
-    gl.setGlyphs(parts.glyphs);
-    gl.addSource("places", parts.source as never);
-    m.addPoiImages(gl);
-    gl.on("styleimagemissing", () => { /* added as soon as it's drawn */ });
-    for (const l of parts.layers) { gl.addLayer(l as never); poiLayers.push(l.id); }
+    putPois();
+  };
+  gl.on("styleimagemissing", () => { /* added as soon as it's drawn */ });
+
+  // ---- The map drawn: its look, then this file's parts on it. --------------------------------------------------------
+  /** The drawing's own colours, by layer and property: the dark theme's are made from these. */
+  const paints = new Map<string, unknown>();
+  const tint = () => {
+    if (gone || kind !== "flat") return;
+    const dark = isDark();
+    for (const [key, value] of paints) { const [id, prop] = key.split("|"); if (gl.getLayer(id)) gl.setPaintProperty(id, prop, (dark ? darken(value) : value) as never); }
+    if (gl.getLayer("building-3d")) gl.setPaintProperty("building-3d", "fill-extrusion-color", dark ? BUILDING.dark : BUILDING.light);
+    gl.setSky((dark ? NIGHT : SKY) as never);
+    poi?.poiPaint(gl, dark);
+  };
+  /** The flat map's look as the Layers panel has it now: Blank, the names in English or not. (With the place markers
+   *  on, they do the naming: the drawing's own names and icons of places are left out, as on the blank map. In 2D
+   *  the markers lie on the ready-made map's own icons; here there'd be two of each.) */
+  const look = () => {
+    if (gone || kind !== "flat" || !paints.size) return;
+    restyle(gl, blankOn() || poisOn(), englishOn(), true);
+    tint();
+  };
+  const styled = () => {
+    if (gone) return;
+    if (kind === "flat") {
+      restyle(gl, blankOn() || poisOn(), englishOn(), true);
+      paints.clear();
+      for (const layer of gl.getStyle().layers) {
+        if (OWN.test(layer.id)) continue;
+        for (const [prop, value] of Object.entries((layer as { paint?: Record<string, unknown> }).paint || {})) if (/-color$/.test(prop)) paints.set(`${layer.id}|${prop}`, value);
+      }
+      tint();
+    }
+    // What's copied from the flat map and the place markers: on the map as it's drawn now.
+    drawn = ""; lineLayers = []; poiLayers = [];
+    copy();
+    if (poi) putPois(); else addPois().catch(() => { /* the places' data can't be reached: the map without them */ });
     showPois();
   };
-  gl.once("load", () => { addPois().catch(() => { /* the places' data can't be reached: the map without them */ }); });
-  onPoisChange(() => { if (!gone) { if (poi) showPois(); else addPois().catch(() => {}); } });
+  gl.on("style.load", styled);
+  if (kind === "flat") {
+    const themed = new MutationObserver(tint);
+    themed.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    offs.push(() => themed.disconnect());
+  }
+  offs.push(onPoisChange(() => { look(); if (poi) { putPois(); showPois(); } else addPois().catch(() => {}); }));
+  offs.push(onBlankChange(() => { look(); showPois(); }));
+  // (Their names in English, or as written there: Layers → English names.)
+  offs.push(onEnglishChange(() => {
+    look();
+    for (const id of poiLayers) if (poi && gl.getLayer(id)) gl.setLayoutProperty(id, "text-field", poi.poiNameField(englishOn()));
+  }));
   /** The place whose marker or name is at a point of this view. */
   const poiAt = (pt: { x: number; y: number }): MapPoi | null => (poi && poisOn() && poiLayers.length ? poi.placeAt(gl, pt) : null);
-  let hovered = 0;
+  let hovered = 0, grown = "";
   gl.on("mousemove", (e) => {
     if (Date.now() - hovered < 60) return;
     hovered = Date.now();
-    if (!gl.getCanvas().style.cursor || gl.getCanvas().style.cursor === "pointer") box.classList.toggle("on-place", !!poiAt(e.point));
+    if (gl.getCanvas().style.cursor && gl.getCanvas().style.cursor !== "pointer") return;
+    const at = poiAt(e.point);
+    box.classList.toggle("on-place", !!at);
+    // (The marker pointed at, a little bigger.)
+    const key = at ? `${at.from}|${at.fid ?? at.raw}` : "";
+    if (key !== grown) { grown = key; try { poi?.hotPoi(gl, at); } catch { /* the map is being drawn anew */ } }
   });
 
   // Dots (saved places, a ride's stops): their names on hover, their click.
@@ -331,11 +708,24 @@ function open3d(lmap: L.Map, moved: () => void, turned: (bearing: number) => voi
     if (of && f) showTip(of, (f.geometry as unknown as { coordinates: [number, number] }).coordinates);
   });
   gl.on("mouseleave", "dots", () => { gl.getCanvas().style.cursor = ""; hideTip(); });
+  // Lines (a route's legs, the stays' lines, transport lines): what they say on hover, along the line; their click.
+  const dotAt = (pt: { x: number; y: number }) => (gl.getLayer("dots") ? gl.queryRenderedFeatures(pt as never, { layers: ["dots"] })[0] : undefined);
+  const lineAt = (pt: { x: number; y: number }) => { const f = gl.getLayer("bands") ? gl.queryRenderedFeatures(pt as never, { layers: ["bands"] })[0] : undefined; return f && byId.get(f.properties.id as number); };
+  gl.on("mousemove", "bands", (e) => {
+    // (A dot on the line comes first.)
+    if (dotAt(e.point)) return;
+    const of = lineAt(e.point);
+    gl.getCanvas().style.cursor = of ? "pointer" : "";
+    if (of) showTip(of, [e.lngLat.lng, e.lngLat.lat]);
+  });
+  gl.on("mouseleave", "bands", () => { gl.getCanvas().style.cursor = ""; hideTip(); });
   // A click: on a dot, that dot's; anywhere else, the flat map's own click there (add this spot, or pick it).
   gl.on("click", (e) => {
     const at = L.latLng(e.lngLat.lat, e.lngLat.lng);
-    const f = gl.getLayer("dots") ? gl.queryRenderedFeatures(e.point, { layers: ["dots"] })[0] : undefined, of = f && byId.get(f.properties.id as number);
+    const f = dotAt(e.point), of = f && byId.get(f.properties.id as number);
     if (of) return clicked(of, (of as L.CircleMarker).getLatLng(), e.originalEvent);
+    const line = lineAt(e.point);
+    if (line && line.listens("click")) return clicked(line, at, e.originalEvent);
     // (No spot on the screen given: the flat map's own places aren't under the pointer here.)
     sync();
     // (On a place's marker or name: that very place.)
@@ -345,6 +735,7 @@ function open3d(lmap: L.Map, moved: () => void, turned: (bearing: number) => voi
   // ---- The flat map's popups, shown here: what's in them is moved over as it is (its buttons already work). -----------
   let pop: Popup | null = null, closing = false;
   const popOpened = (e: L.PopupEvent) => {
+    popAt = Date.now();
     const from = e.popup.getElement()?.querySelector(".leaflet-popup-content"), at = e.popup.getLatLng();
     if (!from || !at) return;
     closing = true; pop?.remove(); closing = false;
@@ -359,18 +750,37 @@ function open3d(lmap: L.Map, moved: () => void, turned: (bearing: number) => voi
   lmap.on("popupopen", popOpened);
   lmap.on("popupclose", popClosed);
 
+  let flattened = false;
+  const remove = () => {
+    if (gone) return;
+    sync();
+    carried = revealed && !flattened ? { pitch: gl.getPitch(), bearing: gl.getBearing(), at: Date.now() } : null;
+    if (revealed) pausePois(false);
+    gone = true;
+    clearTimeout(timer); clearTimeout(syncTimer); clearTimeout(groundTimer); clearTimeout(openTimer); hideTip(); popClosed();
+    for (const off of offs) off();
+    lmap.off("moveend", follow); lmap.off("resize", resized); lmap.off("layeradd layerremove", later);
+    lmap.off("popupopen", popOpened); lmap.off("popupclose", popClosed);
+    lmap.closePopup();
+    lmap.attributionControl?.removeAttribution(CREDIT);
+    gl.remove(); box.remove();
+    host.classList.remove("sat3d");
+  };
   return {
-    north() { glideTo({ bearing: 0 }); },
-    remove() {
-      sync();
-      gone = true;
-      clearTimeout(timer); clearTimeout(syncTimer); hideTip(); popClosed();
-      lmap.off("moveend", follow); lmap.off("resize", resized); lmap.off("layeradd layerremove", later);
-      lmap.off("popupopen", popOpened); lmap.off("popupclose", popClosed);
-      lmap.closePopup();
-      lmap.attributionControl?.removeAttribution(CREDIT);
-      gl.remove(); box.remove();
-      host.classList.remove("sat3d");
+    north() { glideTo({ bearing: 0 }, 600); },
+    remove,
+    close(done) {
+      if (gone || !revealed) { remove(); done(); return; }
+      // The flat map at the whole zoom nearest this one's, looking where this one looks: this view flattens to exactly
+      // that picture (the flat map's own pictures load underneath meanwhile), then makes way for it.
+      const c = gl.getCenter(), z = Math.max(lmap.getMinZoom(), Math.min(lmap.getMaxZoom(), Math.round(gl.getZoom() + 1)));
+      clearTimeout(syncTimer); unsynced = false;
+      mine = true;
+      try { lmap.setView([c.lat, c.lng], z, { animate: false }); } finally { mine = false; }
+      flatZoom = z;
+      box.style.pointerEvents = "none";
+      flattened = true;
+      glideTo({ pitch: 0, bearing: 0, zoom: z - 1 }, 600, () => { remove(); done(); });
     },
   };
 }

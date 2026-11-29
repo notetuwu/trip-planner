@@ -211,6 +211,9 @@ export interface TripRequest {
   lists?: string[];
   extraPlaces: Place[];
   stays: TripStay[];
+  /** Your taste (shared/taste.ts) may go into this request to a model that isn't on this computer: they were asked
+   *  just now and said yes. Without it such a model's prompt never has the profile. */
+  tasteOk?: boolean;
   research: boolean;
   mustSee: string[];
   mustSeeWho: Record<string, number>;
@@ -570,6 +573,8 @@ export interface PlacePicture {
   title: string;
   author: string;
   licence: string;
+  /** In the place panel, a photo that isn't of the place itself: of its chain's other branches, or just taken close by. */
+  from?: "chain" | "near";
 }
 
 /** What the map's place panel shows about one place (server/geo/place-info.ts). */
@@ -578,9 +583,12 @@ export interface PlaceInfo {
   hit?: import("./geo").GeoHit;
   /** A few words about it from Wikipedia. */
   about?: { text: string; url: string; title: string; /** What it is, in a few words ("Capital of Hungary"). */ desc?: string };
-  /** Its own picture, and photos taken right there (each with its author and licence). */
+  /** Its own picture, and more photos (each with its author and licence): first those of the place itself, then its
+   *  chain's (`from: "chain"`), then ones only taken close by (`from: "near"`). */
   picture?: PlacePicture;
   photos: PlacePicture[];
+  /** The chain it's a branch of ("Kura Sushi"), when there are photos of the chain. */
+  chain?: string;
   /** Whether pictures from Wikimedia are switched on in Settings. */
   pictures: "on" | "off";
   /** Right now there: the time on the clock ("18:07"), the temperature (°C) and the weather (a WMO code). */

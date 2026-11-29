@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { kindFilters, kindQuery, typeOf } from "../server/geo/area-search";
-import { nearFirst } from "../server/geo/search";
+import { kindAndWhere, nearFirst } from "../server/geo/search";
 import { openNow } from "../server/trip/hours";
 import { foodWish, kindLabel, kindTags, servesWish } from "../shared/place-kinds";
 import type { GeoHit } from "../shared/types";
@@ -69,6 +69,22 @@ describe("suggestions near the map come first", () => {
   it("a big city that leads stays first", () => {
     const city = hit("Hamburg", 53.55, 9.99, "city"), pub = hit("Hamburg pub", 53.87, 10.69, "pub");
     expect(nearFirst([city, pub], here, box)[0].name).toBe("Hamburg");
+  });
+  it("the area that has the very name typed leads, before places merely called that around the map", () => {
+    const pub = hit("Montmartre", 53.87, 10.69, "pub"), far = { ...hit("Montmartre", 48.8867, 2.3431, "quarter", "fr"), key: "place" }, hill = { ...hit("Montmartre Hill", 48.8862, 2.343, "peak", "fr"), key: "natural" };
+    const stop = { ...hit("Montmartre", 48.8868, 2.344, "bus_stop", "fr"), key: "highway" };
+    expect(nearFirst([pub, stop, hill, far], here, box, [], "montmartre").map((h) => h.kind)).toEqual(["quarter", "peak", "pub", "bus_stop"]);
+    // (A word for a kind of place means the kind: the town halls around, not a hamlet called that.)
+    const town = hit("Rathaus", 54.75, 9.44, "town"), inView = hit("Rathaus", 53.8657, 10.6868, "townhall");
+    expect(nearFirst([town, inView], here, box, [], "rathaus")[0].kind).toBe("townhall");
+  });
+  it("a kind of place and where, taken apart", () => {
+    expect(kindAndWhere("montmartre restaurant")).toEqual({ kind: "restaurant", where: "montmartre" });
+    expect(kindAndWhere("pizza in naples")).toEqual({ kind: "pizza", where: "naples" });
+    expect(kindAndWhere("pharmacy near union square")).toEqual({ kind: "pharmacy", where: "union square" });
+    expect(kindAndWhere("montmartre")).toBeNull();
+    expect(kindAndWhere("vegetarian restaurant")).toBeNull();
+    expect(kindAndWhere("eiffel tower")).toBeNull();
   });
   it("without a map position, the trip's countries come first", () => {
     expect(nearFirst([hit("A", 0, 0, "x", "fr"), hit("B", 0, 0, "x", "de")], null, undefined, ["de"]).map((h) => h.name)).toEqual(["B", "A"]);

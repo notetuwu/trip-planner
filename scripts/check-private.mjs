@@ -10,7 +10,7 @@ const git = (...args) => execFileSync("git", args, { encoding: "utf8", maxBuffer
 const root = git("rev-parse", "--show-toplevel").trim();
 
 /** Files that are someone's own data wherever they are. */
-export const OWN_DATA = /^(saves|lists|cache|backups|sync|backup-v1)\/|(^|\/)(current-trip|keys|settings|gemini-usage)\.json$|\.(csv|log|env)$|(^|\/)\.private-terms$/i;
+export const OWN_DATA = /^(saves|lists|cache|backups|sync|backup-v1)\/|(^|\/)(current-trip|keys|settings|gemini-usage|taste)\.json$|\.(csv|log|env)$|(^|\/)\.private-terms$/i;
 /** Real-looking keys (the tests' made-up ones say "abcdefg"). */
 const KEYS = /AIza[0-9A-Za-z_-]{35}|sk-(ant-|or-|proj-)?[A-Za-z0-9_-]{32,}|GOCSPX-(?!abcdefg)[A-Za-z0-9_-]{20,}/;
 

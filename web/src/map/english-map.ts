@@ -1,7 +1,8 @@
-// The map with English place names (Munich, Cologne, Osaka): OpenFreeMap's flat "Bright" map drawn by MapLibre inside
-// Leaflet, recoloured in the colours of OpenStreetMap's own map (the "Local names" one: pink motorways, orange trunk
+// The flat map drawn here (not OpenStreetMap's ready-made pictures), for what those can't do: English place names
+// (Munich, Cologne, Osaka) and the blank map, without the names and icons of places. OpenFreeMap's flat "Bright" map
+// drawn by MapLibre inside Leaflet, recoloured in the colours of OpenStreetMap's own map (pink motorways, orange trunk
 // roads, yellow main roads, green parks, blue water, grey-brown buildings), with every name label switched to the
-// English name where one exists. Loaded only when chosen, since the renderer is large. (There's no free map without a
+// English name where one exists (when asked for). Loaded only when needed, since the renderer is large. (There's no free map without a
 // key that is OpenStreetMap's own in English: Wikimedia's may only be used on its own sites, CARTO's now need a key.)
 import "maplibre-gl/dist/maplibre-gl.css";
 import { maplibreGL } from "@maplibre/maplibre-gl-leaflet";
@@ -9,6 +10,8 @@ import type * as L from "leaflet";
 import type { Map as GlMap } from "maplibre-gl";
 
 const STYLE = "https://tiles.openfreemap.org/styles/bright";
+/** (The same drawing is the flat map in 3D: satellite-3d.ts.) */
+export const FLAT_STYLE = STYLE;
 const ENGLISH = ["coalesce", ["get", "name:en"], ["get", "name_en"], ["get", "name"]];
 
 /** OpenStreetMap's own colours (its "Carto" style), by layer of the Bright style. */
@@ -53,12 +56,19 @@ function paint(gl: GlMap, id: string, prop: string, value: string) {
  *  map's own place markers are the only ones. Streets and waters keep their names. */
 const PLACES = new Set(["place", "poi", "mountain_peak", "aerodrome_label", "park"]);
 
-/** Name labels in English, OpenStreetMap's colours, road-number shields hidden (they clutter the map), nothing 3D.
- *  `blank`: without the names and icons of places. */
-function restyle(gl: GlMap, blank = false) {
+/** What a map's name layers said before they were switched, and which were shown: so it can be switched again. */
+const BEFORE = new WeakMap<GlMap, { texts: Map<string, unknown>; shown: Set<string> }>();
+
+/** OpenStreetMap's colours, road-number shields hidden (they clutter the map), nothing 3D. `english`: name labels in
+ *  English (else as the map data writes them: the local name). `blank`: without the names and icons of places.
+ *  `in3d`: the buildings standing up (the map tilted, satellite-3d.ts). Can be done again on the same map, with other
+ *  choices. */
+export function restyle(gl: GlMap, blank = false, english = true, in3d = false) {
+  let before = BEFORE.get(gl);
+  if (!before) BEFORE.set(gl, before = { texts: new Map(), shown: new Set() });
   for (const layer of gl.getStyle().layers) {
     const id = layer.id;
-    if (layer.type === "fill-extrusion") { gl.setLayoutProperty(id, "visibility", "none"); continue; }
+    if (layer.type === "fill-extrusion") { if (!in3d) gl.setLayoutProperty(id, "visibility", "none"); continue; }
     if (FILL[id]) for (const [prop, value] of Object.entries(FILL[id])) paint(gl, id, prop, value);
     if (layer.type === "line" && /^waterway/.test(id)) paint(gl, id, "line-color", "#aad3df");
     if (layer.type === "line" && /^(highway|tunnel|bridge)-/.test(id) && !/path|railway/.test(id)) {
@@ -67,9 +77,20 @@ function restyle(gl: GlMap, blank = false) {
     }
     if (layer.type === "line" && /railway/.test(id) && !/hatching/.test(id)) paint(gl, id, "line-color", "#999999");
     if (layer.type !== "symbol") continue;
-    if (/shield/.test(id) || (blank && PLACES.has(String((layer as { "source-layer"?: string })["source-layer"] || "")))) { gl.setLayoutProperty(id, "visibility", "none"); continue; }
-    const text = gl.getLayoutProperty(id, "text-field");
-    if (text && JSON.stringify(text).includes("name")) gl.setLayoutProperty(id, "text-field", ENGLISH as never);
+    if (!before.texts.has(id)) {
+      before.texts.set(id, gl.getLayoutProperty(id, "text-field"));
+      if (gl.getLayoutProperty(id, "visibility") !== "none") before.shown.add(id);
+      // Names and arrows written along a street repeat every so many pixels. The map's data ends at zoom 14 and is
+      // enlarged from there, so right up close a street is tens of thousands of pixels long and gets more arrows
+      // than the map can hold (it then stops drawing altogether). From zoom 16 on: as far apart on the ground as there.
+      const gap = gl.getLayoutProperty(id, "symbol-spacing");
+      if (gl.getLayoutProperty(id, "symbol-placement") === "line" && (gap == null || typeof gap === "number"))
+        gl.setLayoutProperty(id, "symbol-spacing", ["interpolate", ["exponential", 2], ["zoom"], 16, gap ?? 250, 22, (gap ?? 250) * 64] as never);
+    }
+    const hide = /shield/.test(id) || (blank && PLACES.has(String((layer as { "source-layer"?: string })["source-layer"] || "")));
+    if (before.shown.has(id)) gl.setLayoutProperty(id, "visibility", hide ? "none" : "visible");
+    const text = before.texts.get(id);
+    if (text && JSON.stringify(text).includes("name")) gl.setLayoutProperty(id, "text-field", (english ? ENGLISH : text) as never);
   }
 }
 
@@ -83,11 +104,11 @@ export function englishUnavailable(): string {
   return "The English map needs WebGL, which this browser has switched off. Turn on “Use graphics acceleration when available” in the browser's settings (System) and restart it.";
 }
 
-const UNREACHABLE = "The English map's server (tiles.openfreemap.org) can't be reached from this browser. A blocker or the browser's tracking protection may be stopping it; allow that site, or use the local names.";
+const UNREACHABLE = "The English map's server (tiles.openfreemap.org) can't be reached from this browser. A blocker or the browser's tracking protection may be stopping it; allow that site, or switch off Blank and English names in the map's Layers.";
 
-/** The English map. `failed` is told (once) when its map server can't be reached, so the caller can go back.
- *  `blank`: the blank map, the same drawing without the names and icons of places. */
-export function englishLayer(failed?: (why: string) => void, blank = false): L.Layer {
+/** The map drawn here. `failed` is told (once) when its map server can't be reached, so the caller can go back.
+ *  `blank`: the blank map, the same drawing without the names and icons of places. `english`: names in English. */
+export function englishLayer(failed?: (why: string) => void, blank = false, english = true): L.Layer {
   const why = englishUnavailable();
   if (why) throw new Error(why);
   const layer = maplibreGL({
@@ -97,7 +118,7 @@ export function englishLayer(failed?: (why: string) => void, blank = false): L.L
   let told = false;
   layer.on("add", () => {
     const gl = layer.getMaplibreMap();
-    if (gl.isStyleLoaded()) restyle(gl, blank); else gl.once("load", () => restyle(gl, blank));
+    if (gl.isStyleLoaded()) restyle(gl, blank, english); else gl.once("load", () => restyle(gl, blank, english));
     // The style or its tiles' description not coming at all (not one tile missing): nothing could be drawn.
     gl.on("error", (e: { error?: { message?: string; url?: string } }) => {
       const msg = String(e.error?.message || ""), url = String(e.error?.url || msg);

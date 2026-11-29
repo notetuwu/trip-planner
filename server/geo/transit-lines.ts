@@ -351,6 +351,30 @@ function stopsOf(lines: TransitLine[], lineStops: Map<TransitLine, Set<number>>,
   return out.map((s) => [+s.lat.toFixed(5), +s.lng.toFixed(5), s.name, [...s.lines].sort((a, b) => a - b)]);
 }
 
+/** The lines calling at the stops within `metres` of a point, from the downloaded areas: each line once, with its
+ *  routes' ids. Null when an area around the point isn't downloaded (or was, before stops were kept): then it isn't
+ *  known from here. */
+export function linesNear(lat: number, lng: number, metres: number): TransitLine[] | null {
+  const dLat = metres / 111200, dLng = dLat / Math.cos((lat * Math.PI) / 180);
+  const ids = new Set([cellOf(lat - dLat, lng - dLng), cellOf(lat - dLat, lng + dLng), cellOf(lat + dLat, lng - dLng), cellOf(lat + dLat, lng + dLng)]);
+  const found = new Map<string, TransitLine>();
+  for (const id of ids) {
+    const cell = cached(id);
+    if (!cell?.s) return null;
+    for (const [sLat, sLng, , lines] of cell.s) {
+      if (kmBetween([lat, lng], [sLat, sLng]) * 1000 > metres) continue;
+      for (const i of lines) {
+        const line = cell.l[i];
+        if (!line) continue;
+        const key = `${line.k}|${line.n}|${line.c || ""}`, have = found.get(key);
+        if (have) have.r = [...new Set([...(have.r || []), ...(line.r || [])])];
+        else found.set(key, { ...line, w: [], r: [...(line.r || [])] });
+      }
+    }
+  }
+  return [...found.values()];
+}
+
 const file = (id: string) => path.join(cellsDir(), `${id}.json`);
 function cached(id: string): LinesCell | undefined {
   try {

@@ -32,6 +32,8 @@ import { renderAccounts } from "./accounts-tab";
 import { renderPhotos, photosHtml } from "./photos-tab";
 import { loadSyncStatus } from "../saves/sync-client";
 import { askConfirm } from "../core/ask";
+import { tasteCardHtml, wireTasteCard } from "./taste-card";
+import { onTaste } from "../taste/taste";
 import { markNewSince, setRollback, updateLog } from "./update-log";
 
 interface Tune { language: string; detail: string; places: string; lookups: number; fixRounds: number; thinking: string; temperature: number; keepAlive: string; pages: string; search: string; localPlan: string; planner: string; researchModel: string }
@@ -426,7 +428,7 @@ function mapHtml() {
     <h3>Map</h3>
     <div class="set-card">
       <b class="card-title">The map</b>
-      <div class="set-row"><div><b>Place names</b><div class="hint">Names in the local language and script, or in English. The Layers button on the map changes it too; this browser remembers the last choice.</div></div>
+      <div class="set-row"><div><b>Place names</b><div class="hint">Names in the local language and script, or in English. The map's Layers button changes it too (English names); this browser remembers the last choice.</div></div>
         <div class="segs">${seg("mapNames", "local", "Local")}${seg("mapNames", "english", "English")}</div></div>
       <div class="set-row"><div><b>Satellite pictures</b><div class="hint">Close up, where a country publishes its own aerial photos (Japan, France, Spain, Belgium, most of Germany, Slovakia, Estonia, Taiwan and a few more): those photos, which are sharper but can be a few years old, or always the newest satellite pictures, which can be blurrier. Elsewhere there's one set of pictures.</div></div>
         <div class="segs">${seg("satPhotos", "sharp", "Sharpest")}${seg("satPhotos", "new", "Newest")}</div></div>
@@ -555,7 +557,8 @@ function planningHtml() {
         <div class="segs">${seg("places", "fewer", "Fewer")}${seg("places", "normal", "Normal")}${seg("places", "more", "More")}</div></div>
       <div class="set-row"><div><b>Fix rounds</b><div class="hint">With "Fix what the checks find" on: how many times stops in the wrong town or closed at the planned time, repeats, missing meals and thin days go back to the model before you see the plan. Each round checks again.</div></div>
         <div class="segs">${seg("fixRounds", "0", "None")}${seg("fixRounds", "1", "1")}${seg("fixRounds", "2", "2")}</div></div>
-    </div>`;
+    </div>
+    ${tasteCardHtml(settings?.app || prefs.app, appSeg(settings?.app || prefs.app))}`;
 }
 
 /** Search & places: how plans are researched online, and finding places. `all`: every row (for the search). */
@@ -623,10 +626,14 @@ function wireTune(redraw: () => void) {
   wireTabLinks($("#setMain"));
 }
 
+// The ratings arrive a moment after the switch is turned on: the card then shows them.
+onTaste(() => { const card = document.querySelector(".taste-card"); if (card && tab === "planning" && !card.querySelector("#tasteProfile")) renderPlanning(); });
 function renderPlanning() {
   if (!settings?.tune) { $("#setMain").innerHTML = `<p class="hint">Loading…</p>`; return; }
   $("#setMain").innerHTML = planningHtml();
   wireTune(renderPlanning);
+  wireAppChoices(renderPlanning);
+  wireTasteCard(renderPlanning, saveApp, (settings?.app || prefs.app).tasteCloud);
 }
 
 /** The Gemini and local models of the planning menu, which can research for any planning model. */

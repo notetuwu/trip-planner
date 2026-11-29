@@ -1,6 +1,8 @@
 // The map's search box and "what's at this point" for clicks on the map.
 import type { GeoHit, ReverseHit } from "../../shared/types";
+import { foodWish, kindFilters, plainWord } from "../../shared/place-kinds";
 import { errMsg } from "../config";
+import { searchAreaKinds, searchAreaNames } from "./area-search";
 import { geoCache } from "./geocode";
 import { nominatim, nominatimHit, photon, photonHit, photonNear } from "./providers";
 
@@ -9,17 +11,51 @@ export const looksLikeAddress = (q: string) => /\d/.test(q) || /[\u3040-\u30ff\u
 
 const kmBetween = (a: GeoHit, b: GeoHit) => Math.hypot(a.lat - b.lat, (a.lng - b.lng) * Math.cos((a.lat * Math.PI) / 180)) * 111.2;
 
+/** A part of the world and not something in it: a town, a quarter, an island, a river, a mountain (not a restaurant,
+ *  a shop or a bus stop that carries its name). */
+export const isArea = (h: GeoHit) => (h.key ? /^(place|boundary|waterway|natural)$/.test(h.key)
+  : /^(country|state|region|province|county|city|town|village|hamlet|suburb|quarter|neighbourhood|district|borough|locality|island|river|canal|peak)$/.test(h.kind));
+
 /** A search's results in the order a maps app has them: a big city or a country that leads stays first ("Paris",
- *  typed anywhere); then what's in the map's view, what's near it (within 30 km, or twice the view), the trip's
- *  countries, and the rest; each group in the order found. So "Rathaus" typed over a town lists the ones
- *  around there before a place of that name 100 km away. */
-export function nearFirst(hits: GeoHit[], center: { lat: number; lng: number } | null, box?: [number, number, number, number], ccs: string[] = []): GeoHit[] {
+ *  typed anywhere); then the area that has the very name typed (`q`: "Montmartre" is the quarter in Paris, before
+ *  the cafés called that around where the map happens to be), and the areas whose name starts with it ("Montmartre
+ *  Hill"); then what's in the map's view, what's near it (within 30 km, or twice the view), the trip's countries,
+ *  and the rest; each group in the order found. So "Rathaus" typed over a town lists the ones around
+ *  there before a place of that name 100 km away (a word for a kind of place means the kind, not a hamlet called it). */
+export function nearFirst(hits: GeoHit[], center: { lat: number; lng: number } | null, box?: [number, number, number, number], ccs: string[] = [], q = ""): GeoHit[] {
   if (!center) return [...hits].sort((a, b) => Number(ccs.includes(b.cc)) - Number(ccs.includes(a.cc)));
   const near = Math.max(30, box ? kmBetween({ lat: box[0], lng: box[1] } as GeoHit, { lat: box[2], lng: box[3] } as GeoHit) : 0);
   const inView = (h: GeoHit) => !!box && h.lat >= box[0] && h.lat <= box[2] && h.lng >= box[1] && h.lng <= box[3];
   const big = hits.findIndex((h) => /^(city|country|state)$/.test(h.kind));
-  const rank = (h: GeoHit, i: number) => (i === big && big === hits.findIndex((x) => !inView(x)) ? 0 : inView(h) ? 1 : kmBetween(h, center as GeoHit) <= near ? 2 : ccs.includes(h.cc) ? 3 : 4);
+  const typed = q && !kindFilters(q).length && !foodWish(q) ? plainWord(q) : "";
+  const named = (h: GeoHit) => { const n = plainWord(h.name); return !typed || !isArea(h) ? 0 : n === typed ? 0.5 : n.startsWith(`${typed} `) ? 0.6 : 0; };
+  const rank = (h: GeoHit, i: number) => (i === big && big === hits.findIndex((x) => !inView(x)) ? 0 : named(h) || (inView(h) ? 1 : kmBetween(h, center as GeoHit) <= near ? 2 : ccs.includes(h.cc) ? 3 : 4));
   return hits.map((h, i) => ({ h, r: rank(h, i), i })).sort((a, b) => a.r - b.r || a.i - b.i).map((x) => x.h);
+}
+
+/** "montmartre restaurant", "pizza in naples", "pharmacy near union square": a kind of place and where, taken apart.
+ *  The kind is one or two words at the end or the start that mean a kind of place or something to eat (shared/
+ *  place-kinds.ts); the rest is the where. Null when it isn't that (a name, or a kind alone). */
+export function kindAndWhere(q: string): { kind: string; where: string } | null {
+  const words = plainWord(q).split(" ").filter(Boolean);
+  if (words.length < 2 || words.length > 7 || kindFilters(q).length || foodWish(q)) return null;
+  const isKind = (text: string) => kindFilters(text).length > 0 || !!foodWish(text);
+  const where = (rest: string[]) => rest.filter((w, i) => !((i === 0 || i === rest.length - 1) && /^(in|near|at|around|by|close|to)$/.test(w))).join(" ");
+  // ("… in …", "… near …": the two sides are told apart for us.)
+  const joint = words.findIndex((w, i) => i > 0 && i < words.length - 1 && /^(in|near|at|around)$/.test(w));
+  if (joint > 0) {
+    const a = words.slice(0, joint).join(" "), b = words.slice(joint + 1).join(" ");
+    if (isKind(a) && b.length >= 3) return { kind: a, where: b };
+    if (isKind(b) && a.length >= 3) return { kind: b, where: a };
+  }
+  for (const n of [2, 1]) {
+    if (words.length <= n) continue;
+    for (const [kind, rest] of [[words.slice(-n), words.slice(0, -n)], [words.slice(0, n), words.slice(n)]] as [string[], string[]][]) {
+      const place = where(where(rest).split(" "));
+      if (isKind(kind.join(" ")) && place.length >= 3 && !isKind(place)) return { kind: kind.join(" "), where: place };
+    }
+  }
+  return null;
 }
 
 /** Name search: Photon biased to the map view, Nominatim as a fallback; places in the trip's countries first.
@@ -45,12 +81,34 @@ export async function searchPlaces(q: string, lat: number, lng: number, cc: stri
     try { return ((await nominatim("search", np)) as unknown[]).map(nominatimHit); } catch (e) { console.error("Nominatim:", errMsg(e)); return []; }
   };
   if (!address) {
+    const center = isFinite(lat) && isFinite(lng) ? { lat, lng } : null;
+    // A kind of place somewhere ("montmartre restaurant"): the where is looked up (the area of that name, as a search
+    // for it alone would put first), then the places of that kind around it, the nearest its middle first. (As they
+    // type, something to eat is found by the places' names only: what each one serves takes a slower lookup.)
+    const around = async (): Promise<GeoHit[]> => {
+      const parts = kindAndWhere(q);
+      if (!parts) return [];
+      try {
+        const at = nearFirst(await byPhoton(parts.where), center, view?.box, ccs, parts.where).find(isArea);
+        if (!at) return [];
+        // (Around a quarter, a station's area or a village: a good kilometre each way. In a city or a town: four.)
+        const wide = /^(city|town|county|state)$/.test(at.kind) ? 4 : 1;
+        const box: [number, number, number, number] = [at.lat - 0.011 * wide, at.lng - 0.014 * wide, at.lat + 0.011 * wide, at.lng + 0.014 * wide];
+        const kinds = quick && foodWish(parts.kind) ? [] : await searchAreaKinds(parts.kind, box);
+        return (kinds.length ? kinds : await searchAreaNames(parts.kind, box)).slice(0, 8);
+      } catch (e) { console.error("Search around:", errMsg(e)); return []; }
+    };
     // With the map's view known (and no bigger than a region): what matches in the view is asked for too.
     const local = !!view && view.box[2] - view.box[0] < 3 && view.box[3] - view.box[1] < 4;
     const [all, seen] = await Promise.all([byPhoton(q), local ? byPhoton(q, true) : []]);
     let hits = [...seen, ...all.filter((h) => !seen.some((x) => kmBetween(x, h) < 0.05 && x.name === h.name))];
-    if (!hits.length && !quick) hits = await byNominatim(q);
-    return nearFirst(hits, isFinite(lat) && isFinite(lng) ? { lat, lng } : null, view?.box, ccs).slice(0, 8);
+    // Nothing that carries all of what was typed in its own name ("Union Station" for "union station" is the station,
+    // not the stations around a place called Union): the places of that kind there, before whatever else was found.
+    const typed = plainWord(q).split(" "), full = (h: GeoHit) => typed.every((w) => plainWord(h.name).includes(w));
+    const there = hits.some(full) ? [] : await around();
+    if (!hits.length && !there.length && !quick) hits = await byNominatim(q);
+    const ordered = nearFirst(hits, center, view?.box, ccs, q);
+    return [...there.slice(0, 7), ...ordered.filter((h) => !there.some((x) => kmBetween(x, h) < 0.05 && x.name === h.name))].slice(0, 8);
   }
   // How well a result matches the address: the words typed (street, area, town) it has, then its numbers.
   const norm = (s: string) => s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");

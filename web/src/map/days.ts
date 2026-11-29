@@ -76,9 +76,15 @@ let shown: L.Marker | undefined;
 function showPin(m: L.Marker | undefined) {
   if (m === shown) return;
   shown?.closeTooltip();
+  // (Back among the others, as drawn.)
+  shown?.setZIndexOffset(0);
   for (const p of $$(".num-pin.hot")) p.classList.toggle("hot", false);
   shown = m;
-  if (m) { m.getElement()?.querySelector(".num-pin")?.classList.add("hot"); m.openTooltip(); }
+  // In front of the other pins at the same spot (a place visited twice, a meal and a sight in one building): the
+  // number shown is the stop that's pointed at.
+  if (m) { m.setZIndexOffset(10000); m.getElement()?.querySelector(".num-pin")?.classList.add("hot"); m.openTooltip(); }
+  // (The map in 3D has its own copies of the pins: told which one.)
+  map?.fire("pinhot", { pin: m });
 }
 
 export function initDays() {

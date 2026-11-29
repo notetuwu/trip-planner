@@ -92,6 +92,11 @@ export async function launch({ prepare } = {}) {
       const msg = await send("Page.captureScreenshot", { format: "png", ...(clip ? { clip } : {}) });
       fs.writeFileSync(file, Buffer.from(msg.result.data, "base64"));
     },
+    /** The mouse, as the browser itself hears it: "mousePressed", "mouseMoved" or "mouseReleased" at a point of the
+     *  page, with the "left" or "right" button. */
+    mouse: (type, x, y, button = "left") => send("Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" ? "none" : button, buttons: type === "mouseReleased" ? 0 : button === "left" ? 1 : 2, clickCount: type === "mouseMoved" ? 0 : 1 }),
+    /** The mouse's wheel turned at a point of the page (down: a positive `dy`). */
+    wheel: (x, y, dy) => send("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 0, deltaY: dy }),
     /** Show the page as for print (or back to screen with ""). */
     media: (type) => send("Emulation.setEmulatedMedia", { media: type }),
     /** The page printed to PDF with its own @page settings (as Print / PDF would). */

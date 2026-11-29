@@ -7,6 +7,7 @@
 //   4. model: each day in detail, one at a time, with only that day's places, nearby food and findings
 // The usual checks (map, opening hours, fixes) run afterwards as for any plan.
 import { prefsLines } from "../trip/prefs";
+import { tasteLines } from "../taste";
 import type { Day, Itinerary, Place, RunResult } from "../../shared/types";
 import { km } from "../../shared/route";
 import { addDays, errMsg } from "../config";
@@ -142,7 +143,7 @@ export async function planInSteps(trip: Trip, places: Place[], onEvent: OnEvent,
   const travelers = Number(trip.travelers) || 1;
   const budget = trip.budgetPer === "person" && travelers > 1 ? `${trip.dailyBudget} ${trip.currency} per person per day (${trip.dailyBudget * travelers} for the group)` : `${trip.dailyBudget} ${trip.currency} per day`;
   const about = `Travelers: ${travelers}. Interests: ${trip.interests || "none given"}.${trip.wishes ? ` What they want to see: ${trip.wishes}.` : ""} Pace: ${trip.pace || "balanced"}. Budget: ${budget}, a ceiling, not a target.${prefsLines(trip.prefs) ? `\n${prefsLines(trip.prefs)}` : ""}`;
-  const requests = [requestsSection(trip), bookingsSection(trip), trainsSection(trip)].filter(Boolean).join("\n\n");
+  const requests = [requestsSection(trip), tasteLines(trip), bookingsSection(trip), trainsSection(trip)].filter(Boolean).join("\n\n");
 
   // --- 1. The saved places per stay (code) ---
   onEvent({ type: "status", text: "Step 1 of 4: sorting your places by stay…" });

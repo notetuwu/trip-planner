@@ -1,6 +1,7 @@
-// The map's layer button, like Google Maps': a small tile in the bottom-left corner that opens a panel of picture tiles,
-// the map style (place names in the local script or in English) and the transport lines (bus, tram, metro, train, boat,
-// cable car), each switched on by itself.
+// The map's layer button, like Google Maps': a small tile in the bottom-left corner that opens a panel of picture tiles:
+// which map (the flat one or satellite pictures), the map filters (what's shown on it: blank, place markers, English
+// names, the trip's lines and places), and the transport lines (bus, tram, metro, train, boat, cable car), each switched
+// on by itself.
 import * as L from "leaflet";
 import { api, esc, toast } from "../core/dom";
 import { icon } from "../core/icons";
@@ -11,9 +12,8 @@ import { setStayLines, stayLinesOn } from "./draw-stays";
 import { isPhotosOn, onPhotosChange, photosState, setPhotosOn } from "./photos";
 import { drawMap } from "./draw";
 import { openPhotosView } from "../itinerary/photos-view";
-import { blankOn, poisOn, setBlankOn, setPoisOn } from "./poi-setting";
-
-export type Labels = "local" | "english" | "satellite";
+import { blankOn, elevationOn, englishOn, poisOn, setBlankOn, setElevationOn, setEnglishOn, setPoisOn } from "./poi-setting";
+import type { MapKind } from "./map";
 
 // ---- Thumbnails: a little transit-map scene (72 × 52) for each choice, with a badge for the mode. ----------------------
 const W = 72, H = 52;
@@ -30,9 +30,11 @@ const station = (x: number, y: number, c: string, r = 2.6) => `<circle cx="${x}"
 const line = (d: string, c: string, w = 3) => `<path d="${d}" stroke="${c}" stroke-width="${w}" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`;
 const label = (x: number, y: number, text: string, size: number, weight = 600) =>
   `<text x="${x}" y="${y}" font-size="${size}" font-weight="${weight}" fill="#333" stroke="#f1eee8" stroke-width="2.5" paint-order="stroke">${text}</text>`;
-const THUMBS: Record<LineKind | Labels, () => string> = {
-  local: () => `${ground()}${label(4, 15, "東京", 12, 700)}${label(27, 34, "新宿", 8)}${label(4, 48, "渋谷", 8)}`,
-  english: () => `${ground()}${label(4, 15, "Tokyo", 11, 700)}${label(27, 34, "Shinjuku", 7.5)}${label(4, 48, "Shibuya", 7.5)}`,
+const THUMBS: Record<LineKind | MapKind | "english", () => string> = {
+  // The flat map: streets, a park, a lake, a town's name.
+  flat: () => `${ground({ water: true })}${label(4, 15, "東京", 12, 700)}`,
+  // Names in English: the local name, and what it becomes.
+  english: () => `${ground()}${label(4, 15, "東京", 9, 600).replace('fill="#333"', 'fill="#999"')}${label(4, 31, "Tokyo", 12, 700)}${label(4, 46, "Shinjuku", 7.5)}`,
   // From above: fields and woods, a river, a road through a village.
   satellite: () => `<rect width="${W}" height="${H}" fill="#4d6b3c"/>
     <path d="M0 0 H30 L22 20 H0 Z" fill="#6f8a45"/><path d="M30 0 H52 L46 16 L24 16 Z" fill="#8a8f52"/><path d="M0 22 H21 L16 40 H0 Z" fill="#3f5c33"/>
@@ -67,10 +69,13 @@ const ROUTES_THUMB = () => `${ground()}${line("M8 42 L 22 30", "#1e88e5", 2.6).r
 const PLACES_THUMB = () => `${ground()}${[[12, 12], [30, 44], [46, 24], [60, 40], [18, 32], [56, 10]].map(([x, y]) => `<circle cx="${x}" cy="${y}" r="3.2" fill="#8e24aa" stroke="#fff" stroke-width="1.2"/>`).join("")}
   <path d="M36 9 l2.2 4.6 5 .6 -3.7 3.4 1 5 -4.5 -2.5 -4.5 2.5 1 -5 -3.7 -3.4 5 -.6 z" fill="#f9a825" stroke="#fff" stroke-width=".8"/>`;
 /** The map with nothing named on it. */
-const BLANK_THUMB = () => ground({ water: true });
+const BLANK_THUMB = () => ground();
 /** The map's own places as markers: a few coloured discs with their names (poi-layer.ts). */
 const MARKERS_THUMB = () => `${ground()}${([[14, 14, "#f08a24", "Café"], [40, 30, "#17a3b3", "Museum"], [20, 42, "#3fa35c", "Park"]] as [number, number, string, string][])
   .map(([x, y, c, t]) => `<circle cx="${x}" cy="${y}" r="5" fill="${c}" stroke="#fff" stroke-width="1.3"/><text x="${x + 7}" y="${y + 2.6}" font-size="7.5" font-weight="700" fill="${c}" stroke="#f1eee8" stroke-width="2.2" paint-order="stroke">${t}</text>`).join("")}`;
+/** The land's shape in 3D: mountains standing up, a snowy peak. */
+const ELEVATION_THUMB = () => `<rect width="${W}" height="${H}" fill="#cfe3f1"/><path d="M0 52 L0 40 L16 24 L28 34 L46 8 L60 24 L72 16 V52 Z" fill="#9db58a"/><path d="M0 52 L0 46 L14 36 L26 44 L44 26 L58 40 L72 32 V52 Z" fill="#7f9c6c"/>
+  <path d="M39.5 17.5 L46 8 L52.5 15.5 L48.5 14 L46 17.5 L43 14.5 Z" fill="#fff"/><text x="4" y="13" font-size="9" font-weight="800" fill="#33414d">3D</text>`;
 /** A checkbox above the map is on. */
 const box2 = (sel: string) => !!document.querySelector<HTMLInputElement>(sel)?.checked;
 /** Photos: two snapshots pinned on the map, one with a count. */
@@ -98,7 +103,7 @@ function liveMap(map: L.Map, size: number, sat: boolean) {
 }
 
 // ---- The button and the panel. ---------------------------------------------------------------------------------------
-export function initLayerPicker(map: L.Map, labels: { get: () => Labels; set: (l: Labels) => void }) {
+export function initLayerPicker(map: L.Map, kind: { get: () => MapKind; set: (k: MapKind) => void }) {
   const Ctl = L.Control.extend({
     onAdd() {
       const box = L.DomUtil.create("div", "layer-picker");
@@ -141,18 +146,18 @@ export function initLayerPicker(map: L.Map, labels: { get: () => Labels; set: (l
   };
   const buttonInner = () => {
     const shown = LINE_KINDS.filter((k) => isLineOn(k.k));
-    return `${liveMap(map, 72, labels.get() === "satellite")}${shown.length ? `<span class="lp-on">${shown.map((k) => `<i style="--c:${k.colour}"></i>`).join("")}</span>` : ""}<span class="lp-name">${icon("layers")} Layers</span>`;
+    return `${liveMap(map, 72, kind.get() === "satellite")}${shown.length ? `<span class="lp-on">${shown.map((k) => `<i style="--c:${k.colour}"></i>`).join("")}</span>` : ""}<span class="lp-name">${icon("layers")} Layers</span>`;
   };
 
   const render = () => {
-    const t = texts(), lab = labels.get(), g = gridState();
+    const t = texts(), now = kind.get(), g = gridState();
     const panel = box.querySelector<HTMLElement>(".lp-panel"), scroll = panel?.scrollTop || 0;
-    box.innerHTML = `<button type="button" class="lp-btn${t.loading ? " loading" : ""}" aria-expanded="${open}" title="Map style and transport lines">${buttonInner()}</button>
+    box.innerHTML = `<button type="button" class="lp-btn${t.loading ? " loading" : ""}" aria-expanded="${open}" title="The map, what's on it, and transport lines">${buttonInner()}</button>
       ${open ? `<div class="lp-panel" role="dialog" aria-label="Map layers">
         <h4>Map</h4>
-        <div class="lp-grid">${tile("local", THUMBS.local(), "Local names", lab === "local")}${tile("english", THUMBS.english(), "English names", lab === "english")}${tile("satellite", THUMBS.satellite(), "Satellite", lab === "satellite")}${tile("blank", BLANK_THUMB(), "Blank", blankOn())}${tile("markers", MARKERS_THUMB(), "Place markers", poisOn())}</div>
-        <h4>Your trip</h4>
-        <div class="lp-grid">${tile("stays", STAY_THUMB(), "Stay lines", stayLinesOn())}${tile("routes", ROUTES_THUMB(), "Day routes", box2("#showRoutes"))}${tile("places", PLACES_THUMB(), "Saved places", box2("#showPlaces"))}</div>
+        <div class="lp-grid">${tile("flat", THUMBS.flat(), "Map", now === "flat")}${tile("satellite", THUMBS.satellite(), "Satellite", now === "satellite")}</div>
+        <h4>Map filters</h4>
+        <div class="lp-grid">${tile("blank", BLANK_THUMB(), "Blank", blankOn())}${tile("markers", MARKERS_THUMB(), "Place markers", poisOn())}${tile("english", THUMBS.english(), "English names", englishOn())}${tile("elevation", ELEVATION_THUMB(), "Elevation", elevationOn(now))}${tile("stays", STAY_THUMB(), "Stay lines", stayLinesOn())}${tile("routes", ROUTES_THUMB(), "Day routes", box2("#showRoutes"))}${tile("places", PLACES_THUMB(), "Saved places", box2("#showPlaces"))}</div>
         <h4>Photos</h4>
         <div class="lp-grid">${tile("photos", PHOTOS_THUMB(), "Photos", isPhotosOn())}</div>
         <p class="hint lp-photos-line"><span data-t="photos"${t.photos ? "" : " hidden"}>${esc(t.photos)}</span> <button type="button" class="link-btn" data-photos-open title="Choose the folders, how photos are placed, and see them all by day">Photos window…</button></p>
@@ -186,9 +191,13 @@ export function initLayerPicker(map: L.Map, labels: { get: () => Labels; set: (l
     box.querySelectorAll<HTMLButtonElement>("[data-pick]").forEach((b) => {
       b.onclick = () => {
         const k = b.dataset.pick!;
-        if (k === "local" || k === "english" || k === "satellite") labels.set(k);
+        if (k === "flat" || k === "satellite") kind.set(k);
         // (Blank: whichever map shows, without the place names it comes with.)
         else if (k === "blank") setBlankOn(!blankOn());
+        // (Names in English where there is one, or as written locally: the map's and the place markers'.)
+        else if (k === "english") setEnglishOn(!englishOn());
+        // (In 3D, the land's shape: kept for the map that shows, the flat one or the satellite pictures.)
+        else if (k === "elevation") setElevationOn(kind.get(), !elevationOn(kind.get()));
         else if (k === "markers") setPoisOn(!poisOn());
         else if (k === "stays") { setStayLines(!stayLinesOn()); drawMap(); }
         else if (k === "photos") setPhotosOn(!isPhotosOn());

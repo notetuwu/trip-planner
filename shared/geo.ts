@@ -8,6 +8,9 @@ export interface GeoHit {
   country: string;
   cc: string;
   kind: string;
+  /** What sort of thing that is, as OpenStreetMap files it: "place" (a town, a quarter), "amenity" (a restaurant),
+   *  "waterway", "shop"… Where the search service says. */
+  key?: string;
   /** The place's own website, when OpenStreetMap has one (asked for itinerary stops only). */
   website?: string;
   /** Its other names (local, English, German…), so "Gletschergarten" matches a hit named "Glacier garden". */

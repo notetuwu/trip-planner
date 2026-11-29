@@ -35,7 +35,7 @@ import { cleanStop } from "./duplicates";
 import { onQueueChange, queuedJobs } from "../generate/queue";
 import { summaryHtml } from "./summary";
 import { type Section, openSection } from "./sections";
-import { actualDaysHtml, actualSwitchHtml, hasActual, openJournal, setJournalRedraw } from "./journal";
+import { actualDaysHtml, actualSwitchHtml, openJournal, setJournalRedraw } from "./journal";
 import type { Itinerary } from "../../../shared/types";
 import { icon } from "../core/icons";
 import { type Problem, type Stop, checksSettled, planDuplicates, planProblems, quickFixes, setRepeatOk } from "../generate/autofix";
@@ -196,7 +196,7 @@ export function renderItinerary(error?: string) {
   const budget = meta.budget || groupBudget();
   const byTitle = byTitleMap();
   const unfixed = meta.unfixed ? `<div class="fix-bar"><span class="fix-msg">${icon("warn")}<span>${esc(meta.unfixed)}</span></span></div>` : "";
-  out.innerHTML = errorHtml + summaryHtml(it, byTitle, cur, budget) + unfixed + `<div class="fix-bar" id="fixBar" hidden></div>` + actualSwitchHtml() + (session.showActual && hasActual() ? actualDaysHtml(cur) : searchHtml() + daysHtml(it, byTitle, cur, budget)) + extrasHtml(it);
+  out.innerHTML = errorHtml + summaryHtml(it, byTitle, cur, budget) + unfixed + `<div class="fix-bar" id="fixBar" hidden></div>` + actualSwitchHtml() + (session.showActual ? actualDaysHtml(cur) : searchHtml() + daysHtml(it, byTitle, cur, budget)) + extrasHtml(it);
   wire(out);
   initSplitTabs(out);
   showDuplicates(it);

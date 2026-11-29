@@ -60,14 +60,14 @@ export function photonHit(f: any): GeoHit {
   const p = f.properties, [lng, lat] = f.geometry.coordinates;
   const street = p.street && (p.housenumber ? `${p.street} ${p.housenumber}` : p.street);
   const label = [...new Set([p.name, street, p.district || p.locality, p.city || p.county, p.state, p.country].filter(Boolean))].join(", ");
-  return { lat, lng, name: p.name || street || "", label, country: p.country || "", cc: (p.countrycode || "").toLowerCase(), kind: p.osm_value || "", ...(p.osm_type && p.osm_id ? { id: `${p.osm_type}${p.osm_id}` } : {}) };
+  return { lat, lng, name: p.name || street || "", label, country: p.country || "", cc: (p.countrycode || "").toLowerCase(), kind: p.osm_value || "", ...(p.osm_key ? { key: p.osm_key } : {}), ...(p.osm_type && p.osm_id ? { id: `${p.osm_type}${p.osm_id}` } : {}) };
 }
 
 export function nominatimHit(hit: any): GeoHit {
   const site = String(hit.extratags?.website || hit.extratags?.["contact:website"] || hit.extratags?.url || "").split(";")[0].trim();
   return {
     lat: +hit.lat, lng: +hit.lon, name: hit.name || hit.display_name.split(",")[0], label: hit.display_name,
-    country: hit.address?.country || "", cc: (hit.address?.country_code || "").toLowerCase(), kind: hit.type || "",
+    country: hit.address?.country || "", cc: (hit.address?.country_code || "").toLowerCase(), kind: hit.type || "", ...(hit.category ? { key: String(hit.category) } : {}),
     ...(/^https?:\/\//.test(site) ? { website: site } : {}),
     ...(hit.namedetails ? { names: [...new Set(Object.values(hit.namedetails as Record<string, string>))].slice(0, 12) } : {}),
   };

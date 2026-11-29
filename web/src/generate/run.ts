@@ -1,4 +1,5 @@
 // Generate, revise or re-plan one day: sends the trip, reads the server's NDJSON stream, and shows the result.
+import { tasteGoesTo } from "../taste/taste";
 import { prefs } from "../core/prefs";
 import { saveByItself } from "../saves/saves";
 import type { Itinerary, RunResult, StreamEvent, TripRequest } from "../../../shared/types";
@@ -226,6 +227,9 @@ export async function runGeneration(change: Change = {}): Promise<boolean> {
   if (running) { toast("Still busy with the last change; try again when it's done."); return false; }
   const btn = $<HTMLButtonElement>("#generate");
   const trip = tripRequest(change);
+  // Your taste, with a model that isn't on this computer: asked each time (taste/taste.ts); no answer means without.
+  if (await tasteGoesTo(String(trip.model), modelLabel(String(trip.model)), change.fix ? "fix" : change.redoDay ? "re-plan" : change.edit ? "change" : "plan")) trip.tasteOk = true;
+  if (running) return false;
   // Fixes and asked-for changes touch a few stops: no research round (the real places near each stay are in the prompt).
   if (change.fix || change.edit) trip.research = false;
   const redo = change.redoDay, fix = change.fix, edit = change.edit;

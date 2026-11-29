@@ -1,4 +1,5 @@
 // Entry point: wires up every part of the page and loads the current trip.
+import { initTaste } from "./taste/taste";
 import "./styles";
 import { goToStop } from "./map/days";
 import { initLayout, showPane } from "./core/layout";
@@ -95,6 +96,7 @@ await refreshLists();
 await loadList();
 loadWeather();
 await loadPrefs();
+initTaste();
 // Settings → General: start with a new trip (the one that was open goes to Saved trips first).
 if (prefs.app.startWith === "new") await startFresh();
 // The first time the app starts: the quick-start guide. The first start after an update: what's new.

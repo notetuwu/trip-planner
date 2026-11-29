@@ -1581,3 +1581,17 @@ button.edit-chip:hover { color: var(--text); }
 .ip-steps a { color: var(--accent); overflow-wrap: anywhere; }
 .iphone-dialog .ask-acts .btn { gap: 6px; }
 @media (max-width: 560px) { .ip-steps { flex-direction: column; align-items: center; } }
+
+/* Settings → Plan style → Your taste (settings/taste-card.ts). */
+.taste-card .tag-exp { font-size: 11px; font-weight: 600; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; margin-left: 6px; }
+.taste-profile { display: grid; gap: 8px; padding: 12px 0 2px; }
+.taste-profile label { display: grid; gap: 2px; }
+.taste-profile textarea { width: 100%; box-sizing: border-box; min-height: 150px; field-sizing: content; max-height: 420px; font: inherit; line-height: 1.5; resize: vertical; }
+.taste-acts { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.taste-acts #tasteForget { margin-left: auto; }
+.taste-acts .btn { margin-top: 0; }
+.taste-warn { display: flex; gap: 12px; align-items: flex-start; margin: 12px 0 2px; padding: 14px 16px; border: 2px solid #d64545; border-radius: 12px; background: color-mix(in srgb, #d64545 12%, transparent); }
+.taste-warn > svg { flex: none; width: 26px; height: 26px; color: #d64545; margin-top: 1px; }
+.taste-warn b { display: block; font-size: 15px; color: #d64545; margin-bottom: 4px; }
+.taste-warn span { font-size: 13px; line-height: 1.5; }
+.taste-card #tasteModel { max-width: 260px; }

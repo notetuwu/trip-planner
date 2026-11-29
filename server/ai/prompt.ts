@@ -4,6 +4,7 @@ import { addDays } from "../config";
 import type { Day, Place } from "../../shared/types";
 import { bookingsSection, trainsSection, holidayLines, hasChosenModes, nearbySection, placeLines, requestsSection, stayLines, withDay } from "./prompt-sections";
 import { placeMixOf, prefsLines } from "../trip/prefs";
+import { tasteLines } from "../taste";
 import { LOCAL_SCHEMA } from "./schema";
 import type { Trip } from "./types";
 
@@ -118,6 +119,8 @@ ${json
 ${stayLines(trip)}
 ${requestsSection(trip) ? `
 ${requestsSection(trip)}
+` : ""}${tasteLines(trip) ? `
+${tasteLines(trip)}
 ` : ""}${bookingsSection(trip) ? `
 ${bookingsSection(trip)}
 ` : ""}${trainsSection(trip) ? `

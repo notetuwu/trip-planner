@@ -2,6 +2,7 @@
 // search result, or a saved place's "Add to a day". Like a maps app's: the place's picture, what it is, whether it's
 // open, links, and the Add button, whose dialog adds it to the trip. The details come from the server
 // (server/geo/place-info.ts); until they're there, the picture's place holds a drawing and a spinner turns below.
+import { thumbsHtml } from "../taste/taste";
 import * as L from "leaflet";
 import type { GeoHit, PlaceInfo, PlacePicture, ReverseHit } from "../../../shared/types";
 import { $$, api, closeOnBackdrop, esc } from "../core/dom";
@@ -129,6 +130,7 @@ export function openPlacePanel(latlng: L.LatLng, preset: PlacePreset = {}) {
       <a class="plc-act" data-site target="_blank" rel="noopener" hidden>${icon("globe")}<span>Website</span></a>
       <a class="plc-act" data-maps target="_blank" rel="noopener" title="Open in ${esc(mapsName())}: reviews, photos, directions">${icon("external")}<span>Maps</span></a>
       <button type="button" class="plc-act" data-copy title="Copy the address">${icon("copy")}<span>Copy</span></button>
+      <span class="plc-rate" data-rate></span>
     </div>
     <div class="name-options plc-as" data-options></div>
     <ul class="plc-rows" data-rows></ul>
@@ -174,6 +176,9 @@ export function openPlacePanel(latlng: L.LatLng, preset: PlacePreset = {}) {
     site.hidden = !hit?.website; if (hit?.website) { site.href = hit.website; site.title = hit.website; }
     q<HTMLAnchorElement>("[data-maps]").href = preset.mapsUrl ? preset.mapsUrl : name ? searchUrl([name, hit?.address || address].filter(Boolean).join(", "), latlng) : pointUrl(latlng, "");
     q("[data-wait]").hidden = !waiting;
+    // Your taste: a thumb for the place (not for a town, a region or a country).
+    const rate = name && !preset.wide && !preset.area ? thumbsHtml({ name, lat: latlng.lat, lng: latlng.lng, kind: hit?.kind, what: hit?.type, city, cc }) : "";
+    if (q("[data-rate]").dataset.for !== `${name}|${hit?.kind || ""}|${city}`) { q("[data-rate]").dataset.for = `${name}|${hit?.kind || ""}|${city}`; q("[data-rate]").innerHTML = rate; }
     q("[data-rows]").innerHTML = [
       row("pin", address || !waiting ? `<span class="plc-sel">${esc(address || coords)}</span>` : ""),
       row("clock", hoursRow()),
@@ -201,9 +206,13 @@ export function openPlacePanel(latlng: L.LatLng, preset: PlacePreset = {}) {
     if (info?.about) about.innerHTML = `${esc(info.about.text)} <a href="${esc(info.about.url)}" target="_blank" rel="noopener">Wikipedia${ext()}</a>`;
     const photos = q("[data-photos]"), all = [...(pic ? [pic] : []), ...more];
     photos.hidden = !more.length;
-    // (A grid of up to six; the last one says how many more there are, and all of them open in the viewer.)
-    const tiles = more.slice(0, 6), rest = more.length - tiles.length;
-    photos.innerHTML = more.length ? `<b>Photos taken here</b><div class="n${Math.min(tiles.length, 3)}">${tiles.map((p, i) => `<button type="button" data-shot="${i + (pic ? 1 : 0)}" title="${esc(p.title)}"><img src="${esc(p.url)}" alt="${esc(p.title)}" loading="lazy">${rest && i === tiles.length - 1 ? `<span>+${rest}</span>` : ""}</button>`).join("")}</div>` : "";
+    // Said apart: the place's own photos, its chain's, and those only taken close by. (Each a grid of up to six; the
+    // last one says how many more there are, and all of them open in the viewer.)
+    const grid = (title: string, from: PlacePicture["from"]) => {
+      const mine = more.map((p, i) => ({ p, i })).filter((x) => x.p.from === from), tiles = mine.slice(0, 6), rest = mine.length - tiles.length;
+      return !mine.length ? "" : `<b>${esc(title)}</b><div class="n${Math.min(tiles.length, 3)}">${tiles.map(({ p, i }, k) => `<button type="button" data-shot="${i + (pic ? 1 : 0)}" title="${esc(p.title)}"><img src="${esc(p.url)}" alt="${esc(p.title)}" loading="lazy">${rest && k === tiles.length - 1 ? `<span>+${rest}</span>` : ""}</button>`).join("")}</div>`;
+    };
+    photos.innerHTML = grid(pic ? "More photos" : "Photos", undefined) + grid(`About ${info?.chain || "the chain"}`, "chain") + grid("Photos taken nearby", "near");
     for (const b of el.querySelectorAll<HTMLElement>("[data-shot]")) b.onclick = () => showGallery(all.map((p) => ({ src: p.url, caption: [p.title, credit(p)].filter(Boolean).join(" · "), open: p.page, openLabel: "Open on Wikimedia Commons" })), +b.dataset.shot!);
     q("[data-pics-on]").hidden = !info || info.pictures === "on";
   }
