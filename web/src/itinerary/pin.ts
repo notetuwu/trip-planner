@@ -102,10 +102,16 @@ export function openPin(di: number, xi: number, anchor: HTMLElement) {
   const here = itemLoc(x, d, byTitleMap()) || stayLoc(stayOn(d)!);
   // A transfer ("Rigi Kulm → Vitznau"): where it arrives, so the way on the map goes through there.
   const ends = transferEnds(x);
+  // What to search for: the place (for a meal "near the castle", the castle), with the day's town when the day has
+  // one. A travel day goes through several ("Annecy / Chamonix / Turin"): the first isn't where the stop is, and the
+  // search is around the stop's own area anyway.
+  const towns = d.city.split("/").map((s) => s.trim()).filter(Boolean);
+  const what = (x.where || x.place).replace(/^(?:breakfast|brunch|lunch|dinner|coffee|drinks)\b.*?\b(?:near|in|at|by|around)\s+(?:the\s+)?/i, "");
+  const town = towns.length === 1 && !what.toLowerCase().includes(towns[0].toLowerCase()) ? towns[0] : "";
   wherePanel({
     host, near: here,
     title: ends ? `Where does it arrive in ${ends[1]}?` : `Where is ${x.place}?`,
-    query: ends ? x.where || ends[1] : `${x.where || x.place}, ${d.city.split("/")[0].trim()}`,
+    query: ends ? x.where || ends[1] : town ? `${what}, ${town}` : what,
     mapLabel: ends ? `where it arrives in ${ends[1]}` : x.place,
     onPick: (lat, lng, label) => setAt(di, xi, lat, lng, label),
   });

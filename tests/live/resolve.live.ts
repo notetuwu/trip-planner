@@ -7,7 +7,8 @@ import fs from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { Place, TripRequest } from "../../shared/types";
 import { prepareTrip, tripPlaces } from "../../server/routes/itinerary";
-import { geoCached } from "../../server/ai/checked/planner";
+import { geoCached, prepareFrames } from "../../server/ai/checked/planner";
+import { waitForRoute } from "../../server/geo/routing";
 import { buildFrames } from "../../server/ai/checked/frames";
 import { routeFor } from "../../shared/route";
 import type { MustSeeRoute } from "../../shared/types";
@@ -18,7 +19,7 @@ const FILE = process.env.TRIP_FILE || "", PLAN = process.env.PLAN_FILE || "", DA
 
 describe.skipIf(!FILE || !PLAN || !DATE || !OUT)("where one day's stops are", () => {
   it("writes each stop's place and how it was found", async () => {
-    const state = JSON.parse(fs.readFileSync(FILE, "utf8")).state;
+    const raw = JSON.parse(fs.readFileSync(FILE, "utf8")), state = raw.state || raw;
     const marked = (m: string) => Object.keys(state.marks || {}).filter((t) => state.marks[t] === m);
     const trip = {
       stays: state.stays.map((s: any) => ({ city: s.city, start: s.start, nights: s.nights, hotel: s.hotel || "", travel: s.travel, dayTrips: s.dayTrips || [] })),
@@ -36,17 +37,23 @@ describe.skipIf(!FILE || !PLAN || !DATE || !OUT)("where one day's stops are", ()
       return [t, { ...r, ...(state.how?.[t] ? { how: state.how[t] } : {}) }];
     }));
     const frames = buildFrames(trip, places);
+    const route = async (a: any, b: any) => { const r = await waitForRoute("car", [a.lat, a.lng], [b.lat, b.lng], 25000).catch(() => undefined); return r ? { hours: r.t / 3600, km: Math.round(r.d / 1000) } : r; };
+    const framed = await prepareFrames(frames, trip, route, geoCached);
     const plan = JSON.parse(fs.readFileSync(PLAN, "utf8"));
-    const days = plan.days || plan.state?.itinerary?.days || plan;
-    const day = structuredClone(days.find((d: any) => d.date === DATE));
-    if (process.env.FRESH) for (const x of day.items) { delete x.lat; delete x.lng; delete x.fixed; }
-    const fi = frames.findIndex((f) => f.date === DATE);
-    const towns = dayTowns(frames[fi], fi, frames, trip.stays);
-    const { located, notes } = await resolveDays([day], { frames, stays: trip.stays, saved: places, nearby: trip.nearby || [], countries: [...new Set(trip.stays.map((s) => String(s.cc || "").toLowerCase()).filter(Boolean))].join(","), geo: geoCached });
-    const lines = [`towns: ${towns.map((t) => `${t.name} ${t.lat.toFixed(3)},${t.lng.toFixed(3)}`).join(" | ")}`, `saved places: ${places.length}; nearby lists: ${(trip.nearby || []).map((n) => `${n.city} (${n.sights.length}+${n.food.length})`).join(", ")}`];
-    day.items.forEach((x: any, i: number) => { const s = located.get(`${DATE}#${i}`); lines.push(`${i} ${x.place} => ${s ? `${s.how} "${s.name}" ${s.lat.toFixed(4)},${s.lng.toFixed(4)}` : "-"}`); });
-    lines.push(...notes);
+    const days = plan.days || plan.state?.itinerary?.days || plan.itinerary?.days || plan;
+    const lines = [`saved places: ${places.length}; nearby lists: ${(trip.nearby || []).map((n) => `${n.city} (${n.sights.length}+${n.food.length})`).join(", ")}`, `must-sees: ${JSON.stringify(trip.mustSeeRoute)}`, ...framed.notes];
+    // DATE=all: every day of the plan, with the frame each was planned in.
+    for (const src of days.filter((d: any) => DATE === "all" || d.date === DATE)) {
+      const day = structuredClone(src);
+      if (process.env.FRESH) for (const x of day.items) { delete x.lat; delete x.lng; delete x.fixed; }
+      const fi = frames.findIndex((f) => f.date === day.date);
+      const towns = dayTowns(frames[fi], fi, frames, trip.stays);
+      const { located, notes } = await resolveDays([day], { frames, stays: trip.stays, saved: places, nearby: trip.nearby || [], countries: [...new Set(trip.stays.map((s) => String(s.cc || "").toLowerCase()).filter(Boolean))].join(","), geo: geoCached });
+      lines.push("", `## ${day.date} ${frames[fi].kind}; legs: ${frames[fi].legs.map((l) => `${l.from} → ${l.to} via [${l.stops.map((s) => s.name).join(", ")}]`).join("; ")}; day trips: ${(frames[fi].tripSpots || []).map((s) => `${s.name}${s.drive ? ` ${s.drive.hours.toFixed(2)} h` : ""}`).join(", ") || frames[fi].dayTrips.join(", ")}`, `towns: ${towns.map((t) => `${t.name} ${t.lat.toFixed(3)},${t.lng.toFixed(3)}`).join(" | ")}`);
+      day.items.forEach((x: any, i: number) => { const s = located.get(`${day.date}#${i}`); lines.push(`${i} ${x.time || ""} ${x.place} [${x.transport || ""}] => ${s ? `${s.how}${s.rough ? " (rough)" : ""} "${s.name}" ${s.lat.toFixed(4)},${s.lng.toFixed(4)}` : "-"}`); });
+      lines.push(...notes);
+    }
     fs.writeFileSync(OUT, lines.join("\n"));
-    expect(day).toBeTruthy();
+    expect(lines.length).toBeGreaterThan(2);
   }, 600_000);
 });

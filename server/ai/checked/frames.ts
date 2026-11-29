@@ -17,6 +17,9 @@ export interface WayStop extends Point {
   alternative?: { city: string; km: number };
 }
 
+/** Where a day trip is, and the drive there from its stay (one way). */
+export interface TripSpot { name: string; lat: number; lng: number; drive?: Drive }
+
 export interface Leg {
   fromIdx: number; toIdx: number; from: string; to: string;
   /** How they travel (the stay's chosen mode), "" when not chosen. */
@@ -38,6 +41,8 @@ export interface Frame {
   legs: Leg[];
   /** Day trips the travelers planned from this stay (only offered on full days). */
   dayTrips: string[];
+  /** Where those day trips are (placeDayTrips), for the lookups and the checks. */
+  tripSpots?: TripSpot[];
   /** Official holidays in the country (and region) they're in that day. */
   holidays: string[];
   daylight?: string;
@@ -106,6 +111,100 @@ export function buildFrames(trip: Trip, places: Place[]): Frame[] {
       holidays, daylight: si >= 0 ? trip.daylight?.[si] : undefined, countries,
     } satisfies Frame;
   });
+}
+
+/**
+ * A must-see "on the way" goes on the travel day it adds the least driving to, by road: the page picks the leg by
+ * straight lines, which puts an airport beside the motorway home on the outward drive when that line passes a little
+ * nearer. Moves such stops (and what the prompts say about them) and returns notes.
+ */
+export async function placeWayStops(frames: Frame[], trip: Trip, route: RouteFn): Promise<string[]> {
+  const notes: string[] = [];
+  const legs = frames.flatMap((f) => f.legs.map((leg) => ({ f, leg }))).filter(({ leg }) => ROAD.has(leg.mode) && at(trip.stays[leg.fromIdx]) && at(trip.stays[leg.toIdx]));
+  if (legs.length < 2) return notes;
+  const pt = (i: number) => { const s = trip.stays[i]; return { name: s.city, lat: s.lat as number, lng: s.lng as number }; };
+  const moves: { s: WayStop; from: (typeof legs)[number]; to: (typeof legs)[number]; was: number; now: number }[] = [];
+  for (const cur of legs) for (const s of cur.leg.stops) {
+    if (!at(s)) continue;
+    const straight = (l: Leg) => detourKm(pt(l.fromIdx), s, pt(l.toIdx));
+    const own = straight(cur.leg);
+    // Only legs it could sensibly lie on: not much farther off by straight line, and no wild detour for the leg.
+    const others = legs.filter((o) => o.leg !== cur.leg && straight(o.leg) <= own + 150 && straight(o.leg) <= Math.max(80, km(pt(o.leg.fromIdx), pt(o.leg.toIdx)) * 0.5));
+    if (!others.length) continue;
+    const added = async (l: Leg) => {
+      const a = pt(l.fromIdx), b = pt(l.toIdx);
+      const direct = l.direct || (await route(a, b)), one = await route(a, s), two = await route(s, b);
+      return direct && one && two ? one.hours + two.hours - direct.hours : null;
+    };
+    const mine = await added(cur.leg);
+    if (mine == null) continue;
+    let best = { o: cur, h: mine };
+    for (const o of others) { const h = await added(o.leg); if (h != null && h < best.h - 0.25) best = { o, h }; }
+    if (best.o !== cur) moves.push({ s, from: cur, to: best.o, was: mine, now: best.h });
+  }
+  const mins = (h: number) => { const m = Math.max(0, Math.round(h * 60)); return m >= 60 ? `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} min` : `${m} min`; };
+  for (const m of moves) {
+    m.from.leg.stops = m.from.leg.stops.filter((x) => x !== m.s);
+    const a = pt(m.to.leg.fromIdx), b = pt(m.to.leg.toIdx);
+    m.to.leg.stops = [...m.to.leg.stops, m.s].sort((p, q) => (at(p) && at(q) ? km(a, p) - km(a, q) : 0));
+    if (trip.mustSeeRoute?.[m.s.name]) {
+      trip.mustSeeRoute = { ...trip.mustSeeRoute, [m.s.name]: { ...trip.mustSeeRoute[m.s.name], leg: { from: m.to.leg.from, to: m.to.leg.to, date: m.to.f.date, detourKm: Math.round(detourKm(a, m.s as { lat: number; lng: number }, b)), legKm: Math.round(km(a, b)) } } };
+    }
+    notes.push(`"${m.s.name}" is a stop on the drive ${m.to.leg.from.split(",")[0]} → ${m.to.leg.to.split(",")[0]} on ${m.to.f.date} (adds about ${mins(m.now)} by road), not on ${m.from.f.date} (${mins(m.was)}).`);
+  }
+  return notes;
+}
+
+/** Finds a place by its name around a point; null when it isn't found. */
+export type LocateFn = (name: string, near: { lat: number; lng: number }) => Promise<{ lat: number; lng: number } | null>;
+
+/**
+ * Where each stay's day trips are and how long the drive there is; a day trip by road that is clearly nearer (25
+ * minutes and 15% each way) from another stay with a full day to spare is planned from there instead (the
+ * Zugspitze from Innsbruck, not twice down the same road as Neuschwanstein). The frames' day trips follow.
+ * Changes trip.stays' dayTrips (pass a copy). Returns notes and the moves, for the page to take over.
+ */
+export async function placeDayTrips(frames: Frame[], trip: Trip, route: RouteFn, locate: LocateFn): Promise<{ notes: string[]; moves: { place: string; from: string; to: string }[] }> {
+  const notes: string[] = [], moves: { place: string; from: string; to: string }[] = [];
+  const fullDays = (i: number) => frames.filter((f) => f.kind === "full" && f.sleep?.idx === i).length;
+  const spots = new Map<number, TripSpot[]>();
+  const done = new Set<object>();
+  const mins = (h: number) => { const m = Math.round(h * 60); return m >= 60 ? `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} min` : `${m} min`; };
+  for (let i = 0; i < trip.stays.length; i++) {
+    const stay = trip.stays[i];
+    if (!at(stay) || !stay.dayTrips?.length) continue;
+    for (const t of [...stay.dayTrips]) {
+      if (!t.place || done.has(t)) continue;
+      done.add(t);
+      const p = await locate(t.place, stay).catch(() => null);
+      if (!p || km(stay, p) > 300) continue;
+      const road = ROAD.has(t.mode || "");
+      const own = road ? await route({ name: stay.city, lat: stay.lat, lng: stay.lng }, { name: t.place, ...p }) : undefined;
+      let to = i, drive = own;
+      if (road && own && !(t.people && t.people < trip.travelers)) {
+        for (let j = 0; j < trip.stays.length; j++) {
+          const other = trip.stays[j];
+          if (j === i || !at(other) || km(other, p) >= km(stay, p)) continue;
+          if (fullDays(j) <= (other.dayTrips || []).filter((x) => x.place).length) continue; // no full day to spare there
+          const r = await route({ name: other.city, lat: other.lat, lng: other.lng }, { name: t.place, ...p });
+          if (r && r.hours <= own.hours - 0.4 && r.hours <= own.hours * 0.85 && r.hours < (drive?.hours ?? Infinity)) { to = j; drive = r; }
+        }
+      }
+      if (to !== i) {
+        stay.dayTrips = stay.dayTrips!.filter((x) => x !== t);
+        trip.stays[to].dayTrips = [...(trip.stays[to].dayTrips || []), t];
+        moves.push({ place: t.place, from: stay.city, to: trip.stays[to].city });
+        notes.push(`The day trip to ${t.place} is planned from ${trip.stays[to].city.split(",")[0]} (${mins(drive!.hours)} by car each way, routing service) instead of ${stay.city.split(",")[0]} (${mins(own!.hours)}).`);
+      }
+      spots.set(to, [...(spots.get(to) || []), { name: t.place, lat: p.lat, lng: p.lng, drive }]);
+    }
+  }
+  for (const f of frames) {
+    if (f.kind !== "full" || !f.sleep) continue;
+    f.dayTrips = (trip.stays[f.sleep.idx].dayTrips || []).map((t) => t.place).filter(Boolean);
+    f.tripSpots = spots.get(f.sleep.idx) || [];
+  }
+  return { notes, moves };
 }
 
 /** Routes each road leg through its stops (cached by the routing service), and finds a nearby full-day stay for

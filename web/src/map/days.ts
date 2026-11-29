@@ -9,6 +9,7 @@ import { showPane } from "../core/layout";
 import { $, $$, esc, toast } from "../core/dom";
 import { dayColor, fmtShort } from "../core/format";
 import { session, state } from "../core/state";
+import { placeLoc, sameName } from "../geo/locate";
 import { drawMap } from "./draw";
 import { itemMarkers, map } from "./map";
 
@@ -69,6 +70,23 @@ export function showOnMap(di: number, xi: number, mapsUrl = "") {
   if (box.bottom < 60 || box.top > innerHeight - 60) $("#map").scrollIntoView({ behavior: "smooth", block: "center" });
   const stop = state.itinerary?.days[di]?.items[xi];
   openPlacePanel(m.getLatLng(), { name: (stop?.place || "Stop").replace(/\s*\([^)]*\)/g, "").trim(), pinned: true, go: true, inPlan: true, mapsUrl });
+}
+
+/** A saved place (its dot clicked on the map, or its name in a list: the Places table, the must-sees, the places not in
+ *  the plan): its place panel opens, the Places dialog closing out of the way. From a list the map goes to it, zoomed
+ *  in (`go`); a dot clicked only comes out from under the panel. */
+export function showSavedPlace(title: string, { go = true } = {}) {
+  const p = session.places.find((x) => x.title === title) || session.places.find((x) => sameName(x.title) === sameName(title));
+  if (!map || !p) return;
+  const loc = placeLoc(p);
+  if (!loc) { toast(`Where “${p.title}” is isn't known yet`); return; }
+  document.querySelector<HTMLDialogElement>("#placesDialog[open]")?.close();
+  showPane("map");
+  map.closePopup();
+  session.userMoved = true;
+  const box = $("#map").getBoundingClientRect();
+  if (go && (box.bottom < 60 || box.top > innerHeight - 60)) $("#map").scrollIntoView({ behavior: "smooth", block: "center" });
+  openPlacePanel(L.latLng(loc.lat, loc.lng), { name: p.title, label: p.address, fromList: true, saved: p.title, go });
 }
 
 /** Puts a pin's picture into another layer of the map (all of them lie at the same spot, so it stays where it is). */

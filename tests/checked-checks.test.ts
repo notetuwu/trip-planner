@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import type { Day, Itinerary } from "../shared/types";
 import { annotateResearch, buildFrames, datesIn, legHours, localCurrency, routeFrames, travelLoad } from "../server/ai/checked/frames";
 import { daysSchema, itemSchema, OUTLINE_SCHEMA, dropNulls } from "../server/ai/checked/schema";
-import { type CheckContext, dropSameDayRepeats, dropStandIns, filterEvents, foldTransfers, needMinutes, quickFixHours, quickFixMeals, score, shiftTimes, tidyDays, unverifiedTimes, validatePlan } from "../server/ai/checked/validate";
+import { type CheckContext, dropSameDayRepeats, dropStandIns, filterEvents, foldTransfers, needMinutes, quickFixHours, quickFixMeals, score, shiftTimes, stripFrameDrives, tidyDays, unverifiedTimes, validatePlan } from "../server/ai/checked/validate";
 import { resolveDays, sameName, spotKey } from "../server/ai/checked/resolve";
 import { evaluatePlan } from "../server/ai/checked/evaluate";
 import { batchFrames, coerceDay, dedupeOutline, finishDay, travelNeeds, wakeStay } from "../server/ai/checked/planner";
@@ -116,7 +116,7 @@ describe("the checked prompts", () => {
     const trip = fixtureTrip();
     expect(placeRules(trip)).toMatch(/two or three a day, with one lesser-known place a day/);
     expect(placeRules({ ...trip, placeMix: "popular" })).toMatch(/The lists are for restaurants and for checking names and hours/);
-    expect(placeRules({ ...trip, prefs: { diet: ["vegetarian"], allergies: ["nuts"], avoid: [], wants: [{ kind: "lighthouse", what: "a lighthouse" }], placeMix: "hidden" } })).toMatch(/One famous sight a day at most[\s\S]*vegetarian diet[\s\S]*Allergies: nuts[\s\S]*asked to see: a lighthouse/);
+    expect(placeRules({ ...trip, prefs: { diet: ["vegetarian"], allergies: ["nuts"], avoid: [], wants: [{ kind: "lighthouse", what: "a lighthouse" }], placeMix: "hidden" } })).toMatch(/sights a town is known for still belong[\s\S]*one a day at most[\s\S]*vegetarian diet[\s\S]*Allergies: nuts[\s\S]*asked to see: a lighthouse/);
     const frames = buildFrames(trip, fixturePlaces);
     const wished = [{ name: "Phare du Lac", kind: "lighthouse", extras: [], lat: 45.9, lng: 6.1, for: "a lighthouse", hours: "Sa-Su 10:00-17:00" }];
     const o = outlinePrompt({ trip, frames, candidates: [{ city: "Annecy, France", saved: [], sights: [], wished }], unplaced: [] });
@@ -657,7 +657,11 @@ describe("checking a plan", () => {
     days[5].items = [stop("09:00", "Royal Palace", "sight", TURIN, { durationMinutes: 210, cost: undefined }), ...days[5].items.filter((x) => x.kind === "meal")];
     days[6].items = days[6].items.filter((x) => x.kind === "meal");
     const found = validatePlan(days, await context(days));
-    expect(found.filter((x) => x.date === "2030-06-15").map((x) => `${x.code}:${x.severity}`).sort()).toEqual(["cost-unknown:warn", "full-day-thin:warn"]);
+    expect(found.filter((x) => x.date === "2030-06-15").map((x) => `${x.code}:${x.severity}`).sort()).toEqual(["cost-unknown:warn", "full-day-thin:warn", "idle-gap:repair"]);
+    // ...unless the one big thing fills the day.
+    const filled = goodPlan();
+    filled[5].items = [stop("09:00", "Royal Palace", "sight", TURIN, { durationMinutes: 210 }), filled[5].items[2], stop("14:00", "Palace Gardens hike", "activity", TURIN, { durationMinutes: 180 }), filled[5].items[4]];
+    expect(validatePlan(filled, await context(filled)).filter((x) => x.date === "2030-06-15").map((x) => `${x.code}:${x.severity}`)).toEqual(["full-day-thin:warn"]);
     expect(found.filter((x) => x.date === "2030-06-16").map((x) => x.code)).toContain("full-day-empty");
     expect(found.find((x) => x.code === "full-day-empty")!.severity).toBe("repair");
   });
@@ -716,17 +720,32 @@ describe("drives and rides as the page gets them", () => {
     const ctx = await context(days);
     const trip = fixtureTrip();
     const d = days[4];
-    const notes = finishDay(d, ctx.frames[4], trip, ctx.located!);
+    const notes = finishDay(d, ctx.frames[4], trip, ctx.located!, ctx.hops);
     expect(d.city).toBe("Annecy / Chamonix / Turin");
-    expect(d.items[0].transport).toMatch(/^Drive from Annecy, 1 h \d\d min \(\d+ km\)$/);
-    expect(d.items[2].transport).toMatch(/^Drive from Chamonix, [12] h \d\d min \(\d+ km\)$/);
-    expect(d.items[1].transport).toBe("Walk, 10 min");
+    // Each drive is a stop of its own before the first stop in the next town (the page's journey card), ending when
+    // that stop starts; the stop keeps the drive in its "transport" too, and everything is still found where it was.
+    expect(d.items.map((x) => x.place)).toEqual(["Annecy → Chamonix (car)", "Chamonix", "Lunch in Chamonix 06-14", "Chamonix → Turin (car)", "Hotel check-in Turin", "Dinner 06-14"]);
+    expect(d.items[0]).toMatchObject({ kind: "transfer", fixed: true, lat: CHAMONIX.lat, transport: expect.stringMatching(/^Car, 1 h \d\d min$/) });
+    expect(minutes(d.items[0].time) + d.items[0].durationMinutes!).toBe(minutes("09:45"));
+    expect(d.items[1].transport).toMatch(/^Drive from Annecy, 1 h \d\d min \(\d+ km\)$/);
+    expect(d.items[4].transport).toMatch(/^Drive from Chamonix, [12] h \d\d min \(\d+ km\)$/);
+    expect(d.items[2].transport).toBe("Walk, 10 min");
+    expect(ctx.located!.get(spotKey(d.date, 1))).toMatchObject({ how: "geocoded", name: "Chamonix" });
+    expect(ctx.located!.get(spotKey(d.date, 3))).toMatchObject({ how: "fixed", lat: TURIN.lat });
     expect(notes).toEqual([]);
+    // The checks take those drives as they are (no "needless transfer", no overlap with the stops they join), and a
+    // plan that comes back to be fixed loses them again before the model sees it.
+    expect(validatePlan(days, ctx).filter((x) => x.date === d.date && x.severity !== "warn")).toEqual([]);
+    expect(validatePlan(days, ctx).filter((x) => x.date === d.date && x.code === "needless-transfer")).toEqual([]);
+    const back = structuredClone(d);
+    stripFrameDrives([back]);
+    expect(back.items.map((x) => x.place)).toEqual(["Chamonix", "Lunch in Chamonix 06-14", "Hotel check-in Turin", "Dinner 06-14"]);
     // Parking notes survive; a day that ends with the drive gets it as a stop of its own.
     const e = days[2];
     e.items[1].transport = "Drive, 2 h; park at the lake garage";
     finishDay(e, ctx.frames[2], trip, ctx.located!);
-    expect(e.items[1].transport).toMatch(/^Drive from Lyon, .*; park at the lake garage$/);
+    expect(e.items[2].transport).toMatch(/^Drive from Lyon, .*; park at the lake garage$/);
+    expect(e.items[1].place).toBe("Lyon → Annecy (car)");
     const g = days[7]; g.items = [stop("09:00", "Hotel check-out", "other", TURIN, { durationMinutes: 15 })];
     ctx.located!.set(spotKey(g.date, 0), { lat: TURIN.lat, lng: TURIN.lng, how: "stay", name: "Turin" });
     expect(finishDay(g, ctx.frames[7], trip, ctx.located!).join(" ")).toMatch(/added the drive Turin → Genoa/);
@@ -757,7 +776,7 @@ describe("which planner runs", () => {
   it("the checked one for whole new plans and the page's fix round, not for re-plans and changes", () => {
     const trip = fixtureTrip();
     expect(usesChecked(trip, "checked")).toBe(true);
-    expect(usesChecked(trip, "standard")).toBe(false);
+    expect(usesChecked(trip, "legacy")).toBe(false);
     expect(usesChecked({ ...trip, redoDay: { itinerary: { days: [] } as any, day: 0 } } as any, "checked")).toBe(false);
     expect(usesChecked({ ...trip, fix: { itinerary: { days: [] } as any, problems: [] } } as any, "checked")).toBe(true);
   });

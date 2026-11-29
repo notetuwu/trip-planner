@@ -8,7 +8,6 @@ import { session } from "../core/state";
 import { blankChosen, blankOn, englishOn, onBlankChange, onEnglishChange, onPoisChange, poisOn, setBlankOn, setEnglishOn } from "./poi-setting";
 import { openPlacePanel } from "./add";
 import { drawMap } from "./draw";
-import { wirePlacePopup } from "./place-popup";
 import { initTransitLines } from "./transit-lines";
 import { initLayerPicker } from "./layer-picker";
 import { initLinesDownload, resyncLines } from "./lines-download";
@@ -161,7 +160,6 @@ export function initMap() {
   map.whenReady(wantPois);
   L.DomEvent.disableClickPropagation($("#mapSearch"));
   L.DomEvent.disableScrollPropagation($("#mapSearch"));
-  map.on("popupopen", (e) => wirePlacePopup(e.popup.getElement()!));
   // Places and routes start as set in Settings → General (the boxes change them until the next start).
   $<HTMLInputElement>("#showPlaces").checked = prefs.app.showPlaces;
   $<HTMLInputElement>("#showRoutes").checked = prefs.app.showRoutes;

@@ -16,8 +16,8 @@ import { describe, expect, it } from "vitest";
 import type { Itinerary, MustSeeRoute, Place, TripRequest } from "../../shared/types";
 import { routeFor } from "../../shared/route";
 import { prepareTrip, runnerFor, tripPlaces } from "../../server/routes/itinerary";
-import { contextFor, geoCached, planChecked } from "../../server/ai/checked/planner";
-import { buildFrames, routeFrames } from "../../server/ai/checked/frames";
+import { contextFor, geoCached, planChecked, prepareFrames } from "../../server/ai/checked/planner";
+import { buildFrames } from "../../server/ai/checked/frames";
 import { evaluatePlan } from "../../server/ai/checked/evaluate";
 import { validatePlan } from "../../server/ai/checked/validate";
 import { waitForRoute } from "../../server/geo/routing";
@@ -43,10 +43,20 @@ function requestFrom(state: any): Trip {
   } as unknown as TripRequest as Trip;
 }
 
+/** The stays with the day trips the planner moved to a nearer stay, as the page takes them over. */
+function movedStays(stays: any[], moves: { place: string; from: string; to: string }[]) {
+  const out = stays.map((s) => ({ ...s, dayTrips: [...(s.dayTrips || [])] }));
+  for (const m of moves) {
+    const from = out.find((s) => s.city === m.from), to = out.find((s) => s.city === m.to), i = from?.dayTrips.findIndex((t: any) => t.place === m.place) ?? -1;
+    if (from && to && i >= 0) to.dayTrips.push(...from.dayTrips.splice(i, 1));
+  }
+  return out;
+}
+
 /** The research findings from the trip's last planning prompt. */
 function lastResearch(state: any) {
-  const prompt = (state.meta?.prompt || []).find((p: any) => /^Planning prompt/.test(p.label))?.text || "";
-  const m = /## Web research findings[^\n]*\n([\s\S]*?)\n## /.exec(prompt);
+  const prompt = (state.meta?.prompt || []).find((p: any) => /^(Planning prompt|Step 2: the outline)/.test(p.label))?.text || "";
+  const m = /## (?:Web research|Research) findings[^\n]*\n([\s\S]*?)\n## /.exec(prompt);
   return m ? m[1].trim() : "";
 }
 
@@ -55,7 +65,7 @@ describe.skipIf(!FILE || !OUT)("checked planner, live", () => {
     fs.mkdirSync(OUT, { recursive: true });
     // A save file wraps the state; a version from saves/.history is the state itself.
     const raw = JSON.parse(fs.readFileSync(FILE, "utf8"));
-    const saved = raw.state ? raw : { state: raw };
+    const saved = raw.state ? raw : { at: Date.now(), state: raw };
     const state = saved.state;
     const trip = requestFrom(state);
     const send = (ev: any) => { if (ev.type === "status") console.log(ev.text); };
@@ -69,9 +79,12 @@ describe.skipIf(!FILE || !OUT)("checked planner, live", () => {
     }));
     if (process.env.SAME_RESEARCH) trip.researchNotes = lastResearch(state);
 
-    const frames = buildFrames(trip, places);
-    await routeFrames(frames, trip, route);
-    const setup = { trip, places, frames, route, geo: geoCached };
+    // The frame as the planner builds it (its own copy of the stays: a day trip may move to a nearer one).
+    const framed = { ...trip, stays: trip.stays.map((s) => ({ ...s, dayTrips: s.dayTrips ? [...s.dayTrips] : s.dayTrips })) } as Trip;
+    const frames = buildFrames(framed, places);
+    const moved = await prepareFrames(frames, framed, route, geoCached);
+    if (moved.notes.length) console.log(moved.notes.join("\n"));
+    const setup = { trip: framed, places, frames, route, geo: geoCached };
     const baseline = structuredClone(state.itinerary) as Itinerary;
     const { ctx: baseCtx } = await contextFor(setup, baseline.days);
     const before = evaluatePlan(baseline, baseCtx, trip.holidays);
@@ -92,11 +105,11 @@ describe.skipIf(!FILE || !OUT)("checked planner, live", () => {
     const after = evaluatePlan(result.itinerary, afterCtx, trip.holidays);
     fs.writeFileSync(path.join(OUT, `${tag}-issues.json`), JSON.stringify(validatePlan(result.itinerary.days, afterCtx), null, 1));
     fs.writeFileSync(path.join(OUT, `${tag}-itinerary.json`), JSON.stringify(result.itinerary, null, 1));
-    fs.writeFileSync(path.join(OUT, `${tag}-result.json`), JSON.stringify({ engine: result.engine, durationMs: result.durationMs, tokens: result.tokens, checks: result.checks, reasoning: result.reasoning, metrics: after }, null, 1));
+    fs.writeFileSync(path.join(OUT, `${tag}-result.json`), JSON.stringify({ engine: result.engine, durationMs: result.durationMs, tokens: result.tokens, checks: result.checks, dayTripMoves: (result as any).dayTripMoves, reasoning: result.reasoning, metrics: after }, null, 1));
     fs.writeFileSync(path.join(OUT, `${tag}-prompts.json`), JSON.stringify(events.filter((e) => e.type === "prompt"), null, 1));
     // The trip as the app would save it with this plan, to open or to screenshot.
     const pois = events.filter((e) => e.type === "pois").flatMap((e) => e.places);
-    fs.writeFileSync(path.join(OUT, `${tag}-trip.json`), JSON.stringify({ ...saved, state: { ...state, itinerary: result.itinerary, meta: { ...(state.meta || {}), engine: result.engine, reasoning: result.reasoning, checks: result.checks, pois: pois.length ? pois : state.meta?.pois, prompt: events.filter((e) => e.type === "prompt") } } }));
+    fs.writeFileSync(path.join(OUT, `${tag}-trip.json`), JSON.stringify({ ...saved, state: { ...state, stays: movedStays(state.stays, (result as any).dayTripMoves || []), itinerary: result.itinerary, meta: { ...(state.meta || {}), engine: result.engine, reasoning: result.reasoning, checks: result.checks, pois: pois.length ? pois : state.meta?.pois, prompt: events.filter((e) => e.type === "prompt") } } }));
     console.log(tag, JSON.stringify(after));
     expect(after.datesCovered).toBe(after.expectedDays);
   }, 3 * 60 * 60_000);

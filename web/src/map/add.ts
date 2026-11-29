@@ -1,5 +1,5 @@
 // The place panel in the map's sidebar (it took the place of the "add this spot" popup): opened by clicking the map, a
-// search result, or a saved place's "Add to a day". Like a maps app's: the place's picture, what it is, whether it's
+// search result, a saved place (its dot on the map, or its name in a list), or a stop of the plan. Like a maps app's: the place's picture, what it is, whether it's
 // open, links, and the Add button, whose dialog adds it to the trip. The details come from the server
 // (server/geo/place-info.ts); until they're there, the picture's place holds a drawing and a spinner turns below.
 import { thumbsHtml } from "../taste/taste";
@@ -17,6 +17,7 @@ import { session, state } from "../core/state";
 import { byTitleMap, itemLoc } from "../geo/item-loc";
 import { distKm, stayLoc } from "../geo/locate";
 import { addCustomPlace, addStop } from "./edit";
+import { wireSaved } from "./saved-place";
 import { map } from "./map";
 import { ext, icon } from "../core/icons";
 import { mapsName, pointUrl, searchUrl } from "../core/maps-links";
@@ -61,6 +62,8 @@ function defaultTime(di: number, pt?: L.LatLng) {
 
 export interface PlacePreset {
   name?: string; label?: string; fromList?: boolean;
+  /** One of the saved places, by its title: its star, list, Skip (and Rename, Remove) instead of adding it again. */
+  saved?: string;
   /** A search result: what's known about it already (what it is, its address, its OpenStreetMap id). */
   hit?: GeoHit;
   /** It has a pin on the map already (one of the search's results): no other is drawn. */
@@ -127,11 +130,13 @@ export function openPlacePanel(latlng: L.LatLng, preset: PlacePreset = {}) {
     </div>
     <div class="plc-acts">
       <button type="button" class="plc-act main" data-to-add>${icon(it ? "plus" : "star")}<span>${it ? "Add" : "Must-see"}</span></button>
+      <button type="button" class="plc-act plc-must${it ? "" : " main"}" data-saved-must hidden>${icon("star")}<span>Must-see</span></button>
       <a class="plc-act" data-site target="_blank" rel="noopener" hidden>${icon("globe")}<span>Website</span></a>
       <a class="plc-act" data-maps target="_blank" rel="noopener" title="Open in ${esc(mapsName())}: reviews, photos, directions">${icon("external")}<span>Maps</span></a>
       <button type="button" class="plc-act" data-copy title="Copy the address">${icon("copy")}<span>Copy</span></button>
       <span class="plc-rate" data-rate></span>
     </div>
+    <div class="plc-saved" data-saved hidden></div>
     <div class="name-options plc-as" data-options></div>
     <ul class="plc-rows" data-rows></ul>
     <p class="plc-about" data-about hidden></p>
@@ -142,7 +147,8 @@ export function openPlacePanel(latlng: L.LatLng, preset: PlacePreset = {}) {
   const q = <T extends HTMLElement = HTMLElement>(sel: string) => el.querySelector<T>(sel)!;
   /** What the place is called (a clicked spot: as which of the things there it's taken). */
   let name = preset.name || "";
-  if (preset.inPlan) q("[data-to-add]").hidden = true;
+  if (preset.inPlan || (preset.saved && !it)) q("[data-to-add]").hidden = true;
+  if (preset.saved) wireSaved(el, preset.saved, { reopen: (n) => openPlacePanel(latlng, { ...preset, name: n, saved: n, go: false }), close: () => bar.closePlace() });
 
   // What's known: from the search result, then from the lookups as they answer.
   let address = preset.label || "", hit: GeoHit | null = preset.hit || null;

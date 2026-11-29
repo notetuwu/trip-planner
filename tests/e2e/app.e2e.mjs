@@ -915,14 +915,16 @@ test("Settings → Planning saves the options, and fix rounds take effect in the
   await page.waitFor(`document.querySelector('[data-tune="detail"][data-v="brief"]').classList.contains("on")`);
   await page.eval(`document.querySelector('[data-tune="fixRounds"][data-v="2"]').click()`);
   await page.waitFor(`document.querySelector('[data-tune="fixRounds"][data-v="2"]').classList.contains("on")`);
-  await page.eval(`document.querySelector('[data-tune="planner"][data-v="checked"]').click()`);
-  await page.waitFor(`document.querySelector('[data-tune="planner"][data-v="checked"]').classList.contains("on")`);
+  // The checked planner is the default; the legacy one can still be chosen.
+  assert.ok(await page.eval(`document.querySelector('[data-tune="planner"][data-v="checked"]').classList.contains("on")`), "checked by default");
+  await page.eval(`document.querySelector('[data-tune="planner"][data-v="legacy"]').click()`);
+  await page.waitFor(`document.querySelector('[data-tune="planner"][data-v="legacy"]').classList.contains("on")`);
   await page.eval(`(() => { const l = document.querySelector("#tuneLang"); l.value = "Deutsch"; l.dispatchEvent(new Event("change")); })()`);
   await page.sleep(400);
   const s = await page.eval(`fetch("/api/settings").then((r) => r.json())`);
-  assert.deepEqual([s.tune.detail, s.tune.fixRounds, s.tune.language, s.tune.planner], ["brief", 2, "Deutsch", "checked"]);
+  assert.deepEqual([s.tune.detail, s.tune.fixRounds, s.tune.language, s.tune.planner], ["brief", 2, "Deutsch", "legacy"]);
   // Back to the defaults for the other tests.
-  await page.eval(`fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tune: { detail: "normal", fixRounds: 1, language: "", planner: "standard" } }) })`);
+  await page.eval(`fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tune: { detail: "normal", fixRounds: 1, language: "", planner: "checked" } }) })`);
   await page.eval(`document.querySelector("#settingsDialog").close()`);
 });
 
@@ -1068,18 +1070,38 @@ test("place lists: ticked ones show on the map; suggested ones go to the planner
   await page.eval(`window.__e2e.lists = null`);
 });
 
-test("a place's popup on the map stays open while the map redraws (lookups and routes coming in)", async () => {
+test("a place clicked in a list (the Places table, the must-sees) opens its place panel on the map", async () => {
+  await trip({ stays: [{ city: "Padua", start: "2027-09-14", nights: 2, hotel: "" }], list: "", listChosen: true, autoFix: false,
+    customPlaces: [{ title: "Caffe Pedrocchi", lat: 45.4078, lng: 11.8775, custom: true }, { title: "Orto Botanico", lat: 45.3995, lng: 11.8805, custom: true }],
+    marks: { "Orto Botanico": "must" } });
+  await page.eval(`document.querySelector("#openPlaces").click()`);
+  await page.waitFor(`!!document.querySelector('#chips [data-go="Caffe Pedrocchi"]')`, 5000, "the place's row");
+  await page.eval(`document.querySelector('#chips [data-go="Caffe Pedrocchi"]').click()`);
+  await page.waitFor(`document.querySelector("#mapSearch .plc [data-title]")?.textContent === "Caffe Pedrocchi"`, 5000, "the place panel from the table");
+  assert.ok(!(await page.eval(`document.querySelector("#placesDialog").open`)), "the Places dialog closes out of the way");
+  await page.eval(`document.querySelector('#placesSummary [data-go="Orto Botanico"]').click()`);
+  await page.waitFor(`document.querySelector("#mapSearch .plc [data-title]")?.textContent === "Orto Botanico"`, 5000, "the place panel from the must-sees");
+});
+
+test("a saved place's dot on the map opens its place panel: star, skip, rename and remove there, kept through redraws", async () => {
   await trip({ stays: [{ city: "Padua", start: "2027-09-14", nights: 2, hotel: "" }], list: "", listChosen: true, autoFix: false,
     customPlaces: [{ title: "Caffe Pedrocchi", lat: 45.4078, lng: 11.8775, custom: true }] });
   await page.waitFor(`!!document.querySelector(".leaflet-overlay-pane path.leaflet-interactive")`, 5000, "the place's dot");
   await page.eval(`document.querySelector(".leaflet-overlay-pane path.leaflet-interactive").dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 1, clientY: 1 }))`);
-  await page.waitFor(`/Caffe Pedrocchi/.test(document.querySelector(".leaflet-popup")?.textContent || "")`, 5000, "the popup");
+  await page.waitFor(`document.querySelector("#mapSearch .plc [data-title]")?.textContent === "Caffe Pedrocchi"`, 5000, "the place panel");
+  assert.equal(await page.eval(`document.querySelectorAll(".leaflet-popup").length`), 0, "no popup any more");
+  assert.match(await page.eval(`document.querySelector(".plc [data-saved]").textContent`), /Picked on the map/);
+  assert.ok(await page.eval(`document.querySelector(".plc [data-to-add]").hidden`), "no plan yet: not offered for adding a second time");
   await page.eval(`planner.drawMap(); planner.drawMap()`);
-  await new Promise((r) => setTimeout(r, 300));
-  assert.match(await page.eval(`document.querySelector(".leaflet-popup")?.textContent || ""`), /Caffe Pedrocchi/, "still open after redraws");
-  // Its buttons still work: Must-see closes it and marks the place.
-  await page.eval(`document.querySelector('.leaflet-popup [data-mark][data-v="must"]').click()`);
+  assert.equal(await page.eval(`document.querySelector("#mapSearch .plc [data-title]")?.textContent`), "Caffe Pedrocchi", "still open after redraws");
+  await page.eval(`document.querySelector(".plc [data-saved-must]").click()`);
   assert.equal(await page.eval(`planner.state().marks["Caffe Pedrocchi"]`), "must");
+  assert.equal(await page.eval(`document.querySelector(".plc [data-saved-must]").getAttribute("aria-pressed")`), "true");
+  await page.eval(`document.querySelector(".plc [data-saved] [data-skip]").click()`);
+  assert.equal(await page.eval(`planner.state().marks["Caffe Pedrocchi"]`), "skip");
+  await page.eval(`document.querySelector(".plc [data-saved] [data-remove]").click()`);
+  assert.deepEqual(await page.eval(`planner.state().customPlaces`), [], "removed");
+  assert.ok(!(await page.eval(`!!document.querySelector("#mapSearch .plc")`)), "and the panel closed");
 });
 
 test("the chat can move a stop to where it really is (its address looked up), and Undo puts it back", async () => {
@@ -1874,7 +1896,8 @@ test("Changes: one change is put back as it was before (asked first), and the re
     await answerAsk();
     await page.waitFor(`planner.state().itinerary.days[1].items[0]?.place === "Basilica"`, 5000, "day 2 as it was");
     assert.equal(await page.eval(`planner.state().itinerary.days[0].items[0].time`), "16:00", "day 1 keeps its change");
-    assert.equal(await page.eval(`!!document.querySelector(".collab-history")`), false, "the history closed");
+    // (Taken away when its "close" event comes, a moment after: on a slow machine not yet when the day is back.)
+    await page.waitFor(`!document.querySelector(".collab-history")`, 5000, "the history closed");
   } finally {
     await page.eval(`fetch("/api/saves/${encodeURIComponent(name)}", { method: "DELETE" })`);
   }

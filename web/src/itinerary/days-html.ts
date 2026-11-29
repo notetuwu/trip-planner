@@ -13,7 +13,7 @@ import { bookLink } from "./book-ahead";
 import { directionsUrl, mealSearchUrl } from "./directions";
 import { genericMeal, mapsName, placeUrl } from "../core/maps-links";
 import { itemLoc, stopMapsUrl } from "../geo/item-loc";
-import { distKm, placeLoc, stayLoc } from "../geo/locate";
+import { distKm, placeLoc, sameName, stayLoc } from "../geo/locate";
 import { tipHtml } from "./tips";
 import { weatherTitle, wmoIcon } from "./weather";
 import { ext, icon } from "../core/icons";
@@ -260,6 +260,10 @@ function otherUnused(it: Itinerary) {
     .filter((p) => { const l = placeLoc(p); return !l || !stays.length || stays.some((s) => distKm(s, l) < 60); });
 }
 
+/** A place's name in a list: one of the saved places is a button that shows it on the map (with its place panel). */
+const savedName = (name: string) => session.places.some((p) => p.title === name || sameName(p.title) === sameName(name))
+  ? `<button type="button" class="saved-go" data-saved-place="${esc(name)}" title="Show it on the map">${esc(name)}</button>` : esc(name);
+
 /** Tips, places that didn't fit, sources, and how the plan was made. */
 export function extrasHtml(it: Itinerary) {
   let html = "";
@@ -268,8 +272,8 @@ export function extrasHtml(it: Itinerary) {
     html += `<div class="extras">`;
     if (it.tips?.length) html += `<div><h2>Tips</h2><ul>${it.tips.map((t) => `<li>${tipHtml(t)}</li>`).join("")}</ul></div>`;
     if (it.unused?.length || others.length) {
-      html += `<div><h2>Not in the plan</h2>${it.unused?.length ? `<ul>${it.unused.map((u) => `<li>${esc(u.place)} <div class="reason">${esc(u.reason)}</div></li>`).join("")}</ul>` : ""}${others.length
-        ? `<details class="unused-more"><summary>${it.unused?.length ? "Other s" : "S"}uggested places nearby not used (${others.length})</summary><p class="hint">From your lists with Suggest on, near your stays; the planner didn't say why. Ask in the trip chat to fit one in.</p><ul>${others.slice(0, 80).map((p) => `<li>${esc(p.title)}</li>`).join("")}${others.length > 80 ? `<li class="hint">and ${others.length - 80} more</li>` : ""}</ul></details>` : ""}</div>`;
+      html += `<div><h2>Not in the plan</h2>${it.unused?.length ? `<ul>${it.unused.map((u) => `<li>${savedName(u.place)} <div class="reason">${esc(u.reason)}</div></li>`).join("")}</ul>` : ""}${others.length
+        ? `<details class="unused-more"><summary>${it.unused?.length ? "Other s" : "S"}uggested places nearby not used (${others.length})</summary><p class="hint">From your lists with Suggest on, near your stays; the planner didn't say why. Ask in the trip chat to fit one in.</p><ul>${others.slice(0, 80).map((p) => `<li>${savedName(p.title)}</li>`).join("")}${others.length > 80 ? `<li class="hint">and ${others.length - 80} more</li>` : ""}</ul></details>` : ""}</div>`;
     }
     if (it.sources?.length) html += `<div><h2>Sources</h2><ul class="sources">${it.sources.filter((s) => /^https?:\/\//.test(s)).map((s) =>
       `<li><a href="${esc(s)}" target="_blank" rel="noopener">${esc(s.replace(/^https?:\/\/(www\.)?/, "").slice(0, 80))}</a></li>`).join("")}</ul></div>`;

@@ -5,11 +5,10 @@ import { $, esc } from "../core/dom";
 import { session, state } from "../core/state";
 import { byTitleMap } from "../geo/item-loc";
 import { placeLoc } from "../geo/locate";
-import { renderDayChips } from "./days";
+import { renderDayChips, showSavedPlace } from "./days";
 import { drawDays } from "./draw-days";
 import { drawStays } from "./draw-stays";
 import { cssVar, itemMarkers, layers, map, placeMarkers, popupIsOpen, whenPopupCloses } from "./map";
-import { placePopupHtml } from "./place-popup";
 import { dayLegs, requestRoutes } from "./routes";
 
 /** Saved places as small dots, must-sees highlighted. Places already in the itinerary are drawn as its stops. */
@@ -24,8 +23,10 @@ function drawPlaces(fitToPlaces: boolean, bounds: LatLng[]) {
     const m = L.circleMarker([loc.lat, loc.lng], {
       radius: mark === "must" ? 7 : 5, color: "#fff", weight: 1.5, fillColor: color,
       fillOpacity: mark === "skip" ? .35 : .9, opacity: mark === "skip" ? .4 : 1,
+      // (A click is the place's, not the map's: no panel about whatever lies under it.)
+      bubblingMouseEvents: false,
     }).bindTooltip(esc(p.title), { direction: "top", offset: [0, -6] })
-      .bindPopup(placePopupHtml(p), { minWidth: 240, maxWidth: 340 })
+      .on("click", () => showSavedPlace(p.title, { go: false }))
       .addTo(layers.places);
     // (Pointed at: a little bigger.)
     const r = mark === "must" ? 7 : 5;

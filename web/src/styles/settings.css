@@ -448,6 +448,8 @@ button.refine:hover { border-color: var(--accent); }
 .ps-must { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .ps-label { font-size: 11.5px; font-weight: 700; color: var(--accent); display: inline-flex; gap: 4px; align-items: center; margin-right: 2px; }
 .ps-chip { max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; padding: 3px 9px; border-radius: 999px; background: var(--accent-soft); color: var(--ink); border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line)); }
+.ps-chip { font-family: inherit; cursor: pointer; }
+.ps-chip:hover, .pt-name .pt-go:hover { text-decoration: underline; }
 
 /* The places in the Places dialog: a table to sort (click a column) and filter (no height limit: the column scrolls). */
 .places-dialog .chips { display: block; max-height: none; overflow: visible; padding: 0; }
@@ -465,7 +467,7 @@ button.refine:hover { border-color: var(--accent); }
 .place-table tbody tr:hover td { background: color-mix(in srgb, var(--ink) 3%, transparent); }
 .place-row.must td { background: color-mix(in srgb, var(--ok) 6%, transparent); }
 .place-row.skip td:not(.pt-act) { opacity: .5; }
-.place-row.skip .pt-name span { text-decoration: line-through; }
+.place-row.skip .pt-name .pt-go { text-decoration: line-through; }
 .place-row.flash td { animation: flash-bg 1.4s ease-out; }
 @keyframes flash-bg { from { background: color-mix(in srgb, var(--accent) 25%, transparent); } }
 .pt-star { width: 34px; padding-left: 4px !important; }
@@ -474,7 +476,7 @@ button.refine:hover { border-color: var(--accent); }
 .place-row.must .pt-star button { color: var(--ok); }
 .place-row.must .pt-star .i { fill: currentColor; }
 .pt-name { min-width: 180px; max-width: 320px; }
-.pt-name span { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pt-name .pt-go { display: block; max-width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pt-name small { display: block; color: var(--muted); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pt-list { color: var(--muted); font-size: 12px; white-space: nowrap; max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
 .pt-none { color: var(--muted); opacity: .6; font-size: 12px; }
@@ -1177,7 +1179,7 @@ h2.mbx-subject { display: block; margin: 0 0 16px; font-size: 20px; font-weight:
   .place-table tr.place-row td { display: block; padding: 0; border: 0; background: none !important; min-width: 0; max-width: none; width: auto; }
   .place-row .pt-star { grid-area: star; padding: 0 !important; }
   .place-row .pt-name { grid-area: name; }
-  .place-row .pt-name span { white-space: normal; }
+  .place-row .pt-name .pt-go { white-space: normal; }
   .place-row .pt-act { grid-area: act; }
   .place-row .pt-list { grid-area: list; }
   .place-row .pt-people { grid-area: people; }

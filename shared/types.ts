@@ -349,6 +349,9 @@ export interface RunResult {
   searches?: number;
   /** The checked planner's own report of its checks (server/ai/checked): what was checked, fixed and is still open. */
   checks?: PlanChecks;
+  /** Day trips the checked planner planned from another stay than the one they were listed under (much nearer by
+   *  road): the page moves them in the trip's stays, so the setup and the map agree with the plan. */
+  dayTripMoves?: { place: string; from: string; to: string }[];
 }
 
 export interface PlanChecks {

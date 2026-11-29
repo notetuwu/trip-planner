@@ -215,7 +215,14 @@
         <option value="2">2 h</option><option value="3">3 h</option><option value="4">4 h</option><option value="5" selected>5 h</option>
         <option value="6">6 h</option><option value="8">8 h</option><option value="10">10 h</option><option value="0">However long</option></select></div>
     </div>
-    <p class="hint" id="rpAnywhere" hidden>No limit on travel days, with flights where needed. Unless you name places, it's a surprise: anywhere in the world (say what to leave out, e.g. “not the USA”).</p>
+    <div id="rpAnywhere" hidden>
+      <div class="row" style="--cols:1">
+        <div><label for="rpSurprise">Kind of surprise</label><select id="rpSurprise">
+          <option value="">A well-planned trip: one region, explored properly</option>
+          <option value="random">Fully random: the dice pick where in the world</option></select></div>
+      </div>
+      <p class="hint" id="rpSurpriseHint"></p>
+    </div>
     <div class="row" style="--cols:1">
       <div><label for="rpMode">Getting around</label><select id="rpMode">
         <option value="car">By car</option><option value="train">By train</option><option value="bus">By bus</option>

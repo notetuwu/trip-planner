@@ -14,7 +14,7 @@ import { openIphoneGuide } from "../export/iphone";
 import { toggleMenu } from "../core/menu";
 import { displayCurrency, fxReady, loadFx, pickDisplayCurrency } from "./costs-data";
 import { runGeneration } from "../generate/run";
-import { renderDayChips, selectDay, showOnMap } from "../map/days";
+import { renderDayChips, selectDay, showOnMap, showSavedPlace } from "../map/days";
 import { drawMap } from "../map/draw";
 import { removeStop } from "../map/edit";
 import { openPin } from "./pin";
@@ -170,6 +170,7 @@ function wire(out: HTMLElement) {
     const [d, x] = el.dataset.place!.split("-");
     showOnMap(+d, +x, el.href);
   };
+  for (const el of $$<HTMLElement>("[data-saved-place]", out)) el.onclick = () => showSavedPlace(el.dataset.savedPlace!);
   for (const el of $$<HTMLElement>("[data-leg-edit]", out)) el.onclick = () => { const [d, x] = el.dataset.legEdit!.split("-"); openStopEdit(+d, +x, "leg"); };
   // The stop's edit window: everything about it at once.
   // (Its own attribute: "data-edit" is where the who-changed-it marks go, see saves/collab.ts.)

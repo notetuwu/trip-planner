@@ -71,7 +71,7 @@ describe("the checked planner, end to end", () => {
   it("plans, locates, checks, repairs only the broken days and reports what's left", async () => {
     const trip = { ...fixtureTrip(), model: `local|ollama|${base}|fake` };
     const events: any[] = [];
-    const result = await planChecked(trip, fixturePlaces, (e) => events.push(e), new AbortController().signal, fakeRoute, fakeGeo);
+    const result = await planChecked(trip, fixturePlaces, (e) => events.push(e), new AbortController().signal, fakeRoute, fakeGeo, async () => []);
     const it = result.itinerary;
 
     // Every request carried the JSON schema as Ollama's format, and never asked for coordinates.
@@ -103,7 +103,7 @@ describe("the checked planner, end to end", () => {
       expect(d.items.some((x) => x.kind === "meal" && t(x) >= 11 * 60 && t(x) <= 15 * 60 + 30), `${d.date} lunch`).toBe(true);
     }
     expect(day("2030-06-11").items.map((x) => x.place)).not.toContain("Basilica of Fourvière");
-    expect(day("2030-06-14").items[2]).toMatchObject({ place: "Hotel check-in Turin", time: "16:00" });
+    expect(day("2030-06-14").items.find((x) => /check-in/.test(x.place))).toMatchObject({ place: "Hotel check-in Turin", time: "16:00" });
     expect(result.checks!.daysRepaired).toBe(2);
     // The boat time nobody looked up: said so on the stop, and still listed as open.
     expect(day("2030-06-16").items.find((x) => /Boat/.test(x.place))!.description).toMatch(/not verified: check the current timetable/);
@@ -114,11 +114,18 @@ describe("the checked planner, end to end", () => {
     expect(day("2030-06-14").items.find((x) => x.place === "Chamonix")).toMatchObject({ lat: CHAMONIX.lat, lng: CHAMONIX.lng, fromList: true, fixed: true });
     expect(day("2030-06-10").items.every((x) => typeof x.lat === "number" && x.fixed)).toBe(true);
     expect(day("2030-06-12").items.find((x) => /check-in/.test(x.place))).toMatchObject({ lat: 45.8992, lng: 6.1294, fixed: true });
-    // The drive the model wrote as a stop is gone; the drives between towns are in the first stop there, from the frame.
-    expect(day("2030-06-12").items.map((x) => x.place)).not.toContain("Lyon → Annecy (car)");
-    expect(day("2030-06-12").items[1].transport).toMatch(/^Drive from Lyon, 1 h \d\d min \(1\d\d km\)$/);
+    // The drive the model wrote as a stop (at 10:00, 2 h 10 min by its guess) is gone; the drives between towns are
+    // written from the frame: one stop each with the routed time, ending when the first stop in the next town
+    // starts, and in that stop's "transport".
+    const drive12 = day("2030-06-12").items.filter((x) => x.place === "Lyon → Annecy (car)");
+    expect(drive12).toHaveLength(1);
+    expect(drive12[0]).toMatchObject({ kind: "transfer", fixed: true, transport: expect.stringMatching(/^Car, 1 h \d\d min$/) });
+    expect(drive12[0].time).not.toBe("10:00");
+    const after12 = day("2030-06-12").items[day("2030-06-12").items.indexOf(drive12[0]) + 1];
+    expect(after12.transport).toMatch(/^Drive from Lyon, 1 h \d\d min \(1\d\d km\)$/);
     expect(day("2030-06-12").items.filter((x) => /^Drive from Lyon/.test(x.transport || ""))).toHaveLength(1);
-    expect(day("2030-06-14").items[0].transport).toMatch(/^Drive from Annecy, 1 h 00 min/);
+    expect(day("2030-06-14").items.map((x) => x.place).filter((p) => /→/.test(p))).toEqual(["Annecy → Chamonix (car)", "Chamonix → Turin (car)"]);
+    expect(day("2030-06-14").items.find((x) => x.place === "Chamonix")!.transport).toMatch(/^Drive from Annecy, 1 h 00 min/);
     expect(day("2030-06-14").city).toBe("Annecy / Chamonix / Turin");
     expect(day("2030-06-13").city).toBe("Annecy");
 
@@ -137,7 +144,7 @@ describe("the checked planner, end to end", () => {
 describe("a repeat the model won't fix", () => {
   it("is left out in code when the day keeps enough without it", async () => {
     stubborn = true; outlineCalls = 1; truncatedOnce = true; chats.length = 0;
-    const result = await planChecked({ ...fixtureTrip(), model: `local|ollama|${base}|fake` }, fixturePlaces, () => {}, new AbortController().signal, fakeRoute, fakeGeo);
+    const result = await planChecked({ ...fixtureTrip(), model: `local|ollama|${base}|fake` }, fixturePlaces, () => {}, new AbortController().signal, fakeRoute, fakeGeo, async () => []);
     stubborn = false;
     const day = result.itinerary.days.find((d) => d.date === "2030-06-11")!;
     expect(day.items.filter((x) => x.place === "Basilica of Fourvière")).toHaveLength(0);
@@ -151,7 +158,7 @@ describe("the page's fix round", () => {
     chats.length = 0;
     const itinerary = { summary: "", totalEstimatedCost: 0, days: firstDraft() };
     const trip = { ...fixtureTrip(), model: `local|ollama|${base}|fake`, fix: { itinerary, problems: [{ day: 1, text: '"Basilica of Fourvière" is on two days.' }] } };
-    const result = await fixChecked(trip as any, fixturePlaces, () => {}, new AbortController().signal, fakeRoute, fakeGeo);
+    const result = await fixChecked(trip as any, fixturePlaces, () => {}, new AbortController().signal, fakeRoute, fakeGeo, async () => []);
     expect(chats.filter((c) => /^You are fixing/.test(c.prompt)).map((c) => c.dates.join(","))).toEqual(["2030-06-11"]);
     expect(chats[0].prompt).toMatch(/Basilica of Fourvière" is on two days/);
     expect(result.itinerary.days.map((d) => d.date)).toEqual(["2030-06-11"]);

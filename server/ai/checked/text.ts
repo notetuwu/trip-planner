@@ -47,6 +47,11 @@ export function isRide(x: Pick<ItineraryItem, "kind" | "place" | "transport">) {
 /** A transfer the map draws itself: a drive, a taxi, a walk. */
 export const isDriveTransfer = (x: Pick<ItineraryItem, "kind" | "place" | "transport">) => isTransfer(x) && !isRide(x);
 
+/** A drive between the day's towns as the planner itself writes it on travel days ("Verona → Bolzano (car)", with
+ *  where it ends), so the page shows the journey with its stops in between. Told from a drive the model wrote by its description,
+ *  which ends "(routing service)". */
+export const isFrameDrive = (x: Pick<ItineraryItem, "kind" | "place" | "description">) => x.kind === "transfer" && /\((car|bike)\)\s*$/i.test(x.place) && /\(routing service\)\.?\s*$/.test(x.description || "") && !!transferEnds(x.place);
+
 /** A transfer destination that is no place of its own ("→ Hotel", "Beach → Port", "Fort → Lunch"). */
 export const GENERIC_DEST = /^(the\s+)?(port|old port|harbou?r|ferry terminal|terminal|pier|dock|station|bus station|train station|parking|car ?park|hotel|accommodation|lunch|dinner|breakfast|brunch|coffee|home|town|city|old town|city cent(re|er)|centre|center|beach|restaurant|café|cafe)$/i;
 export const HOTEL_STOP = /^(hotel\b|(breakfast|dinner|rest|relax\w*|evening|night)\s+(at|in)\s+(the\s+|your\s+)?hotel|check[- ]?(in|out)\b|[\p{L}' -]{2,30}\s+hotel(\s*\(.*\))?$)|\b(at|back to|return to|rest at)\s+(the\s+|your\s+)?hotel\b|\bcheck[- ]?(in|out)\b/iu;
@@ -85,7 +90,34 @@ export function placeOf(name: string) {
 export function nameParts(name: string) {
   const whole = placeOf(name);
   const parts = whole.split(/\s*(?:&|\+|\/|,| and )\s*/i).map((s) => s.trim()).filter((s) => s.length >= 3);
-  return [...new Set([whole, ...parts])];
+  // Another name in brackets ("Lucerne Museum of Art (Kunstmuseum Luzern)") is tried too; a remark ("(optional)") isn't one.
+  const other = [...String(name || "").matchAll(/\(([^)]{4,60})\)/g)].map((m) => m[1].trim())
+    .filter((s) => /^\p{Lu}/u.test(s) && !/^(optional|if time|free|closed|open|book|check|ferry|bus|train|car|boat|cable|cog|walk|bag|luggage)\b/i.test(s));
+  return [...new Set([whole, ...parts, ...other])];
+}
+
+/** Words that say "the town itself" or a part of it no map knows by name ("Old Town", "Village & Lake View", "Summit"). */
+const TOWN_WORDS = new Set("old town city centre center central historic historical village summit peak top view views viewpoint walk stroll wander exploration explore downtown altstadt centro storico lake lakeside lakefront waterfront itself area visit arrival arrive and the".split(" "));
+/** The town a stop means when its name is a town with only such words around it ("Salzburg Old Town" → "salzburg"), else "". */
+const PLAIN_TOWN_WORDS = new Set("old town city centre center central historic historical village downtown altstadt centro storico itself visit walk stroll wander exploration explore arrival arrive and the".split(" "));
+/** `plain`: only when nothing but "old town", "centre", "village" and the like is around the name (a name with
+ *  "summit" or "lake" in it is a feature of its own unless the town is already known to be one of the day's). */
+export function townCore(name: string, plain = false) {
+  const w = norm(placeOf(String(name || "").split(",")[0])).split(" ").filter(Boolean);
+  const core = w.filter((x) => !TOWN_WORDS.has(x));
+  if (plain && w.some((x) => TOWN_WORDS.has(x) && !PLAIN_TOWN_WORDS.has(x))) return "";
+  return core.length && core.length <= 4 ? core.join(" ") : "";
+}
+
+/** A sentence the model wrote to itself or about its instructions ("Wait, the prompt says…", "fulfilling the
+ *  requirement for multiple sights", "for the 'impressive castles' request"), not for the travelers. */
+const META = /\b(the prompt|already used|the outline|fixed (plan|outline)|json|constraint|rule \d|wait,|let's|i will|i'll|i should|i must|i cannot|i can't|i am|i'm|final check|revised plan)\b|fulfill(?:s|ing)? the (?:requirement|request)|\bthe ['‘"][^'’"]{2,40}['’"] (?:request|requirement|wish)\b|\b(?:requirement|request) for\b/i;
+/** A text for the travelers without such sentences, and no longer than `max` characters (cut at a sentence). */
+export function tidyProse(text: string | undefined, max = Infinity) {
+  const kept = String(text || "").split(/(?<=[.!?])\s+/).filter((s) => s.trim() && !META.test(s));
+  let out = "";
+  for (const s of kept) { if (out && out.length + s.length + 1 > max) break; out = out ? `${out} ${s}` : s; }
+  return out.length > max ? `${out.slice(0, max).replace(/\s+\S*$/, "")}…` : out;
 }
 
 /** Who does a stop: everyone ("") or a subgroup. */

@@ -1,8 +1,32 @@
 {
   "name": "local-trip-planner",
-  "version": "3.46.0",
+  "version": "3.47.0",
   "private": true,
-  "description": "Day-by-day itinerary planner that runs locally with Claude Code or a local model.",
+  "description": "Free, open-source AI travel planner that runs on your computer: day-by-day itineraries on a live map, route planning, shared costs and an offline phone copy. Works with Claude, local models (Ollama, LM Studio), Gemini and GPT.",
+  "keywords": [
+    "trip-planner",
+    "travel-planner",
+    "itinerary",
+    "itinerary-planner",
+    "travel",
+    "road-trip",
+    "ai",
+    "llm",
+    "claude",
+    "claude-code",
+    "ollama",
+    "local-llm",
+    "gemini",
+    "openstreetmap",
+    "maps",
+    "offline-first",
+    "privacy"
+  ],
+  "homepage": "https://github.com/notetuwu/trip-planner#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/notetuwu/trip-planner.git"
+  },
   "license": "MIT",
   "type": "module",
   "engines": {

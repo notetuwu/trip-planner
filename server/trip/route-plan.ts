@@ -22,6 +22,8 @@ export interface RouteRequest {
   mode: Mode;
   /** Most hours of travel on a travel day; 0: however long (flights where needed, and a surprise for what's left open). */
   maxHours: number;
+  /** However long a day only: "random" lets the dice pick the regions (see rollDice); otherwise one region, planned properly. */
+  surprise?: "random";
   description: string;
   stays?: string;
   travelers?: number;
@@ -56,6 +58,34 @@ export interface RoutePlan {
 }
 
 const ROAD = new Set(["car", "bus", "bike"]);
+
+/** Regions the dice pick from for a fully random trip: spread over the world, each a trip of its own, all fine to visit. */
+export const REGIONS = [
+  "Patagonia (Chile and Argentina)", "Japan", "New Zealand", "Morocco", "Vietnam", "Peru", "Norway's fjords and Lofoten",
+  "the Scottish Highlands and islands", "Sri Lanka", "Costa Rica", "Mexico's Yucatán and Oaxaca", "Jordan",
+  "South Africa's Western Cape", "Namibia", "Tanzania and Zanzibar", "the Canadian Rockies", "the American Southwest",
+  "Iceland", "the Azores and Madeira", "Andalusia", "Sicily and the Aeolian Islands", "Slovenia, Croatia and Montenegro",
+  "Georgia (the country)", "Uzbekistan's Silk Road cities", "Taiwan", "South Korea", "Java, Bali and Flores (Indonesia)",
+  "Palawan and Bohol (Philippines)", "northern Thailand and Laos", "Rajasthan (India)", "Kerala (India)", "Nepal",
+  "Tasmania and Victoria (Australia)", "Australia's Red Centre and tropical north", "Chile's Atacama Desert and Santiago",
+  "Colombia", "Ecuador and the Galápagos", "Rio de Janeiro and Brazil's Atlantic coast", "Oman", "mainland Greece and the Cyclades",
+  "the Faroe Islands", "Poland and Czechia", "Transylvania (Romania)", "the west coast of Ireland", "Portugal",
+  "the Swiss and Austrian Alps", "Estonia, Latvia and Lithuania", "Finnish Lapland", "Mongolia", "Kyrgyzstan", "Madagascar",
+  "Botswana", "Cappadocia and the Turquoise Coast (Türkiye)", "Malaysian Borneo", "Hawaii", "Alaska", "Québec and the Maritimes",
+  "Guatemala", "Bolivia's Altiplano and salt flats", "Hokkaido", "the Dolomites and Lake Garda", "Corsica and Sardinia",
+];
+const THEMES = [
+  "food and markets", "wild nature and hikes", "history and ancient sites", "coasts and islands", "mountains", "the quirky and offbeat",
+  "cities and nightlife", "slow travel and small towns", "wildlife", "scenic drives and train rides", "art and architecture", "local life and festivals",
+];
+
+/** The dice for a fully random trip: one region per week or so (one to three, all different) and a theme. */
+export function rollDice(days: number, rand = Math.random) {
+  const n = days <= 9 ? 1 : days <= 18 ? 2 : 3;
+  const left = [...REGIONS], regions: string[] = [];
+  while (regions.length < n) regions.push(left.splice(Math.floor(rand() * left.length), 1)[0]);
+  return { regions, theme: THEMES[Math.floor(rand() * THEMES.length)] };
+}
 
 /** Spreads the nights so they add up to the trip length: takes from (or adds to) stays with the most nights first. */
 export function fitNights(stays: { nights: number }[], total: number) {
@@ -137,9 +167,11 @@ export function mergeClose(stays: PlannedStay[], description: string, maxKm = 30
  * Where each day trip really belongs, now that everything is on the map. Places they asked to see on the way go on the
  * leg they add the least detour to. A day trip that lies on the way between two places becomes a stop on that travel
  * day too when they named it themselves (and it isn't right by a stay), or when it's far from every stay but hardly a
- * detour; every other day trip goes from the closest stay (one with 2+ nights if that's hardly further). `points` are the start, the stays and the end; returns the stops on the way by leg.
+ * detour; every other day trip goes from the closest stay (one with 2+ nights if that's hardly further). There's nothing
+ * to stop at on a flight: legs whose `legModes` is "flight" get no stops. `points` are the start, the stays and the end;
+ * returns the stops on the way by leg.
  */
-export function placeTrips(points: LatLng[], stays: PlannedStay[], description = "", wayAt: LatLng[] = []): Map<number, WayStop[]> {
+export function placeTrips(points: LatLng[], stays: PlannedStay[], description = "", wayAt: LatLng[] = [], legModes: Mode[] = []): Map<number, WayStop[]> {
   // A starred place they marked "on the way" is a stop on the way, whatever list the model put it in.
   for (const s of stays) for (const t of s.dayTrips || []) if (t.lat != null && wayAt.some((w) => km(w, [t.lat!, t.lng!]) < 2)) t.way = true;
   const trips = stays.flatMap((s) => (s.dayTrips || []).map((t) => ({ t, from: s })));
@@ -155,6 +187,7 @@ export function placeTrips(points: LatLng[], stays: PlannedStay[], description =
     const roomy = located.filter((s) => s.nights >= 2).reduce<PlannedStay | null>((a, b) => (!a || dist(b) < dist(a) ? b : a), null);
     let leg = -1, best = Infinity, tight = false;
     for (let k = 0; k < points.length - 1; k++) {
+      if (legModes[k] === "flight") continue;
       const ab = km(points[k], points[k + 1]), detour = km(points[k], at) + km(at, points[k + 1]) - ab;
       // Straight lines flatter detours (Hallstatt looks "on the way" from Salzburg to Venice; by road it isn't), so
       // "hardly a detour" means really small: 15 km, or a tenth of a long leg.
@@ -165,7 +198,7 @@ export function placeTrips(points: LatLng[], stays: PlannedStay[], description =
     const farButOnTheWay = dist(nearest) > 45 && tight; // 45 km in a straight line is often 1-2 h by road in the mountains
     // A day trip stays a day trip (the model was told what they asked for, "day trip" or "on the way"), unless it's a
     // long way from every stay and hardly off a drive they make anyway.
-    if (t.home) { leg = points.length - 2; } // listed for the drive home: that leg, whatever a straight line suggests
+    if (t.home) { leg = legModes[points.length - 2] === "flight" ? -1 : points.length - 2; } // listed for the drive home: that leg, whatever a straight line suggests
     if (leg >= 0 && (t.way || farButOnTheWay)) {
       via.set(leg, [...(via.get(leg) || []), { place: t.place, why: t.why, lat: t.lat, lng: t.lng! }]);
       continue;
@@ -196,6 +229,9 @@ export async function planRoute(req: RouteRequest, report: Report = () => {}, si
   const roundTrip = end.toLowerCase() === req.start.trim().toLowerCase();
   const mode: Mode = (MODES as readonly string[]).includes(req.mode) ? req.mode : "";
   const anywhere = Number(req.maxHours) === 0;
+  // Fully random: the dice pick, not the model (left to itself, it picks the same famous places every time). Rolled
+  // for a new route only; a change keeps the route on screen.
+  const dice = anywhere && req.surprise === "random" && !req.conversation?.at(-1)?.said ? rollDice(days) : null;
   const maxHours = anywhere ? 0 : Math.min(14, Math.max(1, Number(req.maxHours) || 5));
   const howText = mode ? { car: "by car (they drive themselves)", train: "by train", bus: "by bus", bike: "by bike", ferry: "by ferry", flight: "by plane" }[mode] : "however suits each leg (car, train, bus, ferry or plane)";
 
@@ -246,7 +282,13 @@ Choose where the stays go so that this works, rather than dropping a place:
 ${must.join("\n")}
 ` : "";
 
-  report({ type: "status", text: now?.said ? "Changing the route…" : "Thinking up a route…" });
+  report({ type: "status", text: now?.said ? "Changing the route…" : dice ? `Rolled the dice: ${dice.regions.join(", ")}…` : "Thinking up a route…" });
+  const surprise = !anywhere ? "" : dice ? `
+Fully random: the dice picked where this trip goes, in this order or whichever order makes the shortest flights: ${dice.regions.join("; ")}.${req.description ? "" : ` Theme, also picked by the dice: ${dice.theme}.`} Build the trip around exactly these, wherever they are and however far apart; don't swap them for places you like better. Only if one is ruled out by what they said, or a poor choice in that season, replace it with the closest good alternative and say so in "reasoning". Inside each region, the places that make it special, famous and unexpected alike. Places they name are included too. Whatever they rule out (a country, a kind of place) stays ruled out, transfers and day trips included.` : `
+Surprise them: unless they name places or regions (above or in the chat), where this trip goes is your choice, anywhere in the world; don't stay near the start just because it's the start. But plan it like a good travel agent, not a bucket list: pick ONE destination region for the whole trip (a country, or two or three neighbouring ones that connect well by land or a short ferry), sized to the days: about one country for each 7-10 days, and never famous sights scattered across a continent. Within it, a mix of its famous highlights and places they wouldn't think of. Places they do name are included. Whatever they rule out (a country, a kind of place) stays ruled out, transfers and day trips included. Choose places that are safe to visit.`;
+  const routeRule = !anywhere ? `Make it a real, drivable (or travelable) route: each leg within about ${maxHours} h, and the last stay within a day of the end.`
+    : dice ? "Make it a route that really works: within each region one line or loop by land (or ferry), legs of about 5 h or less; fly between the regions, and to the first and from the last, by connections that exist. At least 2 nights after a long-haul flight, and 2-4 nights per stay."
+    : "Make it a route that really works and feels planned: one flight (or long drive or train) out to the region, then one continuous line or loop through it by land or ferry, each leg about 5 h or less, with a short flight inside only where the ground really doesn't work (between islands, across a very large country); the last stay near a good airport or connection home. At least 2 nights after a long-haul flight, 2-4 nights per stay, and no more than about one stay for every 3 days.";
   const prompt = `Plan the route of a trip: where to stay each night. (A separate step plans the days themselves later.)
 
 Start: ${from.text}${req.startDate ? `, leaving on ${req.startDate}` : ""}. That's where they set off from, not a stay.
@@ -255,15 +297,14 @@ Length: ${days} days, so ${nights} nights away.
 Travel: ${anywhere ? `${mode && mode !== "flight" ? `${howText} on the ground, flying wherever a place is too far or across water for that` : howText}; a travel day may take however long it takes` : `${howText}; at most about ${maxHours} h of travel on a travel day`}.${month ? `
 Season: they travel in ${month}. Suggest only what works then (no skiing or ski jumps outside winter, no closed mountain passes or huts in winter, no summer-only things out of season).` : ""}
 ${req.travelers ? `Travelers: ${req.travelers}. ` : ""}${req.interests ? `Interests: ${req.interests}.` : ""}${Number(req.budget) > 0 ? ` Budget: about ${Math.round(Number(req.budget))} ${String(req.currency || "EUR").slice(0, 3)} ${req.budgetPer === "person" ? "per person " : ""}a day for activities, food and getting around (stays come on top).` : ""}
-What they want: ${req.description || (anywhere ? "no preferences: surprise them" : "a varied, scenic trip")}${anywhere ? `
-Surprise them: unless they name places or regions (above or in the chat), where this trip goes is entirely your choice, anywhere in the world; don't stay near the start just because it's the start. Make it the trip of a lifetime: remarkable places and experiences, a mix of famous wonders and ones they wouldn't think of, not simply the obvious capitals. Places they do name are included. Whatever they rule out (a country, a kind of place) stays ruled out, transfers and day trips included. Choose places that are safe to visit.` : ""}
+What they want: ${req.description || (anywhere ? "no preferences: surprise them" : "a varied, scenic trip")}${surprise}
 ${req.stays ? `Kind of places to stay: ${req.stays}` : ""}
 ${mustText}${again}
-Choose the stays in travel order, between the start and the end (not the start or end themselves). Give them ${nights} nights in total. ${anywhere ? "Make it a route that really works: connections that exist, as few long-haul flights as the places need, at least 2 nights after a long one, and no more regions than the days can do justice to." : `Make it a real, drivable (or travelable) route: each leg within about ${maxHours} h, and the last stay within a day of the end.`} Spend 2-3 nights where there is a lot to see (so there are full days for day trips), 1 night for a stop on the way. Favour the places and regions they asked for; "maybe" means include it if it fits well. People they want to visit (family, friends) get a stay where it fits the route. A town they name is the stay for its area: don't add another stay within about 40 km of it (or of any other stay).
+Choose the stays in travel order, between the start and the end (not the start or end themselves). Give them ${nights} nights in total. ${routeRule} Spend 2-3 nights where there is a lot to see (so there are full days for day trips), 1 night for a stop on the way. Favour the places and regions they asked for; "maybe" means include it if it fits well. People they want to visit (family, friends) get a stay where it fits the route. A town they name is the stay for its area: don't add another stay within about 40 km of it (or of any other stay).
 Mind what beds cost: tiny, famous places with few and pricey places to stay (Hallstatt, for example) are usually better as a day trip from a nearby town that's easier on the budget (Hallstatt from Salzburg or Bad Ischl), unless they ask to stay there or their budget is generous.
 The route must flow${roundTrip ? " as one loop" : " in one direction"}: each stay moves on from the last, and it never returns to a region it already left (no back and forth, no doubling back across a country). Group the stays by region and visit each region once.
-Day trips: when they mention a place as a day trip ("a day trip to X", "a day in X"), or a place is small and close to a better base (a small country such as Liechtenstein, a single sight, a lake), don't make it a stay of its own: put it in "dayTrips" of the stay closest to it (one with 2+ nights). Only add day trips they asked for or that clearly fit what they want; most stays have none. Use real place names that a map can find (a town or a sight, with its country).
-On the way: a place they ask to see or stop at on the way ("X on the way", "stop at X on the drive", "pass through X", "drop someone off at X"), in the description or in the chat, is never a stay and never a day trip: put it in "onTheWay" of the stay they arrive at after passing it, or in "onTheWayHome" when it's on the drive from the last stay to the end. Only for places they mention that way; leave these empty otherwise.
+Day trips: when they mention a place as a day trip ("a day trip to X", "a day in X"), or a place is small and close to a better base (a small country such as Liechtenstein, a single sight, a lake), don't make it a stay of its own: put it in "dayTrips" of the stay closest to it (one with 2+ nights). Only add day trips they asked for or that clearly fit what they want; most stays have none. A sight in the stay's own town is not a day trip (the days are planned later): a day trip goes somewhere else. Use real place names that a map can find (a town or a sight, with its country).
+On the way: a place they ask to see or stop at on the way ("X on the way", "stop at X on the drive", "pass through X", "drop someone off at X"), in the description or in the chat, is never a stay and never a day trip: put it in "onTheWay" of the stay they arrive at after passing it, or in "onTheWayHome" when it's on the drive from the last stay to the end. Only for places they mention that way; leave these empty otherwise. Never on a leg they fly: there's nothing to stop at on a flight.
 Reply with only JSON:
 {"reasoning": "first, think it through in a few short sentences: ${now?.said ? "what you change in the route on their screen and why, " : ""}the regions, the order of the loop, where the day trips go, how the nights split", "title": "short trip name", "summary": "2-3 sentences on the route", "stays": [{"city": "town", "country": "country", "nights": 2, ${mode && !anywhere ? "" : `"travel": "car|train|bus|ferry|flight (how they get here from the previous place)", `}"why": "one short sentence: what's there and why stay", "dayTrips": [{"place": "town or sight, country", "why": "a few words"}], "onTheWay": [{"place": "town or sight, country", "why": "a few words"}]}], "onTheWayHome": [{"place": "town or sight, country", "why": "a few words"}]${anywhere ? `, "homeTravel": "car|train|bus|ferry|flight (how they get from the last stay to the end)"` : ""}}`;
 
@@ -335,11 +376,18 @@ Reply with only JSON:
   const said = [req.description || "", ...conv.map((t) => t.said)].join("\n");
   const wayAt = (Array.isArray(req.mustSee) ? req.mustSee : [])
     .filter((m) => m?.how === "way" && Number.isFinite(m.lat) && Number.isFinite(m.lng)).map((m): LatLng => [+m.lat!, +m.lng!]);
-  const via = coords.every(Boolean) ? placeTrips(coords as LatLng[], stays, said, wayAt) : new Map<number, WayStop[]>();
   const homeTravel: Mode | undefined = anywhere ? (parsed?.homeTravel === "flight" ? "flight" : mode || ((MODES as readonly string[]).includes(parsed?.homeTravel) ? parsed.homeTravel : "flight")) : undefined;
+  const legModes: Mode[] = places.slice(1).map((_, k) => (k < stays.length ? stays[k].travel : (homeTravel || mode || stays.at(-1)!.travel)));
+  const via = coords.every(Boolean) ? placeTrips(coords as LatLng[], stays, said, wayAt, legModes) : new Map<number, WayStop[]>();
+  // A "day trip" to a sight in the stay's own town (the Acropolis from Athens) isn't one: the days are planned later.
+  // Kept when it's a place they starred.
+  const starred = (Array.isArray(req.mustSee) ? req.mustSee : []).map((m) => norm(String(m?.name || "")));
+  for (const s of stays) if (s.lat != null && s.dayTrips?.length) {
+    s.dayTrips = s.dayTrips.filter((t) => t.lat == null || km([t.lat, t.lng!], [s.lat!, s.lng!]) >= 4 || starred.includes(norm(t.place.split(",")[0])));
+  }
   const legs: PlannedLeg[] = [];
   for (let k = 1; k < places.length; k++) {
-    const travel = k < places.length - 1 ? stays[k - 1].travel : (homeTravel || mode || stays.at(-1)!.travel);
+    const travel = legModes[k - 1];
     const leg: PlannedLeg = { from: places[k - 1].city, to: places[k].city, tooLong: false, ...(via.get(k - 1) ? { via: via.get(k - 1) } : {}) };
     const a = coords[k - 1], b = coords[k];
     if (a && b && ROAD.has(travel)) {

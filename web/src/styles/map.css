@@ -622,6 +622,16 @@
 .plc-act:hover svg, .plc-act:focus-visible svg { background: color-mix(in srgb, var(--accent) 12%, var(--panel)); }
 .plc-act.main svg { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .plc-act.main:hover svg { filter: brightness(1.08); background: var(--accent); }
+/* A saved place (map/saved-place.ts): the star, filled once it's a must-see; the line saying which list it's from, with Skip
+   (and for a place picked on the map, Rename and Remove). */
+.plc-must.on svg { background: var(--ok); border-color: var(--ok); color: #fff; fill: currentColor; }
+.plc-must.on:hover svg { background: var(--ok); filter: brightness(1.08); }
+.plc-saved { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin: 10px 12px 0; padding: 8px 10px; border-radius: 10px; background: var(--field); color: var(--muted); font-size: 12.5px; }
+.plc-saved[hidden] { display: none; }
+.plc-saved > svg { flex: none; width: 15px; height: 15px; }
+.plc-saved > span { flex: 1; min-width: 0; }
+.plc-saved button { all: unset; color: var(--accent); font-weight: 600; cursor: pointer; }
+.plc-saved button:hover, .plc-saved button:focus-visible { text-decoration: underline; }
 .plc-rows { list-style: none; margin: 0; padding: 0 16px; display: grid; gap: 11px; }
 .plc-rows:empty { display: none; }
 .plc-rows li { display: flex; gap: 14px; align-items: flex-start; font-size: 13px; line-height: 1.45; }

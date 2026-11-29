@@ -16,7 +16,7 @@ import { type NearbyList, type NearbyPlace, wantsHere } from "../../trip/nearby"
 import { type Want, WANT_KINDS } from "../../trip/prefs";
 import { detourKm, type Frame, legHours } from "./frames";
 import { type Located, type Spot, spotKey } from "./resolve";
-import { clock, doers, hm, isCheckIn, isCheckOut, isDriveTransfer, isHotelStop, isMealStop, isRide, isTransfer, lc, minutes, namedMeal, names, norm, placeOf, short, transferEnds, words } from "./text";
+import { clock, doers, hm, isCheckIn, isCheckOut, isDriveTransfer, isFrameDrive, isHotelStop, isMealStop, isRide, isTransfer, lc, minutes, namedMeal, names, norm, placeOf, short, transferEnds, words } from "./text";
 
 export type Severity = "hard" | "repair" | "warn";
 export interface Issue {
@@ -49,7 +49,15 @@ export interface CheckContext {
   /** The kinds of place they asked to see (prefs.ts), and the real ones found for them per town (nearby.ts). */
   wants?: Want[];
   wished?: NearbyList[];
+  /** When their days start ("10:30"), if they said: a late start then isn't an empty morning. */
+  dayStart?: string;
+  /** The sights each stay's town is known for (the outline's own list), and what the plan left out on purpose. */
+  essentials?: { town: string; place: string }[];
+  unused?: string[];
 }
+
+/** A day trip is at most about this far from the stay, in a straight line (some two hours by road each way). */
+export const DAY_TRIP_MAX_KM = 150;
 
 const HHMM = /^([01]?\d|2[0-3]):[0-5]\d$/;
 const at = (p?: { lat?: number; lng?: number } | null): p is { lat: number; lng: number } => typeof p?.lat === "number" && typeof p?.lng === "number" && Number.isFinite(p.lat) && Number.isFinite(p.lng);
@@ -245,6 +253,29 @@ export function validatePlan(days: Day[], ctx: CheckContext, only?: Set<string>)
       if (ctx.skip.some((s) => names(x.place, s) && words(s).length)) out.push({ code: "skip-place", severity: "repair", date: d.date, item: i, message: `"${x.place}" is a place the travelers want to skip; remove it.` });
     });
   }
+  // --- Sights the map doesn't know: a name that isn't the place's usual one, a place of another town, or made up.
+  // (Only when the lookups work at all: with most of the plan unfound, the map service was down, not the names wrong.)
+  const sights = days.flatMap((d) => d.items.map((x, i) => ({ d, x, i })).filter(({ x }) => isSubstantive(x) && !doers(x)));
+  const lost = sights.filter(({ d, i }) => !ctx.located?.get(spotKey(d.date, i)));
+  if (ctx.located && sights.length >= 4 && lost.length <= sights.length * 0.4) {
+    for (const { d, x, i } of lost) {
+      if (only && !only.has(d.date)) continue;
+      const f = ctx.frames.find((fr) => fr.date === d.date);
+      const where = f?.sleep ? short(ctx.stays[f.sleep.idx].city) : "the day's towns";
+      out.push({ code: "not-found", severity: "repair", date: d.date, item: i, message: `"${x.place}" couldn't be found on the map in or near ${where} (or where the stop before it is, by the way there it gives). Write the place's usual name as a map shows it and a way there that fits, or replace it with a real place nearby not used on other days.` });
+    }
+  }
+  // --- The sights a town is known for (the outline's own list): each on some day, or left out on purpose ---
+  for (const e of ctx.essentials || []) {
+    if (days.some((d) => visits(d, e.place)) || (ctx.unused || []).some((u) => names(u, e.place) || names(e.place, u))) continue;
+    const stays = ctx.stays.map((s, i) => ({ s, i })).filter(({ s }) => Number(s.nights) > 0 && lc(short(s.city)) === lc(short(e.town)));
+    const frames = ctx.frames.filter((f) => f.sleep && stays.some(({ i }) => i === f.sleep!.idx) && byDate.has(f.date));
+    // The full day there with the least in it (an arrival day when the stay has no full day).
+    const pick = (frames.some((f) => f.kind === "full") ? frames.filter((f) => f.kind === "full") : frames)
+      .map((f) => ({ f, n: byDate.get(f.date)!.items.filter((x) => isSubstantive(x)).length })).sort((a, b) => a.n - b.n)[0]?.f;
+    if (!pick || (only && !only.has(pick.date))) continue;
+    out.push({ code: "essential-missing", severity: "repair", date: pick.date, message: `"${e.place}" is one of the sights ${short(e.town)} is known for and isn't on any day. Add it on this day (or say in the day's notes why not), dropping something lesser if the day is full.` });
+  }
   out.push(...wishIssues(days, ctx, only));
   return out;
 }
@@ -262,7 +293,7 @@ function checkDay(d: Day, f: Frame, fi: number, ctx: CheckContext): Issue[] {
     if (!(Number(x.durationMinutes) > 0)) add("no-duration", "warn", `"${x.place}" has no length; assumed ${defaultMinutes(x)} min.`, i);
     if (x.cost != null && (!Number.isFinite(x.cost) || x.cost < 0)) add("cost-invalid", "repair", `"${x.place}" has an impossible cost (${x.cost}).`, i);
     if (x.cost == null && (x.kind === "sight" || x.kind === "activity" || isMealStop(x) || isTransfer(x)) && !/already booked/i.test(x.description || "") && !isHotelStop(x)) add("cost-unknown", "warn", `"${x.place}" has no price (unknown).`, i);
-    if (isDriveTransfer(x) && i < d.items.length - 1) add("needless-transfer", "warn", `"${x.place}" is a drive or walk the map draws itself; folded into the next stop.`, i);
+    if (isDriveTransfer(x) && i < d.items.length - 1 && !isFrameDrive(x)) add("needless-transfer", "warn", `"${x.place}" is a drive or walk the map draws itself; folded into the next stop.`, i);
     for (const g of x.who?.length || x.group ? [doers(x)] : [""]) lines.set(g, [...(lines.get(g) || []), i]);
   });
   // Stops everyone does belong to every subgroup's timeline too.
@@ -277,11 +308,17 @@ function checkDay(d: Day, f: Frame, fi: number, ctx: CheckContext): Issue[] {
       const a = d.items[idx[k - 1]], b = d.items[idx[k]];
       const ta = minutes(a.time), tb = minutes(b.time);
       if (Number.isNaN(ta) || Number.isNaN(tb)) continue;
-      if (tb < ta) { add("order", "repair", `"${b.place}" (${b.time}) comes after "${a.place}" (${a.time}) but starts earlier; put the stops in time order.`, idx[k]); continue; }
+      // (The drives written from the frame sit between the stops they join: the stops' own times are what's checked,
+      // from the last stop before the drive.)
+      if (isFrameDrive(b)) continue;
+      const afterDrive = isFrameDrive(a);
+      if (!afterDrive && tb < ta) { add("order", "repair", `"${b.place}" (${b.time}) comes after "${a.place}" (${a.time}) but starts earlier; put the stops in time order.`, idx[k]); continue; }
       const end = ta + lengthOf(a);
-      if (tb - end < -20) { add("overlap", "repair", `"${a.place}" runs until about ${clock(end)} but "${b.place}" starts at ${b.time}; leave time for it (or shorten it).`, idx[k]); continue; }
+      if (!afterDrive && tb - end < -20) { add("overlap", "repair", `"${a.place}" runs until about ${clock(end)} but "${b.place}" starts at ${b.time}; leave time for it (or shorten it).`, idx[k]); continue; }
       if (!known(idx[k])) continue;
-      if (anchor >= 0 && !isRide(b)) {
+      // (Stepping off a ride at the place it goes to takes no time: "Rigi Kulm" after "Vitznau → Rigi Kulm".)
+      const arrived = anchor >= 0 && isRide(d.items[anchor]) && names(b.place, transferEnds(d.items[anchor].place)?.[1] || "");
+      if (anchor >= 0 && !isRide(b) && !arrived) {
         const p = d.items[anchor], sa = spot(anchor)!, sb = spot(idx[k])!;
         // (A drive the model wrote as a stop in between is the travel itself, not time taken from it.)
         const between = idx.filter((i) => i > anchor && i < idx[k] && !isDriveTransfer(d.items[i])).reduce((n, i) => n + lengthOf(d.items[i]), 0);
@@ -383,6 +420,32 @@ function checkDay(d: Day, f: Frame, fi: number, ctx: CheckContext): Issue[] {
       }
     }
   } else if (f.kind === "full") {
+    const base = f.sleep ? ctx.stays[f.sleep.idx] : null;
+    const placed = d.items.map((x, i) => ({ x, i, s: spot(i) })).filter(({ x, s }) => s && s.how !== "near" && !isHotelStop(x) && !doers(x));
+    // Too far for a day trip: hours of driving each way for an afternoon there.
+    const tooFar = base && at(base) ? placed.find(({ s }) => km(base, s!) > DAY_TRIP_MAX_KM) : undefined;
+    if (tooFar) add("far-day-trip", "repair", `"${tooFar.x.place}" is about ${Math.round(km(base as { lat: number; lng: number }, tooFar.s!))} km from ${short(base!.city)}, where they sleep: hours of driving each way, too far for a day trip. Plan this day in or near ${short(base!.city)} instead, with places not used on other days.`, tooFar.i);
+    // Another stay's day trip (Hallstatt belongs to the days in Salzburg, not to a day in Innsbruck).
+    const others = ctx.frames.filter((o) => o.sleep && f.sleep && o.sleep.idx !== f.sleep.idx).flatMap((o) => (o.tripSpots || []).map((t) => ({ t, city: o.sleep!.city })));
+    const own = f.tripSpots || [];
+    const foreign = others.filter(({ t }) => !own.some((o) => km(o, t) < 15)).map(({ t, city }) => ({ t, city, hit: placed.find(({ x, s }) => km(s!, t) < 12 || names(x.place, t.name)) })).find((o) => o.hit);
+    if (foreign && !tooFar) add("foreign-day-trip", "repair", `"${foreign.hit!.x.place}" is the day trip to ${short(foreign.t.name)}, which is planned from ${short(foreign.city)} on one of the days there: a day trip is made once, from its own stay. Plan this day in or near ${short(base?.city || "")} instead.`, foreign.hit!.i);
+    // Hours with nothing planned: a morning that starts at noon, an afternoon between lunch and dinner left empty.
+    const timed = d.items.map((x, i) => ({ x, i, t: minutes(x.time) })).filter(({ x, t }) => !Number.isNaN(t) && !doers(x));
+    const idle = ctx.pace === "relaxed" ? 240 : 180;
+    const firstReal = timed.find(({ x }) => !isHotelStop(x) && !/^breakfast\b/i.test(x.place));
+    // (Late by their own clock: an hour and a half after the time they said their days start, 11:15 at the earliest.)
+    const wanted = minutes(ctx.dayStart || ""), lateFrom = Math.max(11 * 60 + 15, Number.isNaN(wanted) ? 0 : wanted + 90);
+    if (firstReal && firstReal.t >= lateFrom && !last) add("late-start", "repair", `The day's first stop is "${firstReal.x.place}" at ${firstReal.x.time}: the morning is empty. Start about ${Number.isNaN(wanted) ? "09:00-09:30" : ctx.dayStart} with a real sight or activity in or near ${short(base?.city || "town")} not used on other days, and keep the rest.`, firstReal.i);
+    for (let k = 1; k < timed.length; k++) {
+      const a = timed[k - 1], b = timed[k];
+      const end = a.t + lengthOf(a.x);
+      // The way there isn't empty time: what the routing service says, else what the stop's own "transport" says.
+      const said = /(\d+)\s*h(?:ours?|rs?)?(?:\s*(\d+)\s*min)?|(\d+)\s*min/i.exec(b.x.transport || "");
+      const way = ctx.hops?.[spotKey(d.date, b.i)] ?? (said ? (said[3] ? Number(said[3]) : Number(said[1]) * 60 + Number(said[2] || 0)) : 0);
+      const gap = b.t - end - way;
+      if (gap > idle && end >= Math.max(9 * 60, Number.isNaN(wanted) ? 0 : wanted) && end <= 17 * 60) { add("idle-gap", "repair", `Nothing is planned between ${clock(end)} and ${b.x.time} (after "${a.x.place}"): add a real sight or activity nearby for that time, not used on other days, or move what follows earlier.`, b.i); break; }
+    }
     if (!substantive.length) add("full-day-empty", "repair", `A full day with nothing to see or do: plan about ${size.full[0]}-${size.full[1]} real sights or activities for it, with lunch and dinner.`);
     else if (substantive.length < size.full[0]) add("full-day-thin", "warn", `A full day with ${substantive.length} sight${substantive.length === 1 ? "" : "s"} or activit${substantive.length === 1 ? "y" : "ies"} (about ${size.full[0]}-${size.full[1]} at their pace, unless one fills the day).`);
     if (substantive.length > size.full[1] + 1) add("full-day-packed", "warn", `A full day with ${substantive.length} sights or activities (about ${size.full[0]}-${size.full[1]} at their pace).`);
@@ -411,12 +474,21 @@ function checkDay(d: Day, f: Frame, fi: number, ctx: CheckContext): Issue[] {
     const end = located.at(-1);
     // (Only when nothing whose place isn't known comes after it: that may well be back in town.)
     const after = end ? d.items.slice(end[1] + 1).some((x) => !isTransfer(x) && !isMealStop(x)) : false;
-    if (end && !after && km(sleep, spot(end[1])!) > 60) add("wrong-base", "repair", `The day ends at "${end[0].place}", ${Math.round(km(sleep, spot(end[1])!))} km from ${short(sleep.city)}, where they sleep tonight; end the day nearer to there (or say how they get back).`);
+    // (A dinner back in town after it is the day ending where they sleep, even if only roughly placed.)
+    const back = end ? d.items.slice(end[1] + 1).some((x, k) => { const s = spot(end[1] + 1 + k); return isMealStop(x) && !!s && km(sleep, s) < 20; }) : false;
+    if (end && !after && !back && km(sleep, spot(end[1])!) > 60) add("wrong-base", "repair", `The day ends at "${end[0].place}", ${Math.round(km(sleep, spot(end[1])!))} km from ${short(sleep.city)}, where they sleep tonight; end the day nearer to there (or say how they get back).`);
   }
   // --- Budget ---
   const cost = d.items.reduce((n, x) => n + (Number(x.cost) || 0), 0);
   if (ctx.dailyBudget > 0 && cost > ctx.dailyBudget * 1.1) add("over-budget", "warn", `The day costs about ${Math.round(cost)}, over the daily budget of ${Math.round(ctx.dailyBudget)}.`);
   return out;
+}
+
+/** Takes the drives the planner wrote from the frame out again (a plan that comes back to be fixed): the model is
+ *  shown the stops only, and finishing the day writes the drives anew. */
+export function stripFrameDrives(days: Day[]) {
+  // (Also the drive the page itself offers for a travel day, "Drive A → B" without a time.)
+  for (const d of days) d.items = d.items.filter((x) => !isFrameDrive(x) && !(isDriveTransfer(x) && !String(x.time || "").trim() && !!transferEnds(x.place.replace(/^drive\s+/i, ""))));
 }
 
 /** How bad a day's problems are, to tell whether a rewrite made it better. */
@@ -509,7 +581,7 @@ export function shiftTimes(days: Day[], ctx: CheckContext) {
       let anchor: { end: number; at: { lat: number; lng: number }; place: string; travelled?: boolean } | null = wake && at(wake) ? { end: 7 * 60, at: wake, place: short(wake.city) } : null;
       for (const i of idx) {
         const x = d.items[i], t = toMinutes(x.time);
-        if (Number.isNaN(t)) continue;
+        if (Number.isNaN(t) || isFrameDrive(x)) continue;
         // Never past 21:00, nor past the ride that leaves after it (the ferry back): that is for the model to rethink.
         const ride = idx.filter((j) => j > i).map((j) => d.items[j]).find((y) => isRide(y) && !Number.isNaN(toMinutes(y.time)));
         const latest = Math.min(21 * 60, ride ? toMinutes(ride.time) - defaultMinutes(x) : Infinity);
@@ -522,6 +594,10 @@ export function shiftTimes(days: Day[], ctx: CheckContext) {
           if (start < earliest && earliest <= latest) {
             notes.push(`${d.date}: "${x.place}" moved from ${clock(start)} to ${clock(earliest)} (${need != null && need > 10 ? `getting there from ${anchor.place} takes about ${hm(need)}` : `"${anchor.place}" runs until ${clock(anchor.end)}`}).`);
             start = earliest;
+          } else if (start < anchor.end - 20 && earliest > latest && anchor.end <= latest) {
+            // Too late to make room for the way there: at least not before the stop before it ends (the way there
+            // stays a problem for the model).
+            start = anchor.end;
           }
         } else if (anchor && start < anchor.end - 20 && anchor.end <= latest && !isDriveTransfer(x)) {
           // No place known, but it can't start before the stop before it ends.
@@ -533,7 +609,98 @@ export function shiftTimes(days: Day[], ctx: CheckContext) {
         else if (anchor) anchor = { ...anchor, end: Math.max(anchor.end, start + len), travelled: anchor.travelled || isDriveTransfer(x) };
       }
     }
+    // The drives written from the frame end when the stop they lead to starts.
+    d.items.forEach((x, i) => {
+      if (!isFrameDrive(x)) return;
+      const next = d.items.slice(i + 1).find((y) => !isFrameDrive(y) && !Number.isNaN(toMinutes(y.time)));
+      if (next) x.time = clock(Math.max(0, toMinutes(next.time) - (Number(x.durationMinutes) || 0)));
+    });
   }
+  return notes;
+}
+
+/**
+ * Sights that lie close together, in the order that walks the least: the model often lists them as it thinks of them
+ * (up the hill to the castle, down to lunch, up again to the bridge, down to the other castle). Within a run of stops
+ * a few kilometres apart, the sights change places among their own slots (meals, the car park and the hotel stay where
+ * they are) when that saves a quarter of the way and most of a kilometre; times follow in the same rhythm, the ways
+ * between are written anew. Nothing moves to a time it is closed at, and a meal stays at a meal's time. Returns notes.
+ */
+export function orderByRoute(days: Day[], ctx: CheckContext) {
+  const notes: string[] = [];
+  for (const d of days) {
+    const spot = (i: number) => ctx.located?.get(spotKey(d.date, i));
+    const usable = (k: number, first: number) => { const x = d.items[k]; return !isTransfer(x) && !doers(x) && !!spot(k) && !Number.isNaN(minutes(x.time)) && km(spot(k)!, spot(first)!) <= 6; };
+    for (let i = 0; i < d.items.length; i++) {
+      if (!usable(i, i)) continue;
+      let j = i;
+      while (j + 1 < d.items.length && usable(j + 1, i)) j++;
+      const slots = Array.from({ length: j - i + 1 }, (_, k) => i + k);
+      const movable = slots.filter((k) => isSubstantive(d.items[k]) && spot(k)!.how !== "near" && !/already booked/i.test(d.items[k].description || ""));
+      const first = i; i = j;
+      if (movable.length < 2 || movable.length > 6) continue;
+      const ends = [first > 0 ? spot(first - 1) : undefined, j + 1 < d.items.length ? spot(j + 1) : undefined];
+      // The way through the run with the sights in a given order (the ends only when they are near, not a drive away).
+      const way = (order: number[]) => {
+        const at = slots.map((k) => spot(movable.includes(k) ? order[movable.indexOf(k)] : k)!);
+        const pts = [...(ends[0] && km(ends[0], at[0]) <= 6 ? [ends[0]] : []), ...at, ...(ends[1] && km(ends[1], at[at.length - 1]) <= 6 ? [ends[1]] : [])];
+        return pts.slice(1).reduce((n, p, k) => n + km(pts[k], p), 0);
+      };
+      const perms = (xs: number[]): number[][] => (xs.length <= 1 ? [xs] : xs.flatMap((x, k) => perms([...xs.slice(0, k), ...xs.slice(k + 1)]).map((r) => [x, ...r])));
+      const now = way(movable);
+      const best = perms(movable).map((o) => ({ o, len: way(o) })).sort((a, b) => a.len - b.len)[0];
+      if (now - best.len < Math.max(0.8, now * 0.25)) continue;
+      // The run as it would be: the same slots and gaps, each stop with its own length.
+      const items = slots.map((k) => d.items[movable.includes(k) ? best.o[movable.indexOf(k)] : k]);
+      const spots = slots.map((k) => spot(movable.includes(k) ? best.o[movable.indexOf(k)] : k)!);
+      const starts: number[] = [];
+      slots.forEach((k, n) => {
+        if (!n) { starts.push(minutes(d.items[k].time)); return; }
+        const gap = minutes(d.items[k].time) - (minutes(d.items[k - 1].time) + lengthOf(d.items[k - 1]));
+        starts.push(starts[n - 1] + lengthOf(items[n - 1]) + Math.max(0, gap));
+      });
+      const closed = items.some((x, n) => { const s = spots[n]; return !!s.hours && ["closed", "closed-all-day", "closes-early", "opens-later"].includes(checkHours({ hours: s.hours, date: d.date, time: clock(starts[n]), minutes: lengthOf(x), lat: s.lat, lng: s.lng, cc: s.cc || "" } as any).status); });
+      const mealOff = items.some((x, n) => isMealStop(x) && ((/\blunch\b/i.test(x.place) || (minutes(x.time) >= 11 * 60 && minutes(x.time) <= 15 * 60)) ? starts[n] < 11 * 60 || starts[n] > 15 * 60 + 30 : false));
+      if (closed || mealOff) continue;
+      const was = slots.map((k) => d.items[k]);
+      slots.forEach((k, n) => {
+        const x = items[n], prev = n ? spots[n - 1] : ends[0];
+        // The way to a stop whose place or predecessor changed: a walk by how far it is.
+        if ((x !== was[n] || (n > 0 && items[n - 1] !== was[n - 1])) && prev) {
+          const far = km(prev, spots[n]);
+          x.transport = far <= 2.5 ? `Walk, ${Math.max(5, Math.round((far * 14) / 5) * 5)} min` : `About ${far.toFixed(1)} km from the stop before`;
+        }
+        x.time = clock(starts[n]);
+        d.items[k] = x;
+        ctx.located!.set(spotKey(d.date, k), spots[n]);
+        if (ctx.hops) delete ctx.hops[spotKey(d.date, k)];
+      });
+      const after = d.items[j + 1];
+      if (after && ends[1] && items[items.length - 1] !== was[was.length - 1] && WALK.test(after.transport || "") && !CAR.test(after.transport || "")) {
+        const far = km(spots[spots.length - 1], ends[1]);
+        if (far <= 2.5) after.transport = `Walk, ${Math.max(5, Math.round((far * 14) / 5) * 5)} min`;
+      }
+      notes.push(`${d.date}: put ${best.o.map((k) => `"${was[slots.indexOf(k)].place}"`).join(", ")} in the order of the way (about ${(now - best.len).toFixed(1)} km less walking back and forth).`);
+    }
+  }
+  return notes;
+}
+
+/**
+ * A visit given exactly as long as the drive to it takes ("Vaduz Castle, 11 min" after an 11-minute drive): the model
+ * wrote the way there as the stay. It gets a usual length instead (what follows moves when the times are shifted).
+ */
+export function stayNotDrive(days: Day[], ctx: CheckContext) {
+  const notes: string[] = [];
+  for (const d of days) d.items.forEach((x, i) => {
+    const routed = ctx.hops?.[spotKey(d.date, i)], len = Number(x.durationMinutes);
+    if (typeof routed !== "number" || !(len > 0) || isTransfer(x) || isMealStop(x) || isHotelStop(x) || x.kind === "other") return;
+    if (Math.abs(len - routed) > 2.5 || routed < 8) return;
+    const usual = routed < 20 ? 45 : 75;
+    if (Math.abs(usual - len) < 15) return;
+    notes.push(`${d.date}: "${x.place}" was given ${hm(len)}, exactly the drive there; made it ${hm(usual)}.`);
+    x.durationMinutes = usual;
+  });
   return notes;
 }
 
@@ -548,7 +715,7 @@ export function foldTransfers(days: Day[]) {
   for (const d of days) {
     for (let i = d.items.length - 2; i >= 0; i--) {
       const x = d.items[i];
-      if (!isDriveTransfer(x)) continue;
+      if (!isDriveTransfer(x) || isFrameDrive(x)) continue;
       const next = d.items.slice(i + 1).find((y) => doers(y) === doers(x) || !doers(y));
       if (!next || isTransfer(next)) continue;
       const junk = /^(n\/a|-|none|start of (the )?day|walk to (the )?car)$/i;

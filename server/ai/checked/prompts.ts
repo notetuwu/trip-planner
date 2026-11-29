@@ -35,7 +35,9 @@ export function sizeRules(trip: Trip) {
   return `## Size of a day
 - Full day: about ${s.full[0]}-${s.full[1]} sights or activities, each a real place. A big one (a palace with its gardens, a national park, a long hike) can take 3-5 hours and counts as one. Meals, rides, check-in/out and the hotel don't count. Never add filler to reach a number, and never leave a full day empty.
 - Travel day: the stops on the way listed for that day, check-in on arrival, and at most ${s.travel[1]} light thing${s.travel[1] === 1 ? "" : "s"} near where they arrive (fewer after a long drive).
-- Day trips more than about ${DAY_TRIP_MINUTES} minutes from where they sleep go on full days only, never on travel days. Each full day of a stay is different from the others: a day trip (an island, a ferry) once per stay, the other days in the town itself or somewhere else; no place twice in the trip.`;
+- Day trips more than about ${DAY_TRIP_MINUTES} minutes from where they sleep go on full days only, never on travel days. Each full day of a stay is different from the others: a day trip (an island, a ferry) once per stay, the other days in the town itself or somewhere else; no place twice in the trip.
+- A day trip listed for a stay is made from that stay, once, and from no other stay. Nothing more than about two hours from where they sleep is a day trip.
+- A full day runs from the morning (about 09:00-09:30) to dinner without empty hours: after lunch comes the afternoon's sight, not a gap until the evening.`;
 }
 
 /** Which places to pick, as the travelers like them: the famous sights, hidden gems, or both. */
@@ -46,7 +48,7 @@ export function placeRules(trip: Trip) {
   return `## Choosing places
 - First the travelers' saved places and what they asked to see (listed per town where it exists).
 - Then ${mix === "popular" ? `${own}. The lists are for restaurants and for checking names and hours; a lesser-known place from them only when a day has room left.`
-    : mix === "hidden" ? `lesser-known places and local favourites: the ones marked as such in ${lists}, and the quiet ones you know of. One famous sight a day at most, early or late when it's quiet; skip the crowded ones.`
+    : mix === "hidden" ? `lesser-known places and local favourites: the ones marked as such in ${lists}, and the quiet ones you know of. The one or two sights a town is known for still belong (the ones they'd be sorry to have missed), one a day at most, early or late when it's quiet; skip the other crowded ones.`
     : `${own}, two or three a day, with one lesser-known place a day from ${lists} or from what you know locals like.`}
 - A place belongs to the town it's listed under: never on a day in another town.${prefsLines(trip.prefs) ? `
 ${prefsLines(trip.prefs)}` : ""}`;
@@ -74,10 +76,13 @@ export function itemRules(trip: Trip) {
 - A "transfer" is a stop ONLY for a ride that isn't by car or on foot and that the route has to pass a point for: a ferry or boat, a train, a flight, a bus between towns, a mountain railway or cable car. Name it "<from> → <to> (<mode>)": "Split → Hvar (ferry)", "Vitznau → Rigi Kulm (cog railway)". A scenic ride that is the attraction itself (a boat tour round the lake) is an activity, not a transfer.
 - "kind": sight, activity, meal, transfer or other (check-in, check-out, the hotel).
 - Names: the place's name only ("Hofburg", "Konoba Fetivi"), exactly as in the lists when it's from them. Not what they do there ("Walk along the Danube": name the place, "Chain Bridge"), never just the name of the town they're going to ("Budapest" is not a stop; the first real stop there is), no coordinates, no addresses.
-- Meals: lunch and dinner each day (breakfast as below), a real named place from the lists where possible, never the same restaurant twice in the trip; when you know no real place, "Lunch near <a named spot>" rather than an invented name.
+- Meals: lunch and dinner each day (breakfast as below), a real named place from the lists where possible, never the same restaurant twice in the trip; when you know no real place, "Lunch near <a named spot>" rather than an invented name (a real restaurant near that spot is then picked in code).${trip.stays.some((s) => s.travel === "car") ? `
+- They travel in their own car: on a day trip they drive to the place itself and park there (say where, if you know); no bus or train for a stretch the car does, except where cars can't go (Venice, a car-free village or summit: park at the edge and say where the car stays). They always come back to the car.` : ""}
 - "cost": for the whole group of ${trip.travelers} in ${trip.currency}, null if you don't know it; "costPer": person or group. "booking": essential, recommended or optional for anything paid to get in (null for free places, meals and the hotel), with "bookAhead" for the first two.
 - "description": ${DETAIL[t.detail]}
-- "notes" on the day: closures, holidays, bookings to make, and anything you couldn't verify.
+- "notes" on the day: closures, holidays, bookings to make, and anything you couldn't verify, in at most three sentences.
+- Every text is for the travelers: what the place is and what to do there. Never mention these instructions, the outline, the lists, their "requests" or how you decided.
+- Order the stops of a day by where they are, so nobody walks back and forth: what lies together comes together (the castle and the café at the foot of the hill, then what is up the hill).
 ${dayShapeLines(trip)}${splits ? `
 - Where only part of the group does something, ${named ? `give those stops "who" (their names); everyone's stops have none.` : `give those stops "group" ("Group A") and "people"; everyone's stops have none.`} Each part gets its own meals, and stops stay in time order.` : named ? `\n- The travelers are ${trip.people!.join(", ")}.` : ""}${t.language ? `\n- Write all text for the travelers in ${t.language}; place names stay as they're known locally, JSON keys in English.` : ""}`;
 }
@@ -97,7 +102,8 @@ export function frameLine(f: Frame) {
   const warn = load && load.total > TOO_LONG_HOURS
     ? `\n   ⚠ Too long as asked: about ${hm(load.total)} with driving, stops, lunch and check-out/in. Keep what matters most and move a stop to a full day nearby (its day-trip option above) or to "unused", saying why in the notes.`
     : load && load.total > LONG_HOURS ? `\n   ⚠ A long day (about ${hm(load.total)} with driving, stops, lunch and check-out/in): start early and add nothing else.` : "";
-  const trips = f.dayTrips.length ? `\n   day trips planned from here (one full day each): ${f.dayTrips.join("; ")}` : "";
+  const tripLine = (name: string) => { const d = f.tripSpots?.find((s) => s.name === name)?.drive; return d ? `${name} (${hm(d.hours)} by car each way, ${d.km} km, routing service)` : name; };
+  const trips = f.dayTrips.length ? `\n   day trips planned from here (one full day each, from this stay only): ${f.dayTrips.map(tripLine).join("; ")}` : "";
   const hol = f.holidays.length ? `\n   public holiday: ${f.holidays.join("; ")}` : "";
   const light = f.daylight ? `\n   daylight: ${f.daylight}` : "";
   return `- ${head}${legs}${warn}${trips}${hol}${light}`;
@@ -153,7 +159,7 @@ ${sizeRules(trip)}
 ${factRules(trip)}
 
 ## Answer
-JSON only: one entry in "days" for every date above, in order, each with its "places" (exact names, in a sensible order; on travel days the stops on the way listed for the day, in driving order, then anything near where they arrive). Every full day has places. "unused": saved places left out with the honest reason (every must-see you couldn't fit feasibly). "events": festivals, events or seasonal things during the trip (only from the research or the holidays above, only on dates when they're there). "tips": 6-10 practical tips for this trip. "planningNotes": how you split the days, where the must-sees went, any conflict and what you left out (under 200 words).`;
+JSON only: one entry in "days" for every date above, in order, each with its "places" (exact names, in a sensible order; on travel days the stops on the way listed for the day, in driving order, then anything near where they arrive). Every full day has places. "essentials": for each town they sleep in, the ${placeMixOf(trip) === "hidden" ? "1-2 sights" : "3-5 sights"} it is known for that most visitors would be sorry to miss (real names: the castle or fortress, the cathedral, the famous square or bridge, the mountain everyone goes up); each of them is in some day's "places" too, or in "unused" with the reason. "unused": saved places left out with the honest reason (every must-see you couldn't fit feasibly). "events": festivals, events or seasonal things during the trip (only from the research or the holidays above, only on dates when they're there). "tips": 6-10 practical tips for this trip. "planningNotes": how you split the days, where the must-sees went, any conflict and what you left out (under 200 words).`;
 }
 
 export interface BatchInput {

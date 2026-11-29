@@ -42,6 +42,9 @@ const warnUsage = () => { refreshUsageBanner(routeModel(), "#rpUsage"); };
 function showAnywhere() {
   const any = val("rpHours") === "0", what = $<HTMLTextAreaElement>("#rpWhat");
   $("#rpAnywhere").hidden = !any;
+  $("#rpSurpriseHint").textContent = val("rpSurprise") === "random"
+    ? "No limit on travel days. The dice pick one to three regions anywhere in the world (more for a longer trip) and a theme; it's joined up with flights where needed. Say what to leave out, e.g. “not the USA”."
+    : "No limit on travel days. Unless you name places, it picks one region that suits the days (a country, or a few neighbouring ones), flies you there, and goes round it by land. Say what to leave out, e.g. “not the USA”.";
   what.required = !any;
   what.dataset.usual ||= what.placeholder;
   what.placeholder = any ? "Leave it empty to be surprised, or say what you're after: “take me anywhere, show me something amazing (not the USA)”" : what.dataset.usual;
@@ -122,7 +125,7 @@ function showPlan(plan: RoutePlan, turn?: Omit<Turn, "route" | "title">) {
 
 // The plan on screen and the chat about it, kept with the trip it was made in (state.routePlan: each person's own, like
 // the trip chat) until they start over: another trip shows its own, a new trip none.
-const FIELDS = ["rpStart", "rpEnd", "rpDate", "rpDays", "rpHours", "rpMode", "rpWhat", "rpStays"];
+const FIELDS = ["rpStart", "rpEnd", "rpDate", "rpDays", "rpHours", "rpSurprise", "rpMode", "rpWhat", "rpStays"];
 /** Where earlier versions kept the one route, whatever trip was open. */
 const OLD_KEY = "trip-planner-route";
 /** The form as the page starts: what a trip without a route shows. */
@@ -303,7 +306,8 @@ async function plan_(change = false) {
   try {
     const reply = await streamRequest<RoutePlan | { answer: string }>("/api/route-plan", {
       start: val("rpStart"), end: val("rpEnd"), startDate: val("rpDate"), days: +val("rpDays"), mode: val("rpMode"),
-      maxHours: +val("rpHours"), description: val("rpWhat"), stays: val("rpStays"),
+      maxHours: +val("rpHours"), ...(val("rpHours") === "0" && val("rpSurprise") === "random" ? { surprise: "random" } : {}),
+      description: val("rpWhat"), stays: val("rpStays"),
       travelers: state.travelers, interests: state.interests, model, budget: state.dailyBudget, budgetPer: "person", currency: state.currency,
       conversation,
       mustSee: !$("#rpMustRow").hidden && $<HTMLInputElement>("#rpMust").checked ? mustSees() : [],
@@ -419,6 +423,7 @@ export function initRoutePlanner() {
   window.addEventListener("ai-request-done", () => warnUsage());
   $("#planRoute").onclick = open;
   $("#rpHours").addEventListener("change", showAnywhere);
+  $("#rpSurprise").addEventListener("change", showAnywhere);
   $<HTMLFormElement>("#routeForm").onsubmit = (e) => { e.preventDefault(); plan_(); };
   $<HTMLFormElement>("#rpChatForm").onsubmit = (e) => { e.preventDefault(); if (running) running.abort(); else send(); };
   const why = $<HTMLTextAreaElement>("#rpWhy");

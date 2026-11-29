@@ -7,7 +7,7 @@
 // don't change; the only new field there is the optional ItineraryItem.durationMinutes.
 
 /** Bumped whenever the schemas or prompts change in a way that makes runs incomparable (shown with each plan). */
-export const CHECKED_VERSION = "checked-2";
+export const CHECKED_VERSION = "checked-3";
 
 const str = { type: "string" } as const;
 const nullable = (type: string) => ({ type: [type, "null"] });
@@ -66,6 +66,7 @@ export const OUTLINE_SCHEMA = obj({
       places: { ...strs, description: "Exact names of the places for this day, in a sensible order (on travel days the stops on the way too)" },
     }),
   },
+  essentials: { type: "array", description: "Per town they sleep in: the few sights it is known for, which most visitors would be sorry to miss", items: obj({ town: str, places: strs }) },
   unused: { type: "array", items: obj({ place: str, reason: str }) },
   events: { type: "array", items: obj({ date: { type: "string", description: "YYYY-MM-DD or YYYY-MM-DD..YYYY-MM-DD" }, name: str, where: str, impact: str }) },
 });

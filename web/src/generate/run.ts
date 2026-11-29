@@ -12,6 +12,7 @@ import { fmtDate } from "../core/format";
 import { loadWeather } from "../itinerary/weather";
 import { drawMap } from "../map/draw";
 import { renderTripTitle } from "../trip/title";
+import { renderStays } from "../trip/stays";
 import { setMapStatus } from "../map/status";
 import { type Problem, checksSettled, planProblems, quickFixes } from "./autofix";
 import { planGaps } from "../itinerary/gaps";
@@ -70,7 +71,23 @@ function spliceFixed(current: Itinerary, data: RunResult, view: ProgressView, co
   const notes = `\n\n**${what}${data.itinerary.summary ? `:** ${data.itinerary.summary}` : ":**"}`
     + (data.reasoning ? `\n\n${data.reasoning}` : "");
   state.meta = { ...meta, reasoning: (meta.reasoning || "") + notes, pois: [...(meta.pois || []), ...view.collected.pois],
-    costUsd: meta.costUsd != null || data.costUsd != null ? (meta.costUsd || 0) + (data.costUsd || 0) : undefined };
+    costUsd: meta.costUsd != null || data.costUsd != null ? (meta.costUsd || 0) + (data.costUsd || 0) : undefined,
+    // What the fixes took counts towards the plan's totals (the checks and rewrites after the first draft).
+    tokens: meta.tokens != null || data.tokens != null ? (meta.tokens || 0) + (data.tokens || 0) : undefined };
+}
+
+/** Day trips the planner planned from a nearer stay than the one they were listed under: moved in the trip's stays
+ *  too, so the setup and the map show what the plan does. Returns what moved, in words. */
+function moveDayTrips(moves: RunResult["dayTripMoves"]) {
+  const done: string[] = [];
+  for (const m of moves || []) {
+    const from = state.stays.find((s) => s.city === m.from), to = state.stays.find((s) => s.city === m.to);
+    const i = from?.dayTrips?.findIndex((t) => t.place === m.place) ?? -1;
+    if (!from || !to || i < 0) continue;
+    to.dayTrips = [...(to.dayTrips || []), ...from.dayTrips!.splice(i, 1)];
+    done.push(`${m.place} from ${m.to.split(",")[0]} (nearer than ${m.from.split(",")[0]})`);
+  }
+  return done;
 }
 
 /** Sends a trip request and reads the answer (progress goes to the view). */
@@ -225,6 +242,7 @@ export const generationBusy = () => running;
 /** Generates, revises, re-plans a day or fixes; true when the new plan is shown (false: cancelled, failed or busy). */
 export async function runGeneration(change: Change = {}): Promise<boolean> {
   if (running) { toast("Still busy with the last change; try again when it's done."); return false; }
+  const started = Date.now();
   const btn = $<HTMLButtonElement>("#generate");
   const trip = tripRequest(change);
   // Your taste, with a model that isn't on this computer: asked each time (taste/taste.ts); no answer means without.
@@ -277,7 +295,11 @@ export async function runGeneration(change: Change = {}): Promise<boolean> {
       };
       state.meta = meta;
       session.selectedDay = null;
+      const moved = moveDayTrips(data.dayTripMoves);
+      if (moved.length) { renderStays(); toast(`Day trip planned from a nearer stay: ${moved.join("; ")}`); }
       if (!change.revise) await fixBeforeShowing(state.itinerary, view, abort.signal);
+      // The time it all took: research, the plan, and the checks and fixes after it (not only the first draft).
+      state.meta.durationMs = Date.now() - started;
       // Settings → General: keep each new plan in Saved trips by itself.
       if (prefs.app.autoSave) saveByItself().then((name) => { if (name) toast(`Saved as "${name}"`); });
     }

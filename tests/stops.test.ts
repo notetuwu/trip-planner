@@ -63,6 +63,13 @@ describe("checking a planned route against the map", () => {
     expect(stays[0].dayTrips).toEqual([]);
     expect(stays[1].dayTrips!.map((t) => t.place)).toEqual(["Neuschwanstein"]);
   });
+  it("puts no stop on the way on a flight: a sight they wanted on the way goes from the nearest stay", () => {
+    // Golden Circle "on the way" from Reykjavik to Bergen, a flight.
+    const stays = [stay("Reykjavik", 64.15, -21.94, 4), { ...stay("Bergen", 60.39, 5.32, 3, [{ place: "Golden Circle", why: "", way: true, lat: 64.31, lng: -20.3 }]), travel: "flight" as const }];
+    const via = placeTrips([[48.1, 11.6], [64.15, -21.94], [60.39, 5.32], [48.1, 11.6]], stays, "", [], ["flight", "flight", "flight"]);
+    expect(via.size).toBe(0);
+    expect(stays[0].dayTrips!.map((t) => t.place)).toEqual(["Golden Circle"]);
+  });
   it("keeps Hallstatt a day trip from Salzburg (on a straight line it looks on the way to Venice; by road it isn't)", () => {
     const stays = [stay("Salzburg", 47.8, 13.04, 4, [{ place: "Hallstatt, Austria", why: "", lat: 47.562, lng: 13.649 }]), stay("Venice", 45.44, 12.33, 3)];
     const via = placeTrips([[48.1, 11.6], [47.8, 13.04], [45.44, 12.33], [48.1, 11.6]], stays, "hallstatt as a day trip");

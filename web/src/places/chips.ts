@@ -11,6 +11,7 @@ import { renderItinerary } from "../itinerary/render";
 import { renderStays } from "../trip/stays";
 import { drawMap } from "../map/draw";
 import { placeMarkers } from "../map/map";
+import { showSavedPlace } from "../map/days";
 import { mustSeeRoute } from "./route";
 import { icon } from "../core/icons";
 
@@ -72,7 +73,7 @@ export function renderChips() {
     const where = (p.address || "").split(",").slice(0, 2).join(",").trim();
     return `<tr class="place-row ${mark}" data-t="${t}">
       <td class="pt-star"><button type="button" data-star="${t}" aria-pressed="${must}" title="${must ? "Must-see (click to unstar)" : "Make it a must-see"}">${icon("star")}</button></td>
-      <td class="pt-name" title="${esc([p.title, p.note].filter(Boolean).join(" · "))}"><span>${esc(p.title)}</span>${where ? `<small>${esc(where)}</small>` : ""}</td>
+      <td class="pt-name" title="${esc([p.title, p.note].filter(Boolean).join(" · "))}"><button type="button" class="pt-go" data-go="${t}">${esc(p.title)}</button>${where ? `<small>${esc(where)}</small>` : ""}</td>
       <td class="pt-list">${esc(listOf(p, inList))}</td>
       <td class="pt-people">${people}</td>
       <td class="pt-how">${howCell}</td>
@@ -116,9 +117,10 @@ function renderSummary(must: string[], skip: number) {
     ].filter(Boolean).join(" · ");
     const max = 6;
     el.innerHTML = `<div class="ps-facts">${facts}</div>
-      ${must.length ? `<div class="ps-must"><span class="ps-label">${icon("star")} Must-see</span>${must.slice(0, max).map((t) => `<span class="ps-chip">${esc(t)}</span>`).join("")}${must.length > max ? `<span class="hint">+${must.length - max} more</span>` : ""}</div>`
+      ${must.length ? `<div class="ps-must"><span class="ps-label">${icon("star")} Must-see</span>${must.slice(0, max).map((t) => `<button type="button" class="ps-chip" data-go="${esc(t)}" title="Show it on the map">${esc(t)}</button>`).join("")}${must.length > max ? `<span class="hint">+${must.length - max} more</span>` : ""}</div>`
         : `<div class="hint">No must-sees yet: star places in Manage places or on the map.</div>`}`;
   }
+  for (const b of el.querySelectorAll<HTMLElement>("[data-go]")) b.onclick = () => showSavedPlace(b.dataset.go!);
   el.querySelector<HTMLButtonElement>("[data-open-places]")?.addEventListener("click", () => document.getElementById("openPlaces")?.click());
 }
 
@@ -171,7 +173,7 @@ function setHow(title: string, next: MustSeeHow | undefined) {
 }
 
 /** Removes a place that isn't in the selected list (picked on the map, added by the route planner, or kept from another list), with Undo. */
-function removePlace(title: string) {
+export function removePlace(title: string) {
   const before = { customPlaces: [...state.customPlaces], kept: [...(state.kept || [])], marks: { ...state.marks }, how: { ...(state.how || {}) }, who: { ...state.who } };
   state.customPlaces = state.customPlaces.filter((p) => p.title !== title);
   state.kept = (state.kept || []).filter((p) => p.title !== title);
@@ -188,6 +190,8 @@ export function initChips() {
     const target = e.target as HTMLElement;
     const sort = target.closest<HTMLElement>("[data-sort]")?.dataset.sort as SortKey | undefined;
     if (sort) { sortDir = sortKey === sort ? -sortDir : 1; sortKey = sort; renderChips(); return; }
+    const go = target.closest<HTMLElement>("[data-go]")?.dataset.go;
+    if (go != null) { showSavedPlace(go); return; }
     const rm = target.closest<HTMLElement>("[data-remove]")?.dataset.remove;
     if (rm != null) { removePlace(rm); return; }
     const star = target.closest<HTMLElement>("[data-star]")?.dataset.star;

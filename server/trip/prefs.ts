@@ -91,7 +91,7 @@ export function prefsPrompt(text: string) {
 - "allergies": food allergies and intolerances in a few words each ("nuts", "shellfish"); [] if none.
 - "avoid": what they'd rather not have, a few words each ("crowds", "long hikes", "museums"); [] if none.
 - "wants": kinds of place they explicitly ask to see or do, one entry each, "kind" from: ${Object.keys(WANT_KINDS).join(", ")}; "what" their own words; "where" the town or region they mean, or null for anywhere. Only kinds they actually ask for: a description of a town ("imperial palaces and coffee houses") counts, a general wish ("cool things", "the trip of a lifetime") doesn't. Nothing that isn't in the list.
-- "placeMix": "popular" if they want the famous sights, "hidden" if they want lesser-known places and local favourites instead, "mixed" if they ask for both; null if they don't say.
+- "placeMix": "hidden" only if they say they want to stay away from the famous sights or want nothing but lesser-known places; "popular" only if they want just the famous sights; "mixed" if they ask for hidden gems or local favourites among other things; null if they don't say.
 
 Notes:
 """
@@ -132,6 +132,14 @@ export function cleanPrefs(raw: unknown): Prefs {
   return { diet, allergies: strs(o.allergies, 8), avoid: strs(o.avoid, 8), wants, ...(mix ? { placeMix: mix } : {}) };
 }
 
+/** They rule the other kind out in so many words ("only", "no tourist traps", "avoid the crowds"); several languages. */
+const STRICT_MIX = /\b(only|just|nothing but|avoid|skip|stay away|no touristy?|not touristy?|without the|rather than|instead of|nur|bloß|keine?|ohne|solo|solamente|seulement|uniquement|pas de)\b/i;
+/** A wish for hidden gems read out of free text is a wish for some of them, not for a trip without the sights a
+ *  town is known for: only their own setting (Places), or words that rule the rest out, make it one or the other. */
+export function softenMix(prefs: Prefs, text: string): Prefs {
+  return prefs.placeMix && prefs.placeMix !== "mixed" && !STRICT_MIX.test(text) ? { ...prefs, placeMix: "mixed" } : prefs;
+}
+
 const cache = diskCache<{ at: number; prefs: Prefs }>("prefs.json");
 const keyOf = (text: string) => crypto.createHash("sha1").update(text.trim().toLowerCase().replace(/\s+/g, " ")).digest("hex").slice(0, 16);
 
@@ -142,10 +150,10 @@ const keyOf = (text: string) => crypto.createHash("sha1").update(text.trim().toL
 export async function readPrefs(trip: { interests?: string; wishes?: string; notes?: string; model?: string }, ask = askModel, signal?: AbortSignal, store: Pick<typeof cache, "data" | "save"> = cache): Promise<Prefs> {
   const text = [trip.interests, trip.wishes, trip.notes].map((s) => String(s || "").trim()).filter(Boolean).join("\n");
   if (!text) return NO_PREFS;
-  const words = prefsFromWords(text);
+  const words = softenMix(prefsFromWords(text), text);
   if (!trip.model) return words;
   const key = keyOf(text), hit = store.data[key];
-  if (hit) return hit.prefs;
+  if (hit) return softenMix(hit.prefs, text);
   try {
     const reply = await ask(String(trip.model), prefsPrompt(text), () => {}, { schema: PREFS_SCHEMA, maxTokens: 2000, timeoutMs: 3 * 60_000, signal });
     const prefs = cleanPrefs(JSON.parse(reply.slice(reply.indexOf("{"), reply.lastIndexOf("}") + 1)));
@@ -154,7 +162,7 @@ export async function readPrefs(trip: { interests?: string; wishes?: string; not
     if (!prefs.placeMix && words.placeMix) prefs.placeMix = words.placeMix;
     store.data[key] = { at: Date.now(), prefs };
     store.save();
-    return prefs;
+    return softenMix(prefs, text);
   } catch (e) {
     if (signal?.aborted) throw e;
     console.error("Reading the travelers' preferences failed:", e instanceof Error ? e.message : e);

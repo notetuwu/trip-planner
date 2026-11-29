@@ -6,7 +6,7 @@ import { errMsg, sleep } from "../config";
 import { type OsmElement, nearbyElements, pool, wishedElements } from "./overpass";
 import { DIET_LABEL, type Prefs, prefsFromWords, type Want, WANT_KINDS } from "./prefs";
 
-export interface NearbyPlace { name: string; kind: string; extras: string[]; lat: number; lng: number; hours?: string; website?: string; /** The travelers' words this was looked for by ("a lighthouse"). */ for?: string }
+export interface NearbyPlace { name: string; kind: string; extras: string[]; lat: number; lng: number; hours?: string; website?: string; /** Well known (an encyclopedia article, a name in many languages). */ known?: boolean; /** The travelers' words this was looked for by ("a lighthouse"). */ for?: string }
 export interface NearbyList { city: string; sights: NearbyPlace[]; food: NearbyPlace[]; /** Places of the kinds they asked for, farther out than the sights. */ wished?: NearbyPlace[] }
 
 const FOOD = ["restaurant", "cafe", "biergarten", "ice_cream", "fast_food", "bar", "pub"];
@@ -59,7 +59,8 @@ export function mixed<T extends { known: boolean }>(ranked: T[], n: number, mix:
 function placeOf(e: OsmElement, prefs: Prefs) {
   const t = e.tags || {}, c = e.center || e;
   // Some names carry the height ("Scheidegger Wasserfälle (695m)"), which reads like a distance in the plan.
-  const name = String(t.name || "").replace(/\s*\(\s*\d[\d.,]*\s*m\s*\)\s*$/i, "").trim();
+  // ...and some two names at once ("Hotel Sternen;Sternen"): the first is the place's.
+  const name = String(t.name || "").split(";")[0].replace(/\s*\(\s*\d[\d.,]*\s*m\s*\)\s*$/i, "").trim();
   if (!name || c.lat == null) return null;
   const isFood = FOOD.includes(t.amenity);
   const sight = isFood ? null : (([t.tourism, t.historic].find((k) => SIGHT_KINDS.includes(k))) || sightKind(t) || (t.__want ? t.__want.replace(/_/g, " ") : null));
@@ -82,6 +83,7 @@ function placeOf(e: OsmElement, prefs: Prefs) {
       name, kind: kind.replace(/_/g, " "), extras, lat: +c.lat.toFixed(5), lng: +(c.lon ?? 0).toFixed(5),
       ...(t.opening_hours ? { hours: String(t.opening_hours).slice(0, 120) } : {}),
       ...(/^https?:\/\//.test(t.website || t["contact:website"] || "") ? { website: String(t.website || t["contact:website"]).split(";")[0].trim() } : {}),
+      ...(!isFood && (!!t.wikipedia || fame >= 8) ? { known: true } : {}),
     } as NearbyPlace,
   };
 }
@@ -101,6 +103,27 @@ export function rankNearby(elements: OsmElement[], prefs: string | Prefs) {
   sights.sort((a, b) => Number(b.known) - Number(a.known) || (a.known ? b.fame - a.fame : 0) || b.score - a.score);
   food.sort((a, b) => b.score - a.score);
   return { sights: mixed(sights, SIGHTS, p.placeMix).map((x) => x.place), food: food.slice(0, 30).map((x) => x.place) };
+}
+
+export type Eatery = NearbyPlace & { score: number; suits: boolean; cuisine?: string; quick?: boolean };
+
+/** Places to eat among these elements, as the model and the meal picker see them: with how well each suits (their
+ *  diets first, then how well described the place is) and what it is ("restaurant", "cafe"). */
+export function eateries(elements: OsmElement[], prefs: Prefs): Eatery[] {
+  const out: Eatery[] = [], seen = new Set<string>();
+  for (const e of elements) {
+    const x = placeOf(e, prefs);
+    if (!x?.isFood || seen.has(x.place.name)) continue;
+    seen.add(x.place.name);
+    const t = e.tags || {};
+    out.push({
+      ...x.place, score: x.score + (t.cuisine ? 1 : 0), suits: !prefs.diet.length || prefs.diet.every((d) => /yes|only/.test(t[`diet:${d}`] || "")),
+      cuisine: String(t.cuisine || "").toLowerCase(),
+      // A chain or a counter to take food away from: fine for a quick bite, not the meal of a day's plan.
+      quick: !!(t.brand || t["brand:wikidata"]) || t.takeaway === "only" || /\b(take[- ]?away|kebab|kebap|döner|imbiss|snack|to go|mensa|kantine|canteen|cafeteria)\b/i.test(x.place.name),
+    });
+  }
+  return out;
 }
 
 /** The places of the kinds they asked for, a few of each kind, the well-known first. */
@@ -128,8 +151,8 @@ export function wantsHere(where: string, city: string) {
 export async function nearbyPlaces(stays: TripStay[], prefs: string | Prefs, onStatus: (s: string) => void): Promise<NearbyList[]> {
   const p = typeof prefs === "string" ? prefsFromWords(prefs) : prefs;
   const named = stays.filter((s) => s.city);
-  // Don't hold up planning forever: after ~100 s a town is planned without its list (the fetch carries on and is cached).
-  const deadline = Date.now() + 100000;
+  // Don't hold up planning forever: after ~150 s a town is planned without its list (the fetch carries on and is cached).
+  const deadline = Date.now() + 150000;
   const lists = await pool(named, 2, async (s) => {
     try {
       const fetching = nearbyElements(s.city, s.cc, onStatus);
