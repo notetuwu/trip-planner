@@ -1,6 +1,6 @@
 // The journal: joining entries from the phone, what a model's answer is allowed to hold, and the prompt it gets.
 import { describe, expect, it } from "vitest";
-import { actualDays, cleanActual, mergeJournal } from "../shared/journal";
+import { actualDays, cleanActual, dayHasCome, handDay, mergeJournal } from "../shared/journal";
 import { journalPrompt } from "../server/trip/journal";
 
 describe("the journal", () => {
@@ -64,5 +64,16 @@ describe("planned stops kept as they are", () => {
     expect(day.items).toEqual([planned[0], { time: "19:00", place: "Chicken place", description: "", kind: "meal" }, { ...planned[2], time: "21:15" }]);
     expect(day.kept).toEqual([0, 2]);
     expect(day.estimatedCost).toBe(6);
+  });
+});
+
+describe("a day changed by hand", () => {
+  const planned = [{ time: "10:00", place: "Cappella degli Scrovegni", description: "", cost: 15 }, { time: "13:00", place: "Lunch", description: "" }];
+  it("keeps what's still the plan's, adds up the costs, and is marked as by hand", () => {
+    const day = handDay({ date: "2027-09-14", city: "Padua", title: "Padua", estimatedCost: 15, items: planned }, [planned[0], { time: "13:30", place: "Caffè Pedrocchi", description: "", cost: 24 }], planned, " Coffee day ", 0);
+    expect(day).toMatchObject({ title: "Coffee day", byHand: true, kept: [0], estimatedCost: 39, from: 0 });
+  });
+  it("a day has come on its date and after", () => {
+    expect([dayHasCome("2027-09-13", "2027-09-14"), dayHasCome("2027-09-14", "2027-09-14"), dayHasCome("2027-09-15", "2027-09-14")]).toEqual([true, true, false]);
   });
 });

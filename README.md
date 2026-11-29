@@ -1,10 +1,10 @@
 # Local Trip Planner
 
-A day-by-day trip planner that runs on your own computer. Enter where you're staying, bring in the places you'd like to see, and it plans every day: real places, opening hours, costs, public holidays and routes on a live map. Then change it in a chat, plan it together with others, put your photos on its map, print it, or take it along as one offline file on your phone.
+A day-by-day trip planner that runs on your own computer. Enter where you're staying, bring in the places you'd like to see, and it plans every day: real places, opening hours, costs, public holidays and routes on a live map. Then change it in a chat, plan it together with others, keep track of who paid what, put your photos on its map, print it, or take it along as one offline file on your phone and write down how the days really went.
 
 It plans with **Claude** through your own [Claude Code](https://claude.com/claude-code) login, with a **local model** (Ollama, LM Studio and other local servers), or with **Gemini, Claude, GPT and other cloud models** through your own API key (a Gemini key is free, with daily limits). The planner has no accounts and no server of its own: your trips stay on your computer unless you sync them through a folder.
 
-![The planner with a Kyoto and Osaka trip: stays, a day where the group splits in two, each group's route on the map, and the trip chat](docs/screenshot.png)
+![The planner with a Kyoto and Osaka trip: stays, a day where the group splits in two with each ride from the timetable, the day's routes on the map, and the trip chat](docs/screenshot.png)
 
 ## What it does
 
@@ -15,6 +15,7 @@ It plans with **Claude** through your own [Claude Code](https://claude.com/claud
 - **Planned around you.** Budget, pace, fitness, when your days start, breakfast, public transport or car, the famous sights or hidden gems, your wishes and notes, and what you've already booked (tickets, a concert, an expo). Your wishes are read in any language: diets and allergies pick the restaurants, and a kind of place you ask for (a lighthouse, thermal baths) is looked for around every stay.
 - **Checked before you see it.** Stops in the wrong town or closed at the planned time (holidays included), places planned twice, missing meals and thin days go back to the model to be fixed. A review shows the problems, duplicates among them, next to their days.
 - **Plan a route.** Its chat changes the route or answers questions about it. Set a travel day to *however long* to be surprised: anywhere in the world, with flights, for whatever you don't name. Describe the trip ("a road trip through the Alps, lakes and old towns") and get a route of stays, with day trips and stops on the way, on a map; change it in its chat.
+- **Or plan it yourself.** Start an empty plan with a day for every date of your stays, and add stops under any day, with the place found as you type.
 
 **Your places**
 - **Google Maps lists.** Import lists by share link or Takeout CSV. Tick the lists to show on the map, and switch on **Suggest** for the ones the planner may pick from.
@@ -27,13 +28,23 @@ It plans with **Claude** through your own [Claude Code](https://claude.com/claud
 - It can change stops, days, stays, travelers and budget, bookings, the packing list, and where a stop really is.
 - It asks you rather than guessing, with answers to pick from.
 - Send a picture of a place you don't know, and it works out what it is (and adds it if you ask).
+- **Booking confirmations.** Attach one as a PDF, an email, a calendar invite or a screenshot, or add it from your Gmail (a read-only mail window, when you allow it): one change fills in the hotel, the stay's dates, the booking, what was paid, the day's stop and the checklist, and always waits for **Apply**. The files are kept with the trip and linked from the booking.
 - It shows its thinking, can use a different model than the planner, and summarizes long conversations.
 
 **The plan**
 - **Split days.** When the group splits up, each group gets its own column, stop numbers and line on the map, also when a group splits again.
 - **Getting there.** Travel days show the journey from hotel to hotel. Public transport legs list each ride from the timetable: line, direction, where to get on and off, and departure. Each stop links to directions in Google Maps, Apple Maps or Bing Maps.
-- **Every stop editable.** Time, name, cost, booking, website, how you get there and who goes. Re-plan a single day or a whole stay, and search the whole itinerary.
-- Costs per stop and day against a budget per person, with a breakdown; a fuel estimate for the drives (or electricity for an electric car); public holidays and events; a weather forecast close to the trip; a "Book ahead" checklist and a packing list.
+- **Every stop editable.** Time, name, cost, booking, website, how you get there and who goes. Re-plan a single day or a whole stay, drag a stop onto another day, swap two days, and search the whole itinerary. **Balance** puts every day's stops, walking, time getting around and cost side by side.
+- A fuel estimate for the drives (or electricity for an electric car); public holidays and events; a weather forecast close to the trip; a "Book ahead" checklist and a packing list.
+
+**Costs**
+- Each stop's estimate against a budget per person, with a breakdown by kind, changed in place. Note what was really paid and by whom, and it replaces the estimate.
+- Expenses in any currency, split among everyone or some of you, evenly or with what each person had. The payer can cover someone, and anyone can have paid their own share or paid back already.
+- **Who owes** shows each person's balance, the fewest payments to settle up (part payments too) and each person's share, expense by expense.
+
+**The journal**
+- Write loosely what you really did each day, in the app or in the phone file during the trip. The model reads it against the plan and writes the day as it went, with rough times and how you got around; expenses it mentions are offered for Costs.
+- A **Planned / Actual** switch shows the plan or the trip as it went: a day you didn't write about went as planned once its date has come, and any day can be changed by hand there (its stops, times and costs). The plan itself is never changed.
 
 **The map**
 - Walking, cycling and driving legs follow real paths and roads; trains, trams, metros, buses, boats and cable cars follow their routes.
@@ -49,7 +60,8 @@ It plans with **Claude** through your own [Claude Code](https://claude.com/claud
 - **Preview** shows the trip in pictures, day by day, with a slideshow.
 
 **Take it with you**
-- **For phone:** one offline HTML file with the map and the days. **Calendar:** every stop in your calendar (.ics). **Print / PDF:** a clean printout with a cover page.
+- **For phone:** one offline HTML file with the map and the days, a **Today** page with tick boxes and directions, an expense sheet and the journal; what you add there goes back into the app. On an iPhone, **For iPhone** shows a QR code to a small viewer that keeps the file on the phone and works offline.
+- **Calendar:** every stop in your calendar (.ics). **Map files:** KML and GPX for Organic Maps, Garmin, Google My Maps and others. **Print / PDF:** a clean printout with a cover page.
 - **Share a trip:** export it as a file that someone else imports.
 - **Phone access:** Settings → Phone serves the planner on your home network behind a secret link with a QR code (away from home through Tailscale), and the open trip stays in step.
 
@@ -58,7 +70,7 @@ It plans with **Claude** through your own [Claude Code](https://claude.com/claud
 Trips can sync through shared folders in **Google Drive** or **Dropbox**, or through a folder on your computer (a network drive, or one that OneDrive or iCloud keeps in step). Add folders in Settings → Sync, your own or ones friends shared with you, and pick per trip where it syncs to.
 
 - Your other computers and your friends get the trip in **Your trips**, and changes go both ways. Whoever shared it decides whether others can edit or only view it.
-- Changes others make arrive while the trip is open, with a note of who changed what, **Review** and **Undo**. A history shows every change, and each part of the trip says who changed it last.
+- Changes others make arrive while the trip is open, with a note of who changed what, **Review** and **Undo**. A history shows exactly what every change did, **Put back** undoes one of them without touching the rest, and each part of the trip says who changed it last.
 - Changes to different things are joined. Where two of you changed the same thing, yours stays, theirs is kept, and you can switch to it.
 - Your trip chat and your own settings stay yours. Nothing is ever deleted in a sync folder.
 
@@ -148,7 +160,7 @@ Map data © OpenStreetMap contributors. The Google Maps list import uses the sam
 
 ## How it's built
 
-A TypeScript app built with [Vite](https://vite.dev), with [Leaflet](https://leafletjs.com) (and [MapLibre](https://maplibre.org) for English map labels), [Lucide](https://lucide.dev) icons and [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator), and no UI framework. The server is plain Node in TypeScript; its only dependencies are the Anthropic SDK and the `opening_hours` parser. When you generate, the server gathers holidays and nearby places, builds one detailed prompt and runs it through Claude Code, an API or the local server, streaming progress back to the page.
+A TypeScript app built with [Vite](https://vite.dev), with [Leaflet](https://leafletjs.com) (and [MapLibre](https://maplibre.org) for the place markers, English map labels and the map in 3D), [Lucide](https://lucide.dev) icons and [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator), and no UI framework. The server is plain Node in TypeScript; its only dependencies are the Anthropic SDK and the `opening_hours` parser. When you generate, the server gathers holidays and nearby places, builds one detailed prompt and runs it through Claude Code, an API or the local server, streaming progress back to the page.
 
 ```
 web/src/     the page: core, trip, places, geo, map, itinerary, generate, setup, settings, export, saves, styles

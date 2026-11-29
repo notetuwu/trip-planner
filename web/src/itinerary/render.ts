@@ -35,7 +35,7 @@ import { cleanStop } from "./duplicates";
 import { onQueueChange, queuedJobs } from "../generate/queue";
 import { summaryHtml } from "./summary";
 import { type Section, openSection } from "./sections";
-import { actualDaysHtml, actualSwitchHtml, openJournal, setJournalRedraw } from "./journal";
+import { actualDaysHtml, actualSwitchHtml, openJournal, setJournalRedraw, wireActual } from "./journal";
 import type { Itinerary } from "../../../shared/types";
 import { icon } from "../core/icons";
 import { type Problem, type Stop, checksSettled, planDuplicates, planProblems, quickFixes, setRepeatOk } from "../generate/autofix";
@@ -149,6 +149,7 @@ function wire(out: HTMLElement) {
   for (const el of $$("[data-preview]", out)) el.onclick = () => openPreview();
   for (const el of $$("[data-journal]", out)) el.onclick = () => openJournal();
   for (const el of $$("[data-actual]", out)) el.onclick = () => { session.showActual = el.dataset.actual === "1"; renderItinerary(); };
+  wireActual(out);
   for (const el of $$("[data-section]", out)) el.onclick = () => openSection(el.dataset.section as Section, () => renderItinerary());
   for (const el of $$("[data-del]", out)) el.onclick = () => { const [d, x] = el.dataset.del!.split("-"); removeStop(+d, +x); };
   wireMoves(out);

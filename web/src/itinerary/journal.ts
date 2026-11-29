@@ -2,12 +2,13 @@
 // the phone file during the trip and brought in with Import from phone), and "Work out the day": the selected model
 // reads the entry against what was planned and writes the day as it really went (server/trip/journal.ts), with the
 // expenses it mentions for you to add to Costs. The plan stays as it was; the itinerary's Planned / Actual switch
-// shows either. Days without an entry stay as planned.
-import type { Day } from "../../../shared/types";
-import { type ActualDay, type FoundExpense, actualDays, mergeJournal } from "../../../shared/journal";
+// shows either. Days without an entry went as planned (once their date has come), and any day can be changed by hand
+// under Actual.
+import type { Day, ItineraryItem } from "../../../shared/types";
+import { type ActualDay, type FoundExpense, actualDays, dayHasCome, handDay, mergeJournal } from "../../../shared/journal";
 import { type Expense, expenseId, mergeFromPhone } from "../../../shared/expenses";
 import { closeOnBackdrop, esc, toast } from "../core/dom";
-import { dayColor, fmtDate } from "../core/format";
+import { dayColor, fmtDate, todayIso } from "../core/format";
 import { icon } from "../core/icons";
 import { streamRequest } from "../core/progress";
 import { save, session, state } from "../core/state";
@@ -48,6 +49,8 @@ function setEntry(date: string, text: string) {
 async function workOut(d: Day) {
   const e = entry(d.date);
   if (!e?.text.trim() || busy.has(d.date)) return;
+  // A day changed by hand: working it out from the entry again would replace those changes.
+  if (state.actual?.[d.date]?.byHand && !(await askConfirm({ title: "Work it out again?", text: `You changed ${fmtDate(d.date)} by hand. Working it out from your journal entry replaces those changes.`, ok: "Work it out again" }))) return;
   const abort = new AbortController();
   busy.set(d.date, { status: "Starting…", abort });
   draw();
@@ -119,7 +122,7 @@ function actualBlock(a: ActualDay, date: string, ro: boolean) {
   const cur = state.currency;
   const ex = a.expenses || [];
   return `<div class="jr-actual">
-    <div class="jr-actual-head"><b>${icon("check")} ${esc(a.title)}</b>${stale(date) ? `<span class="jr-stale">${icon("warn")} the entry changed since: work it out again</span>` : ""}</div>
+    <div class="jr-actual-head"><b>${icon("check")} ${esc(a.title)}</b>${a.byHand ? `<span class="hint">changed by hand</span>` : ""}${stale(date) ? `<span class="jr-stale">${icon("warn")} the entry changed since: work it out again</span>` : ""}</div>
     ${a.notes ? `<p class="hint">${esc(a.notes)}</p>` : ""}
     <ul class="jr-stops">${a.items.map((x, i) => stopRow(x, cur, !!a.kept?.includes(i))).join("")}</ul>
     ${a.unclear?.length ? `<p class="hint jr-unclear">${icon("info")} Left open: ${esc(a.unclear.join("; "))}</p>` : ""}
@@ -198,22 +201,108 @@ export function openJournal() {
 export function actualSwitchHtml() {
   const n = Object.keys(state.actual || {}).filter((date) => days().some((d) => d.date === date)).length;
   return `<div class="actual-switch"><div class="segs"><button type="button" class="seg${session.showActual ? "" : " on"}" data-actual="0">Planned</button><button type="button" class="seg${session.showActual ? " on" : ""}" data-actual="1">Actual</button></div>
-    <span class="hint">${!session.showActual ? "The plan. Actual shows the trip as it really went, from your journal."
-      : n ? `As it really went, from your journal: ${n} of ${days().length} days; the others as planned. To change it, edit the journal.`
-      : "No day has been worked out yet, so these are the days as planned. Write what you really did in the journal and work out the day: it shows here."}</span></div>`;
+    <span class="hint">${!session.showActual ? "The plan. Actual shows the trip as it really went: the plan, except where your journal or your own edits say otherwise."
+      : `The trip as it went: the plan, except ${n ? `the ${n} day${n === 1 ? "" : "s"} your journal or your edits changed` : "where your journal or your edits change it"}. Edit a day here, or write it in the journal and work it out.`}</span></div>`;
 }
 
-/** The trip as it really went, to read (not to edit: that's the journal): each day's actual version, or the planned
- *  day marked as such. */
+/** The day being changed by hand under Actual (by date): a copy of its stops until Save. */
+let editing: { date: string; title: string; items: ItineraryItem[] } | null = null;
+
+/** The trip as it really went: each day's actual version, else the planned day, which counts as gone as planned once
+ *  its date has come (the days still to come are only the plan). Each can be changed by hand. */
 export function actualDaysHtml(cur: string) {
+  const today = todayIso(), ro = isReadOnly();
   return actualDays(days(), state.actual).map((d, i) => {
-    const real = !!state.actual?.[d.date], a = d as Partial<ActualDay> & Day;
-    return `<div class="day actual-day${real ? "" : " as-planned"}" id="day-${i}" data-i="${i}" data-date="${esc(d.date)}" style="--c:${dayColor(i)}">
-      <div class="day-head"><h4><span class="date">Day ${i + 1} · ${esc(fmtDate(d.date) || d.date)}</span>${esc(d.title || "")}</h4>
-        <span class="right"><span class="actual-tag${real ? " real" : ""}">${real ? `${icon("check")} as it went` : "as planned"}</span>${d.estimatedCost ? `<span class="budget-pill">${esc(shown(d.estimatedCost, cur))}</span>` : ""}</span></div>
-      ${d.notes ? `<p class="day-notes">${esc(d.notes)}</p>` : ""}
-      <ul class="jr-stops">${d.items.map((x, k) => stopRow(x, cur, real && !!a.kept?.includes(k), real ? d.city : undefined)).join("")}</ul>
-      ${real && a.unclear?.length ? `<p class="hint jr-unclear">${icon("info")} Left open: ${esc(a.unclear.join("; "))}</p>` : ""}
+    const real = !!state.actual?.[d.date], come = real || dayHasCome(d.date, today), a = d as Partial<ActualDay> & Day;
+    const tag = real ? `${icon("check")} ${a.byHand ? "changed by hand" : "as it went"}` : come ? `${icon("check")} went as planned` : "still to come";
+    const head = `<div class="day-head"><h4><span class="date">Day ${i + 1} · ${esc(fmtDate(d.date) || d.date)}</span>${esc(d.title || "")}</h4>
+        <span class="right"><span class="actual-tag${real ? " real" : come ? " planned" : ""}">${tag}</span>${d.estimatedCost ? `<span class="budget-pill">${esc(shown(d.estimatedCost, cur))}</span>` : ""}${ro || editing?.date === d.date ? "" : `<button type="button" class="icon-btn" data-act-edit="${esc(d.date)}" title="Change this day as it went: its stops, times and costs (the plan stays as it is)">${icon("pencil")}</button>`}</span></div>`;
+    return `<div class="day actual-day${come ? "" : " as-planned"}" id="day-${i}" data-i="${i}" data-date="${esc(d.date)}" style="--c:${dayColor(i)}">
+      ${head}
+      ${editing?.date === d.date ? editHtml(real) : `${d.notes ? `<p class="day-notes">${esc(d.notes)}</p>` : ""}
+      <ul class="jr-stops">${d.items.map((x, k) => stopRow(x, cur, real && !!a.kept?.includes(k), come ? d.city : undefined)).join("")}</ul>
+      ${real && a.unclear?.length ? `<p class="hint jr-unclear">${icon("info")} Left open: ${esc(a.unclear.join("; "))}</p>` : ""}`}
     </div>`;
   }).join("");
+}
+
+/** The day's stops to change: time, name, what it cost, what happened; remove one or add one. */
+function editHtml(real: boolean) {
+  const e = editing!;
+  return `<div class="act-edit">
+    <label class="act-title"><span class="hint">Title</span><input data-act-title value="${esc(e.title)}" placeholder="What the day was"></label>
+    ${e.items.map((x, k) => `<div class="act-row" data-act-row="${k}">
+      <input type="time" data-act-f="time" value="${esc(/^\d{1,2}:\d{2}/.test(x.time || "") ? x.time.slice(0, 5).padStart(5, "0") : "")}" aria-label="Time">
+      <div class="act-what"><input data-act-f="place" value="${esc(x.place)}" placeholder="Where" aria-label="Where">
+        <input data-act-f="description" value="${esc(x.description || "")}" placeholder="What happened (optional)" aria-label="What happened"></div>
+      <input type="number" min="0" step="0.01" data-act-f="cost" value="${x.cost ? esc(x.cost) : ""}" placeholder="Cost" aria-label="${esc(`Cost (${state.currency || ""} for the group)`)}" title="${esc(`What it cost (${state.currency || ""}, for the group)`)}">
+      <button type="button" class="icon-btn" data-act-del="${k}" title="Didn't happen: take it out">${icon("trash")}</button>
+    </div>`).join("") || `<p class="hint">No stops: the day as an empty one.</p>`}
+    <button type="button" class="link-btn act-add" data-act-add>${icon("plus")} Add a stop</button>
+    <div class="act-acts">${real ? `<button type="button" class="link-btn" data-act-reset title="Forget how it went: the day goes back to the plan (the journal entry stays)">${icon("undo")} Back to the plan</button>` : ""}<span class="se-gap"></span>
+      <button type="button" class="btn" data-act-cancel>Cancel</button><button type="button" class="btn solid" data-act-save>Save</button></div>
+  </div>`;
+}
+
+/** The Actual view's buttons: Edit on a day, and the editor's own. */
+export function wireActual(root: HTMLElement) {
+  const planned = (date: string) => days().find((d) => d.date === date);
+  for (const b of root.querySelectorAll<HTMLButtonElement>("[data-act-edit]")) b.onclick = () => {
+    const date = b.dataset.actEdit!, d = state.actual?.[date] || planned(date);
+    if (!d) return;
+    editing = { date, title: d.title || "", items: d.items.map((x) => ({ ...x })) };
+    redraw();
+    root.querySelector<HTMLInputElement>(`.act-edit [data-act-row] [data-act-f="place"]`)?.focus({ preventScroll: true });
+  };
+  const box = root.querySelector<HTMLElement>(".act-edit");
+  if (!box || !editing) return;
+  const e = editing;
+  // Kept as they type, so adding or removing a row keeps what's been typed in the others.
+  box.querySelector<HTMLInputElement>("[data-act-title]")!.oninput = (ev) => { e.title = (ev.target as HTMLInputElement).value; };
+  for (const row of box.querySelectorAll<HTMLElement>("[data-act-row]")) {
+    const x = e.items[+row.dataset.actRow!];
+    for (const inp of row.querySelectorAll<HTMLInputElement>("[data-act-f]")) inp.oninput = () => {
+      const f = inp.dataset.actF!, v = inp.value;
+      if (f === "cost") { if (v === "") delete x.cost; else x.cost = Math.max(0, Number(v) || 0); }
+      else if (f === "time") x.time = v;
+      else if (f === "place") x.place = v;
+      else x.description = v;
+    };
+  }
+  for (const b of box.querySelectorAll<HTMLButtonElement>("[data-act-del]")) b.onclick = () => { e.items.splice(+b.dataset.actDel!, 1); redraw(); };
+  box.querySelector<HTMLButtonElement>("[data-act-add]")!.onclick = () => {
+    const mins = e.items.map((x) => /^(\d{1,2}):(\d{2})/.exec(x.time || "")).filter((m): m is RegExpExecArray => !!m).map((m) => +m[1] * 60 + +m[2]);
+    const t = mins.length ? Math.min(23 * 60, Math.max(...mins) + 60) : 9 * 60;
+    e.items.push({ time: `${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`, place: "", description: "", kind: "other" });
+    redraw();
+    root.querySelector<HTMLInputElement>(`.act-edit [data-act-row="${e.items.length - 1}"] [data-act-f="place"]`)?.focus();
+  };
+  box.querySelector<HTMLButtonElement>("[data-act-cancel]")!.onclick = () => { editing = null; redraw(); };
+  box.querySelector<HTMLButtonElement>("[data-act-reset]")?.addEventListener("click", async () => {
+    if (!(await askConfirm({ title: "Back to the plan?", text: `${fmtDate(e.date)} goes back to showing the day as planned. Your journal entry stays${state.actual?.[e.date]?.added ? ", and so do the expenses already added to Costs" : ""}.`, ok: "Back to the plan" }))) return;
+    const actual = { ...(state.actual || {}) };
+    delete actual[e.date];
+    state.actual = Object.keys(actual).length ? actual : undefined;
+    editing = null;
+    save(); redraw();
+  });
+  box.querySelector<HTMLButtonElement>("[data-act-save]")!.onclick = () => {
+    const plan = planned(e.date);
+    if (!plan) { editing = null; redraw(); return; }
+    // (A stop left without a name is dropped; the rest in the order of their times, those without one where they were.)
+    const items = e.items.map((x) => ({ ...x, place: x.place.trim(), time: (x.time || "").slice(0, 5) })).filter((x) => x.place);
+    const at = (x: ItineraryItem) => (/^\d{2}:\d{2}$/.test(x.time) ? x.time : null);
+    items.sort((p, q) => { const a = at(p), b = at(q); return a && b ? a.localeCompare(b) : 0; });
+    const base = state.actual?.[e.date] || plan;
+    const day = handDay(base, items, plan.items, e.title, entry(e.date)?.at ?? state.actual?.[e.date]?.from ?? 0);
+    state.actual = { ...(state.actual || {}), [e.date]: day };
+    editing = null;
+    save(); redraw(); draw();
+    toast(`Saved ${fmtDate(e.date)} as it went`);
+  };
+  // Enter in a field saves, Escape leaves it as it was.
+  box.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && (ev.target as HTMLElement).tagName === "INPUT") { ev.preventDefault(); box.querySelector<HTMLButtonElement>("[data-act-save]")!.click(); }
+    if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); editing = null; redraw(); }
+  });
 }

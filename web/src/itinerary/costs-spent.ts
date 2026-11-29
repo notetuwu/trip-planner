@@ -336,14 +336,14 @@ export function oweHtml() {
     ${names.map((n) => {
       // Their part of each expense they're in: their even share, plus the shares they covered, or nothing when covered.
       const mine = spent.map((e) => { const v = inTrip(e, cur, fx) || 0; return { e, v, part: costShares(e, v, names)[n] }; }).filter((x) => x.part !== undefined);
-      return `<details class="cb-day cx-share" data-share="${esc(n)}"${openShares.has(n) ? " open" : ""}><summary><span class="cb-date"><b>${esc(n)}</b></span><span class="cb-city hint">${mine.length} expense${mine.length === 1 ? "" : "s"}</span><span></span><span class="num">${shown(sum.share[n] || 0, cur)}</span></summary>
+      return `<details class="cb-day cx-shares" data-share-of="${esc(n)}"${openShares.has(n) ? " open" : ""}><summary><span class="cb-date"><b>${esc(n)}</b></span><span class="cb-city hint">${mine.length} expense${mine.length === 1 ? "" : "s"}</span><span></span><span class="num">${shown(sum.share[n] || 0, cur)}</span></summary>
         <table class="cb-table">${mine.map(({ e, v, part }) => {
           const k = (e.split?.length ? e.split : names).length, cov = coveredBy(e, names);
           const why = ownBy(e, names).includes(n) ? "paid their own" : backBy(e, names).includes(n) ? `paid ${esc(e.paidBy!)} back` : cov.includes(n) ? `covered by ${esc(e.paidBy!)}` : e.paidBy === n && cov.length ? `paid it · covers ${esc(cov.join(", "))}` : e.paidBy === n ? "paid it" : e.paidBy ? `${esc(e.paidBy)} paid` : "";
           const st = standOf(e, n, names), id = (e as Row).id;
           const act = ro() ? "" : st === "owes" && e.paidBy ? `<button type="button" class="link-btn" data-back="${esc(id)}" data-who="${esc(n)}" title="${esc(`${n} already paid ${e.paidBy} back for this`)}">${icon("check")} Paid back</button>`
             : st === "back" ? `<button type="button" class="link-btn muted" data-unback="${esc(id)}" data-who="${esc(n)}" title="Not paid back after all">Undo</button>` : "";
-          return `<tr${st === "back" ? ` class="cx-done"` : ""}><td class="muted">${esc(fmtDate(e.date))}</td><td>${esc(e.what)}${k > 1 ? ` <span class="muted">· ${shown(v, cur)} for ${k}</span>` : ""}</td><td class="muted">${why}</td><td class="num">${cov.includes(n) ? "—" : shown(part!, cur)}</td><td class="cx-share-act">${act}</td></tr>`;
+          return `<tr${st === "back" ? ` class="cx-done"` : ""}><td class="muted cx-share-date">${esc(fmtDate(e.date))}</td><td>${esc(e.what)}${k > 1 ? ` <span class="muted">· ${shown(v, cur)} for ${k}</span>` : ""}</td><td class="muted">${why}</td><td class="num">${cov.includes(n) ? "—" : shown(part!, cur)}</td><td class="cx-share-act">${act}</td></tr>`;
         }).join("")}</table>
       </details>`;
     }).join("")}
@@ -365,7 +365,7 @@ export function wireOwe(root: HTMLElement) {
     root.querySelector<HTMLElement>(`[data-part-of="${el.dataset.settleAmt}"]`)!.hidden = !(p && v > 0 && v < p.amount);
   };
   // Open shares stay open.
-  for (const d of $$<HTMLDetailsElement>("[data-share]", root)) d.ontoggle = () => { if (d.open) openShares.add(d.dataset.share!); else openShares.delete(d.dataset.share!); };
+  for (const d of $$<HTMLDetailsElement>("[data-share-of]", root)) d.ontoggle = () => { if (d.open) openShares.add(d.dataset.shareOf!); else openShares.delete(d.dataset.shareOf!); };
   // One thing ticked off as paid back (or not after all).
   const setBack = (id: string, n: string, on: boolean) => {
     const e = state.expenses?.[id];

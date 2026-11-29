@@ -29,6 +29,21 @@ export interface ActualDay extends Day {
   added?: boolean;
   /** Which of its stops (by index) are the plan's own, kept as planned because the entry didn't say otherwise. */
   kept?: number[];
+  /** Changed by hand since (working it out again from the journal would replace that). */
+  byHand?: boolean;
+}
+
+/** A day the trip has reached (today or before): without an actual version of its own it went as planned. */
+export const dayHasCome = (date: string, today: string) => date <= today;
+
+/** A day as edited by hand, from the stops they kept, changed or added: its total follows the costs, and a stop still
+ *  the same as one of the plan's counts as kept as planned. */
+export function handDay(base: ActualDay | (Day & { from?: number }), items: ItineraryItem[], planned: ItineraryItem[], title: string, from: number): ActualDay {
+  const same = (x: ItineraryItem) => planned.some((p) => p.place === x.place && (p.time || "") === (x.time || "") && (p.description || "") === (x.description || "") && (Number(p.cost) || 0) === (Number(x.cost) || 0));
+  const kept = items.map((x, i) => (same(x) ? i : -1)).filter((i) => i >= 0);
+  const { kept: _k, ...rest } = base as ActualDay;
+  return { ...rest, title: title.trim() || base.title, items, from, byHand: true,
+    estimatedCost: items.reduce((n, x) => n + (Number(x.cost) || 0), 0), ...(kept.length ? { kept } : {}) };
 }
 export type Actual = Record<string, ActualDay>;
 

@@ -1315,7 +1315,10 @@ test("the Costs window: estimates changed in place, what was paid and by whom, o
   await page.waitFor(`!!document.querySelector("[data-settle]")`, 3000, "the payment to settle");
   assert.match(await page.eval(`document.querySelector(".cx-pay li").textContent`), /Mia.*Tom/);
   assert.equal(await page.eval(`document.querySelector("[data-settle-amt]").value`), "16.00");
-  if (process.env.E2E_SHOTS) await page.screenshot(`${process.env.E2E_SHOTS}/costs-owe.png`, "#costsDialog");
+  // A person's share opened is as wide as the balances above it (not squeezed by the split box's styles).
+  await page.eval(`document.querySelector('[data-share-of="Mia"]').open = true`);
+  assert.ok(await page.eval(`(() => { const d = document.querySelector('[data-share-of="Mia"]'), b = document.querySelector(".cx-bal"); return d.getBoundingClientRect().width >= b.getBoundingClientRect().width - 1; })()`), "the share list fills the window");
+  if (process.env.E2E_SHOTS) { await page.eval(`document.querySelector('[data-share-of="Mia"]').scrollIntoView({ block: "center" })`); await page.screenshot(`${process.env.E2E_SHOTS}/costs-owe.png`, "#costsDialog"); }
   // Part of it first (6 of 16): 10 stays open; then the rest.
   await page.eval(`(() => { const i = document.querySelector("[data-settle-amt]"); i.value = "6"; i.dispatchEvent(new Event("input")); document.querySelector("[data-settle]").click(); })()`);
   await page.waitFor(`/10\.00/.test(document.querySelector(".cx-pay li")?.textContent || "") || document.querySelector("[data-settle-amt]")?.value === "10.00"`, 3000, "10 left to pay");
@@ -1928,6 +1931,48 @@ test("the journal: written in the phone file (travelers named and parts set ther
   await page.eval(`document.querySelector('[data-actual="1"]').click()`);
   await page.waitFor(`!!document.querySelector(".actual-day .actual-tag.real")`, 3000, "the actual day");
   assert.match(await page.eval(`document.querySelector(".actual-day").textContent`), /Market day[\s\S]*Lunch at the market/);
+  await page.eval(`document.querySelector('[data-actual="0"]').click()`);
+  await page.waitFor(`!!document.querySelector('.item[data-k="0-0"]')`, 3000, "the plan again");
+});
+
+test("Actual: a day that has come went as planned, one still to come is only the plan, and a day changed by hand", async () => {
+  await trip(PADUA_MILANO);
+  const past = await page.eval(`(() => { const d = new Date(); d.setDate(d.getDate() - 1); return d.toLocaleDateString("sv"); })()`);
+  await page.eval(`planner.applyState({ ...planner.state(), journal: undefined, actual: undefined, itinerary: { summary: "", totalEstimatedCost: 0, days: [
+    day("${past}", "Padua", [stop("10:00", "Cappella degli Scrovegni", { kind: "sight", cost: 15 }), stop("13:00", "Lunch", { kind: "meal" })]),
+    day("2099-09-15", "Padua", [stop("10:00", "Palazzo della Ragione", { kind: "sight" })]) ] } })`);
+  await page.waitFor(`document.querySelectorAll("#output .item").length === 3`, 10000, "the plan");
+  await page.eval(`document.querySelector('[data-actual="1"]').click()`);
+  await page.waitFor(`document.querySelectorAll("#output .actual-day").length === 2`, 5000, "the days as they went");
+  // The day gone by counts as it went (its places can be rated); the one to come is only the plan.
+  assert.deepEqual(await page.eval(`[document.querySelector("#day-0").classList.contains("as-planned"), document.querySelector("#day-0 .actual-tag").textContent.trim(), document.querySelectorAll("#day-0 [data-thumbs]").length,
+    document.querySelector("#day-1").classList.contains("as-planned"), document.querySelector("#day-1 .actual-tag").textContent.trim(), document.querySelectorAll("#day-1 [data-thumbs]").length]`),
+    [false, "went as planned", 1, true, "still to come", 0]);
+  // Changed by hand: lunch was somewhere else and cost 24, and a stop was added; the plan stays as it was.
+  await page.eval(`document.querySelector('[data-act-edit="${past}"]').click()`);
+  await page.waitFor(`document.querySelectorAll(".act-edit [data-act-row]").length === 2`, 3000, "the day's editor");
+  const type = (sel, v) => page.eval(`(() => { const i = document.querySelector(${JSON.stringify(sel)}); i.value = ${JSON.stringify(v)}; i.dispatchEvent(new Event("input")); })()`);
+  await type('[data-act-row="1"] [data-act-f="place"]', "Caffè Pedrocchi");
+  await type('[data-act-row="1"] [data-act-f="cost"]', "24");
+  await page.eval(`document.querySelector("[data-act-add]").click()`);
+  await page.waitFor(`document.querySelectorAll(".act-edit [data-act-row]").length === 3`, 3000, "the new row");
+  assert.equal(await page.eval(`document.querySelector('[data-act-row="1"] [data-act-f="place"]').value`), "Caffè Pedrocchi", "what was typed stays");
+  await type('[data-act-row="2"] [data-act-f="place"]', "Prato della Valle");
+  await type('[data-act-row="2"] [data-act-f="time"]', "16:00");
+  if (process.env.E2E_SHOTS) await page.screenshot(`${process.env.E2E_SHOTS}/actual-edit.png`, "#day-0");
+  await page.eval(`document.querySelector("[data-act-save]").click()`);
+  await page.waitFor(`!!planner.state().actual?.["${past}"]`, 3000, "the day as it went");
+  assert.deepEqual(await page.eval(`(({ items, byHand, kept, estimatedCost }) => ({ places: items.map((x) => x.place), byHand, kept, estimatedCost }))(planner.state().actual["${past}"])`),
+    { places: ["Cappella degli Scrovegni", "Caffè Pedrocchi", "Prato della Valle"], byHand: true, kept: [0], estimatedCost: 39 });
+  assert.equal(await page.eval(`planner.state().itinerary.days[0].items[1].place`), "Lunch", "the plan is untouched");
+  await page.waitFor(`/changed by hand/.test(document.querySelector("#day-0 .actual-tag")?.textContent || "")`, 3000, "marked as changed by hand");
+  // Back to the plan (asked first).
+  await page.eval(`document.querySelector('[data-act-edit="${past}"]').click()`);
+  await page.waitFor(`!!document.querySelector("[data-act-reset]")`, 3000, "Back to the plan");
+  await page.eval(`document.querySelector("[data-act-reset]").click()`);
+  await page.waitFor(`!!document.querySelector(".ask-dialog[open] button[type=submit]")`, 3000, "the question");
+  await page.eval(`document.querySelector(".ask-dialog[open] button[type=submit]").click()`);
+  await page.waitFor(`!planner.state().actual`, 3000, "the day as planned again");
   await page.eval(`document.querySelector('[data-actual="0"]').click()`);
   await page.waitFor(`!!document.querySelector('.item[data-k="0-0"]')`, 3000, "the plan again");
 });

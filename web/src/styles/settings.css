@@ -1538,8 +1538,9 @@ button.edit-chip:hover { color: var(--text); }
 .cx-pay-amt input { width: auto; field-sizing: content; min-width: 3ch; max-width: 120px; height: 100%; border: 0 !important; background: transparent !important; box-shadow: none !important; outline: 0; padding: 0 0 0 2px; text-align: left; font: inherit; color: inherit; font-variant-numeric: tabular-nums; -moz-appearance: textfield; }
 .cx-pay-amt input::-webkit-inner-spin-button, .cx-pay-amt input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 /* Each person's share: a line already paid back, and its button. */
-.cx-share .cb-table tr.cx-done td:not(.cx-share-act) { color: var(--muted); }
-.cx-share .cb-table tr.cx-done .num { text-decoration: line-through; }
+.cx-shares .cb-table tr.cx-done td:not(.cx-share-act) { color: var(--muted); }
+.cx-shares .cb-table tr.cx-done .num { text-decoration: line-through; }
+.cx-share-date { white-space: nowrap; }
 .cx-share-act { width: 100px; text-align: right; white-space: nowrap; }
 .cx-share-act .link-btn { display: inline-flex; align-items: center; gap: 4px; padding: 0; font-size: 12px; }
 .cx-share-act .link-btn svg { width: 12px; height: 12px; }
