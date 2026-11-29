@@ -28,7 +28,6 @@ isn't running, so anything meant for the trip itself goes into the phone file (t
       browser for one or several accounts): sign-ins with your own Google client, off unless connected.
 
 ## Later
-- [ ] **Group voting.** Everyone marks saved places as want / fine / skip, and the planner weighs the votes.
 - [x] **Trip journal.** A note per day next to its photos, exported as a page or PDF after the trip (building on
       Preview).
 - [ ] **Rain plan.** When the forecast turns bad for a day with outdoor stops, offer to swap it with an indoor day

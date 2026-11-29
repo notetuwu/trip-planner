@@ -17,5 +17,6 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
-      # Browser tests of the main flows (headless Chrome, which the runner has installed)
-      - run: npm run e2e
+      # Browser tests of the main flows (headless Chrome, which the runner has installed). Each failure is also an
+      # annotation (tests/e2e/gh-annotate.mjs): shown on the run's page and readable without signing in.
+      - run: node --test --test-concurrency=1 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./tests/e2e/gh-annotate.mjs --test-reporter-destination=stdout tests/e2e/app.e2e.mjs

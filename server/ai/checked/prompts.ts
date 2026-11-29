@@ -106,7 +106,9 @@ export function frameLine(f: Frame) {
   const trips = f.dayTrips.length ? `\n   day trips planned from here (one full day each, from this stay only): ${f.dayTrips.map(tripLine).join("; ")}` : "";
   const hol = f.holidays.length ? `\n   public holiday: ${f.holidays.join("; ")}` : "";
   const light = f.daylight ? `\n   daylight: ${f.daylight}` : "";
-  return `- ${head}${legs}${warn}${trips}${hol}${light}`;
+  // The first day they arrive: when their requests say when (landing, checking in by 4 pm), nothing goes before that.
+  const arrive = f.first ? "\n   first day of the trip: they arrive today. When their requests say when they arrive or check in, plan nothing before then (a short walk near the hotel after checking in is plenty); otherwise start no earlier than usual." : "";
+  return `- ${head}${arrive}${legs}${warn}${trips}${hol}${light}`;
 }
 
 const poi = (p: NearbyPlace) => `- ${p.name} (${[p.kind, ...p.extras, ...(p.hours ? [`hours ${p.hours}`] : [])].join("; ")})`;

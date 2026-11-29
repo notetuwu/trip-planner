@@ -434,9 +434,10 @@ function checkDay(d: Day, f: Frame, fi: number, ctx: CheckContext): Issue[] {
     const timed = d.items.map((x, i) => ({ x, i, t: minutes(x.time) })).filter(({ x, t }) => !Number.isNaN(t) && !doers(x));
     const idle = ctx.pace === "relaxed" ? 240 : 180;
     const firstReal = timed.find(({ x }) => !isHotelStop(x) && !/^breakfast\b/i.test(x.place));
-    // (Late by their own clock: an hour and a half after the time they said their days start, 11:15 at the earliest.)
+    // (Late by their own clock: an hour and a half after the time they said their days start, 11:15 at the earliest.
+    // Not on the trip's first day: they arrive then, often in the afternoon, as their requests may say.)
     const wanted = minutes(ctx.dayStart || ""), lateFrom = Math.max(11 * 60 + 15, Number.isNaN(wanted) ? 0 : wanted + 90);
-    if (firstReal && firstReal.t >= lateFrom && !last) add("late-start", "repair", `The day's first stop is "${firstReal.x.place}" at ${firstReal.x.time}: the morning is empty. Start about ${Number.isNaN(wanted) ? "09:00-09:30" : ctx.dayStart} with a real sight or activity in or near ${short(base?.city || "town")} not used on other days, and keep the rest.`, firstReal.i);
+    if (firstReal && firstReal.t >= lateFrom && !last && !f.first) add("late-start", "repair", `The day's first stop is "${firstReal.x.place}" at ${firstReal.x.time}: the morning is empty. Start about ${Number.isNaN(wanted) ? "09:00-09:30" : ctx.dayStart} with a real sight or activity in or near ${short(base?.city || "town")} not used on other days, and keep the rest.`, firstReal.i);
     for (let k = 1; k < timed.length; k++) {
       const a = timed[k - 1], b = timed[k];
       const end = a.t + lengthOf(a.x);

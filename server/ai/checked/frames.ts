@@ -46,6 +46,8 @@ export interface Frame {
   /** Official holidays in the country (and region) they're in that day. */
   holidays: string[];
   daylight?: string;
+  /** The trip's first day: they arrive (from home, a flight), so its morning may well be empty. */
+  first?: boolean;
   /** Country codes they're in that day. */
   countries: string[];
 }
@@ -87,7 +89,7 @@ function wayStops(trip: Trip, places: Place[]) {
 export function buildFrames(trip: Trip, places: Place[]): Frame[] {
   const stops = wayStops(trip, places);
   const dates = tripDates(trip);
-  return dates.map((date) => {
+  return dates.map((date, di) => {
     const legs: Leg[] = [];
     trip.stays.forEach((s, i) => {
       if (i === 0 || s.start !== date) return;
@@ -108,7 +110,7 @@ export function buildFrames(trip: Trip, places: Place[]): Frame[] {
       date, weekday: weekdayOf(date), kind: full ? "full" : "travel",
       sleep: stay ? { idx: si, city: stay.city, hotel: stay.hotel || undefined } : null,
       legs, dayTrips: full ? (stay!.dayTrips || []).map((t) => t.place).filter(Boolean) : [],
-      holidays, daylight: si >= 0 ? trip.daylight?.[si] : undefined, countries,
+      holidays, daylight: si >= 0 ? trip.daylight?.[si] : undefined, countries, ...(di === 0 ? { first: true } : {}),
     } satisfies Frame;
   });
 }

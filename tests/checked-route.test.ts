@@ -12,6 +12,7 @@ import { type CheckContext, orderByRoute, shiftTimes, stayNotDrive, validatePlan
 import { eateries } from "../server/trip/nearby";
 import { NO_PREFS, softenMix } from "../server/trip/prefs";
 import { minutes } from "../server/ai/checked/text";
+import { frameLine } from "../server/ai/checked/prompts";
 import { ANNECY, CHAMONIX, GENOA, LYON, TURIN, fakeGeo, fakeRoute, fixturePlaces, fixtureTrip, goodPlan, stop } from "./fixtures/checked-trip";
 
 const ISOLA = { lat: 45.89, lng: 8.52 };
@@ -266,6 +267,11 @@ describe("days that go too far, to another stay's day trip, or sit empty", () =>
     expect(found.filter((x) => /late-start|idle-gap/.test(x.code)).every((x) => x.severity === "repair")).toBe(true);
     // Travelers whose days start at 11:30 are not late at 12:30.
     expect(codes(validatePlan(days, { ...(await ctxFor(days)), dayStart: "11:30" }), "2030-06-15")).not.toContain("late-start");
+    // The trip's first day isn't late at noon: they arrive then (their requests say when), and the prompt says so.
+    const arriving = await ctxFor(days);
+    arriving.frames = arriving.frames.map((f) => (f.date === "2030-06-15" ? { ...f, first: true } : f));
+    expect(codes(validatePlan(days, arriving), "2030-06-15")).not.toContain("late-start");
+    expect(frameLine(arriving.frames.find((f) => f.date === "2030-06-15")!)).toMatch(/first day of the trip: they arrive today/);
     // A long drive between two stops isn't empty time.
     const drive = goodPlan();
     drive[6].items.splice(3, 1);

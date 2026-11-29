@@ -915,16 +915,16 @@ test("Settings → Planning saves the options, and fix rounds take effect in the
   await page.waitFor(`document.querySelector('[data-tune="detail"][data-v="brief"]').classList.contains("on")`);
   await page.eval(`document.querySelector('[data-tune="fixRounds"][data-v="2"]').click()`);
   await page.waitFor(`document.querySelector('[data-tune="fixRounds"][data-v="2"]').classList.contains("on")`);
-  // The checked planner is the default; the legacy one can still be chosen.
-  assert.ok(await page.eval(`document.querySelector('[data-tune="planner"][data-v="checked"]').classList.contains("on")`), "checked by default");
-  await page.eval(`document.querySelector('[data-tune="planner"][data-v="legacy"]').click()`);
-  await page.waitFor(`document.querySelector('[data-tune="planner"][data-v="legacy"]').classList.contains("on")`);
+  // The standard planner (the whole trip in one request) is the default; the checked one can be chosen.
+  assert.ok(await page.eval(`document.querySelector('[data-tune="planner"][data-v="legacy"]').classList.contains("on")`), "standard by default");
+  await page.eval(`document.querySelector('[data-tune="planner"][data-v="checked"]').click()`);
+  await page.waitFor(`document.querySelector('[data-tune="planner"][data-v="checked"]').classList.contains("on")`);
   await page.eval(`(() => { const l = document.querySelector("#tuneLang"); l.value = "Deutsch"; l.dispatchEvent(new Event("change")); })()`);
   await page.sleep(400);
   const s = await page.eval(`fetch("/api/settings").then((r) => r.json())`);
-  assert.deepEqual([s.tune.detail, s.tune.fixRounds, s.tune.language, s.tune.planner], ["brief", 2, "Deutsch", "legacy"]);
+  assert.deepEqual([s.tune.detail, s.tune.fixRounds, s.tune.language, s.tune.planner], ["brief", 2, "Deutsch", "checked"]);
   // Back to the defaults for the other tests.
-  await page.eval(`fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tune: { detail: "normal", fixRounds: 1, language: "", planner: "checked" } }) })`);
+  await page.eval(`fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tune: { detail: "normal", fixRounds: 1, language: "", planner: "legacy" } }) })`);
   await page.eval(`document.querySelector("#settingsDialog").close()`);
 });
 
