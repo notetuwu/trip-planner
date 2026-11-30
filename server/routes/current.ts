@@ -13,6 +13,18 @@ function read() {
   return cache!;
 }
 
+/** A change made to a saved trip from outside the page (routes/money.ts): when that trip is the open one, the same
+ *  change goes into it with a new time stamp, so every window takes it (joined with its own changes, see the page's
+ *  core/sync.ts) rather than saving its older copy over it. */
+export function changeCurrent(saveName: string, change: (trip: any) => void) {
+  const c = read();
+  const state = c.state as { saveName?: string } | null;
+  if (!state || state.saveName !== saveName) return;
+  change(state);
+  cache = { at: Math.max(Date.now(), c.at + 1), state };
+  fs.writeFileSync(FILE, JSON.stringify(cache));
+}
+
 export async function handleCurrent(req: Req, res: Res) {
   if (req.method === "PUT") {
     const body = await readJson(req);

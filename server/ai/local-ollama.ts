@@ -5,7 +5,7 @@ import { keepAlive, readSettings } from "../settings";
 import { addDays } from "../config";
 import { jsonLoopGuard, loopGuard } from "./loop-guard";
 import { partialDays } from "./output";
-import { LOCAL_SCHEMA } from "./schema";
+import { localSchema } from "./schema";
 import type { OnEvent, Trip } from "./types";
 
 interface OllamaPlan { base: string; model: string; prompt: string; trip: Trip; abort: AbortSignal; onEvent: OnEvent; output: LocalOutput }
@@ -44,7 +44,7 @@ export async function planWithOllama({ base, model, prompt, trip, abort, onEvent
     const chat = (withThink: boolean) => fetch(`${base}/api/chat`, {
       method: "POST", signal,
       body: JSON.stringify({
-        model, stream: true, format: LOCAL_SCHEMA, ...(withThink ? { think: true } : canThink ? { think: false } : {}),
+        model, stream: true, format: localSchema(trip.whereAlways), ...(withThink ? { think: true } : canThink ? { think: false } : {}),
         messages: [{ role: "user", content: text }], options: { num_ctx: numCtx, temperature: t.temperature }, keep_alive: keepAlive(t.keepAlive),
       }),
     });

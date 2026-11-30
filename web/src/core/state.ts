@@ -76,6 +76,8 @@ export interface AppState {
   getAround?: "" | "transit" | "car" | "mixed";
   /** Famous sights, a mix, or hidden gems ("" a mix, unless the wishes say). */
   placeMix?: "" | "popular" | "mixed" | "hidden";
+  /** Meals close to where they are at that hour ("" or unset), or at a restaurant worth a ride across town. */
+  mealsWhere?: "" | "ride";
   model: string;
   interests: string;
   /** What they want to see ("the must-sees plus hidden gems"); the route planner fills it from its description. */

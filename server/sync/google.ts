@@ -19,6 +19,7 @@ import http from "node:http";
 import path from "node:path";
 import { ROOT, USER_AGENT, errMsg } from "../config";
 import { openInBrowser } from "../launcher";
+import { driveToken, forgetDriveToken, forgetGmailToken, gmailToken, lender, portal, portalSeen } from "../portal";
 import { readSettings } from "../settings";
 
 export const SYNC_DIR = path.join(ROOT, "sync");
@@ -119,6 +120,13 @@ function writeAuth(a: Auth | null) {
 
 let access: { token: string; until: number } | null = null;
 
+/** The portal whose Google account stands in for Drive (server/portal.ts): when nobody is signed in here, and a
+ *  portal the planner is open in lends the account connected there. A sign-in made in the planner itself always wins,
+ *  so on its own the planner works as ever. */
+function lent() { const a = readAuth(); return a && !a.expired ? null : lender(); }
+/** Drive is used with a portal's Google account, not a sign-in of the planner's own. */
+export const lentDrive = () => !!lent();
+
 // ---- Signing in ----------------------------------------------------------------------------------------------------------
 const b64url = (b: Buffer) => b.toString("base64url");
 let pending: { server: http.Server; timer: NodeJS.Timeout } | null = null;
@@ -140,6 +148,8 @@ const escHtml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)
 /** Starts signing in: opens Google's page in the default browser. Returns the page's address (shown as a link too, in
  *  case the browser doesn't open). */
 export async function startSignIn(gmail = false): Promise<string> {
+  // Inside a portal, Gmail accounts are connected there (and used from there).
+  if (gmail && portal()?.gmailShared) throw new Error(`Gmail accounts are connected in ${portal()!.name} while the planner is open inside it (its Settings → Accounts).`);
   const c = client();
   if (!c) throw new Error("Add your Google client ID and secret first (Settings → Accounts).");
   stopPending();
@@ -215,7 +225,9 @@ async function finishSignIn(c: { id: string; secret: string }, code: string, ver
 }
 
 async function revoke(t: string) {
-  if (!t) return;
+  // Withdrawing a sign-in at Google ends every sign-in that account made with the same sign-in ID. A portal the
+  // planner is used in usually signs in with this very ID, so while one is around the sign-in is only forgotten here.
+  if (!t || portalSeen()) return;
   await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(t)}`, { method: "POST", headers: { "User-Agent": USER_AGENT }, signal: AbortSignal.timeout(15000) }).catch(() => {});
 }
 
@@ -243,8 +255,8 @@ function writeGmail(accounts: GmailAuth[]) {
   fs.mkdirSync(SYNC_DIR, { recursive: true });
   fs.writeFileSync(GMAIL_FILE, JSON.stringify({ accounts }, null, 2), { mode: 0o600 });
 }
-/** The connected Gmail accounts (never their tokens). */
-export const gmailAccounts = () => readGmail().map((a) => ({ email: a.email, ...(a.expired ? { expired: true } : {}) }));
+/** The connected Gmail accounts (never their tokens). Inside a portal: the ones connected there (server/portal.ts). */
+export const gmailAccounts = () => (portal()?.gmailShared ? portal()!.gmail : null) || readGmail().map((a) => ({ email: a.email, ...(a.expired ? { expired: true } : {}) }));
 
 async function finishGmail(c: { id: string; secret: string }, code: string, verifier: string, redirect: string) {
   if (!code) throw new Error("Google sent no sign-in code.");
@@ -262,6 +274,7 @@ async function finishGmail(c: { id: string; secret: string }, code: string, veri
 
 /** Forgets one Gmail account (and tells Google to, unless it's the account Drive is signed in with). */
 export async function gmailSignOut(email: string) {
+  if (portal()?.gmailShared) throw new Error(`Gmail accounts are managed in ${portal()!.name} while the planner is open inside it.`);
   const all = readGmail(), a = all.find((x) => x.email === email);
   if (!a) return;
   gmailTokens.delete(email);
@@ -272,6 +285,15 @@ export async function gmailSignOut(email: string) {
 
 /** A read-only Gmail request for one of the connected accounts. */
 export async function gmailGet(email: string, url: string, again = true): Promise<Response> {
+  // Inside a portal the accounts are the portal's: read with a token it hands out, not with a sign-in kept here.
+  const shared = portal()?.gmailShared ? portal() : null;
+  if (shared) {
+    const a = shared.gmail.find((x) => x.email === email);
+    if (!a || a.expired) throw new SignedOut(a?.expired ? `Google signed ${email} out. Connect it again in ${shared.name}.` : `Connect Gmail in ${shared.name} first (its Settings → Accounts).`);
+    const res = await fetch(url, { headers: { Authorization: `Bearer ${await gmailToken(email)}`, "User-Agent": USER_AGENT }, signal: AbortSignal.timeout(60000) });
+    if (res.status === 401 && again) { forgetGmailToken(email); return gmailGet(email, url, false); }
+    return res;
+  }
   const a = readGmail().find((x) => x.email === email), c = client();
   if (!a || a.expired || !c) throw new SignedOut(a?.expired ? `Google signed ${email} out. Connect it again.` : "Connect Gmail first (Settings → Accounts → Google).");
   let t = gmailTokens.get(email);
@@ -292,6 +314,8 @@ export async function gmailGet(email: string, url: string, again = true): Promis
 export class SignedOut extends Error {}
 
 async function accessToken(): Promise<string> {
+  const from = lent();
+  if (from) return driveToken(from);
   if (access && access.until > Date.now() + 60_000) return access.token;
   const a = readAuth(), c = client();
   if (!a || a.expired) throw new SignedOut("Not signed in to Google.");
@@ -308,7 +332,9 @@ async function accessToken(): Promise<string> {
 
 /** Who is signed in ("" when nobody), and what the sign-in allows: Drive (sync, photos), Cloud (Gemini's limits). */
 export function account() {
-  const a = readAuth();
+  const a = readAuth(), from = lent();
+  // (A portal's account standing in: signed in as far as Drive goes; Gemini's limits need a sign-in made here.)
+  if (from?.drive) return { signedIn: true, expired: false, email: from.drive.email, name: `${from.name}'s Google account`, drive: true, cloud: false };
   return { signedIn: !!a && !a.expired, expired: !!a?.expired, email: a?.email || "", name: a?.name || "", drive: hasDrive(a), cloud: hasCloudAccess() };
 }
 
@@ -316,7 +342,7 @@ export function account() {
 export async function cloudGet(url: string, again = true): Promise<{ status: number; json: any }> {
   const t = await accessToken();
   const res = await fetch(url, { headers: { Authorization: `Bearer ${t}`, "User-Agent": USER_AGENT }, signal: AbortSignal.timeout(30000) });
-  if (res.status === 401 && again) { access = null; return cloudGet(url, false); }
+  if (res.status === 401 && again) { access = null; forgetDriveToken(); return cloudGet(url, false); }
   return { status: res.status, json: await res.json().catch(() => ({})) };
 }
 
@@ -335,7 +361,7 @@ function explain(status: number, body: any): string {
 export async function drive(url: string, init: RequestInit = {}, again = true): Promise<Response> {
   const t = await accessToken();
   const res = await fetch(url, { ...init, headers: { ...(init.headers as Record<string, string>), Authorization: `Bearer ${t}`, "User-Agent": USER_AGENT }, signal: AbortSignal.timeout(60000) });
-  if (res.status === 401 && again) { access = null; return drive(url, init, false); }
+  if (res.status === 401 && again) { access = null; forgetDriveToken(); return drive(url, init, false); }
   return res;
 }
 async function driveJson(url: string, init: RequestInit = {}): Promise<any> {
@@ -426,7 +452,7 @@ export async function browse(where: string): Promise<{ entries: DriveEntry[]; mo
 /** The signed-in account's access, for other Drive reads (the map's photos): null when nobody is signed in. */
 export async function bearer(): Promise<string | null> {
   // Signed in only for Gemini's limits (no Drive): photos then use the API key instead.
-  if (!client() || !account().signedIn || !account().drive) return null;
+  if ((!client() && !lent()) || !account().signedIn || !account().drive) return null;
   try { return await accessToken(); } catch { return null; }
 }
 

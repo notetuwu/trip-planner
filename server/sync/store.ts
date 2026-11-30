@@ -51,4 +51,4 @@ export function me(): { id: string; name: string; ids: string[] } {
   return { ...main, ids: [...new Set(ids)] };
 }
 /** Whether Drive can be used now. */
-export const driveReady = () => !!g.client() && g.account().signedIn && g.account().drive !== false;
+export const driveReady = () => (!!g.client() || g.lentDrive()) && g.account().signedIn && g.account().drive !== false;

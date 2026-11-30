@@ -48,4 +48,13 @@ describe("on the way of a day trip", () => {
     const r = routeFor({ lat: 35.0116, lng: 135.7681 }, [osaka, hakone]); // Kyoto
     expect(r.onTrip).toBe(false);
   });
+  it("doesn't make a place a stop on a leg by train by itself: the ticket goes from A to B", () => {
+    const between = { lat: 35.0102, lng: 135.7413 };
+    expect(routeFor(between, [{ ...osaka, trips: [] }, hakone]).onWay).toBe(true);
+    const r = routeFor(between, [{ ...osaka, trips: [] }, { ...hakone, travel: "train" }]);
+    expect(r.onWay).toBe(false);
+    expect(routeNote(r)).toBe("");
+    // (Chosen by the travelers themselves, it still is.)
+    expect(routeNote({ ...r, how: "way" })).toContain("stop on the way between Osaka and Hakone");
+  });
 });

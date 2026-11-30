@@ -37,7 +37,8 @@ export interface Frame {
   /** A day with travel between stays, or a full day at one stay. */
   kind: "travel" | "full";
   /** The stay they sleep at that night; null on the last day. */
-  sleep: { idx: number; city: string; hotel?: string } | null;
+  /** `where`: where the hotel is when that's away from the middle of town ("about 9 km south-west of the middle of Lakeside, by the old pier"). */
+  sleep: { idx: number; city: string; hotel?: string; where?: string } | null;
   legs: Leg[];
   /** Day trips the travelers planned from this stay (only offered on full days). */
   dayTrips: string[];
@@ -72,7 +73,9 @@ export function tripDates(trip: Trip) {
 }
 
 /** Saved must-sees that are stops on the way between two stays (the travelers chose "on the way", or the route
- *  check found them right on it), by the index of the stay the leg arrives at. */
+ *  check found them right on it), by the index of the stay the leg arrives at. Near the line of a train, flight or
+ *  ferry is not on the way (nobody gets off the train with the luggage for a shop): such a place is a stop on the way
+ *  only when they chose so; otherwise the outline puts it on the day that suits it (a day trip to that town). */
 function wayStops(trip: Trip, places: Place[]) {
   const out = new Map<number, WayStop[]>();
   for (const title of trip.mustSee || []) {
@@ -80,6 +83,7 @@ function wayStops(trip: Trip, places: Place[]) {
     if (!r || !(r.how === "way" || (!r.how && r.onWay)) || !r.leg) continue;
     const to = trip.stays.findIndex((s, i) => i > 0 && lc(s.city) === lc(r.leg!.to) && lc(trip.stays[i - 1].city) === lc(r.leg!.from));
     if (to < 0) continue;
+    if (!r.how && /^(train|flight|ferry)$/.test(trip.stays[to].travel || "")) continue;
     const p = places.find((x) => x.title === title);
     out.set(to, [...(out.get(to) || []), { name: title, lat: p?.lat, lng: p?.lng }]);
   }

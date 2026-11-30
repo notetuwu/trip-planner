@@ -1288,6 +1288,36 @@ test("Settings → General: formats, new trips' defaults, saving new plans by th
   }
 });
 
+test("a booked ride has a place it leaves from and one it arrives at, and goes to the planner as a ride", async () => {
+  await trip(PADUA_MILANO);
+  await page.eval(`document.querySelector("[data-bk-add]").click()`);
+  await page.waitFor(`!!document.querySelector('.booking [data-bk="name"]')`);
+  const set = (k, v) => page.eval(`(() => { const el = document.querySelector('.booking [data-bk="${k}"]'); if (el.type === "checkbox") el.checked = ${JSON.stringify(v)}; else el.value = ${JSON.stringify(v)}; el.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+  // A place has one "where"; named like a ride, the form shows where it leaves and where it arrives.
+  assert.equal(await page.eval(`!!document.querySelector('.booking [data-bk="toWhere"]')`), false);
+  await set("name", "Train from Padua to Milano");
+  await page.waitFor(`!!document.querySelector('.booking [data-bk="toWhere"]') && document.querySelector('.booking [data-bk="ride"]').checked`, 5000, "the ride's two places");
+  assert.match(await page.eval(`document.querySelector('.booking [data-bk="where"]').placeholder`), /^From/);
+  await set("date", "2027-09-16");
+  await set("from", "12:18");
+  await set("toWhere", "Milano Centrale");
+  assert.deepEqual(await page.eval(`planner.state().bookings`), [{ name: "Train from Padua to Milano", date: "2027-09-16", from: "12:18", countCost: true, toWhere: "Milano Centrale" }]);
+  // Unticked, it is a place again (one field); ticked, a ride whatever its name.
+  await set("ride", false);
+  await page.waitFor(`!document.querySelector('.booking [data-bk="toWhere"]')`, 5000, "one place again");
+  await set("ride", true);
+  await page.waitFor(`!!document.querySelector('.booking [data-bk="toWhere"]')`, 5000, "two places again");
+  assert.equal(await page.eval(`planner.state().bookings[0].ride`), true);
+  // The planner gets it as a ride with where it arrives (what the server does with it: tests/bookings.test.ts).
+  await page.eval(`window.__e2e.answer = () => ({ summary: "Plan", totalEstimatedCost: 0, days: [
+    day("2027-09-14", "Padua", [stop("15:00", "Cappella degli Scrovegni")]), day("2027-09-15", "Padua", [stop("10:00", "Basilica")]),
+    day("2027-09-16", "Padua → Milano", [stop("12:18", "Padua → Milano (train)"), stop("17:00", "Duomo di Milano")]), day("2027-09-17", "Milano", [stop("10:00", "Castello Sforzesco")]) ] })`);
+  await page.eval(`document.querySelector("#generate").click()`);
+  await page.waitFor(`planner.state().itinerary?.days?.length === 4`, 20000, "the plan");
+  assert.deepEqual(await page.eval(`window.__e2e.requests.at(-1).bookings`), [{ name: "Train from Padua to Milano", date: "2027-09-16", from: "12:18", countCost: true, toWhere: "Milano Centrale", ride: true }]);
+  await page.eval(`(() => { planner.state().bookings = []; })()`);
+});
+
 test("a booking added in the sidebar goes to the planner and onto its day; Re-plan this stay sends all its days", async () => {
   await trip(PADUA_MILANO);
   await page.eval(`document.querySelector("[data-bk-add]").click()`);

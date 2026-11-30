@@ -7,6 +7,8 @@
 //   SAME_RESEARCH=1  reuse the research findings in the trip's last planning prompt instead of researching again,
 //                    so both plans are compared on the same input
 //   MODEL       the model id to plan with (default: the trip's own model)
+//   STEPS=1     the checked planner's step-by-step way (an outline, then a few days at a time) instead of one go
+//   WRITTEN     a standard-itinerary.json from an earlier run: only the checks run on it (no new plan)
 //   GET_AROUND  how they get around in town (car, transit, mixed; default: the trip's own setting)
 // Besides the metrics, OUT_DIR gets checked-trip.json: the saved trip with the new plan in it, to open in the app or
 // to screenshot the map with (see tests/live/map.live.ts for the far-stops list).
@@ -16,11 +18,12 @@ import { describe, expect, it } from "vitest";
 import type { Itinerary, MustSeeRoute, Place, TripRequest } from "../../shared/types";
 import { routeFor } from "../../shared/route";
 import { prepareTrip, runnerFor, tripPlaces } from "../../server/routes/itinerary";
-import { contextFor, geoCached, planChecked, prepareFrames } from "../../server/ai/checked/planner";
+import { contextFor, geoCached, planChecked, prepareFrames, realJourney } from "../../server/ai/checked/planner";
 import { buildFrames } from "../../server/ai/checked/frames";
 import { evaluatePlan } from "../../server/ai/checked/evaluate";
 import { validatePlan } from "../../server/ai/checked/validate";
 import { waitForRoute } from "../../server/geo/routing";
+import { locateTown } from "../../server/geo/geocode";
 import type { Trip } from "../../server/ai/types";
 
 const FILE = process.env.TRIP_FILE || "", OUT = process.env.OUT_DIR || "";
@@ -33,7 +36,7 @@ const route = async (a: { lat?: number; lng?: number }, b: { lat?: number; lng?:
 /** The request the page would send for a saved trip (the parts the planner uses). */
 function requestFrom(state: any): Trip {
   const marked = (m: string) => Object.keys(state.marks || {}).filter((t) => state.marks[t] === m);
-  const extra: Place[] = (state.customPlaces || []).map(({ title, note, address, lat, lng }: any) => ({ title, note, address, lat, lng, picked: true }));
+  const extra: Place[] = [...(state.customPlaces || []).map(({ title, note, address, lat, lng }: any) => ({ title, note, address, lat, lng, picked: true })), ...(state.kept || []).filter((k: any) => typeof k.lat === "number").map(({ title, note, tags, comment, address, lat, lng }: any) => ({ title, note, tags, comment, address, lat, lng }))];
   return {
     stays: state.stays.map((s: any) => ({ city: s.city, start: s.start, nights: s.nights, hotel: s.hotel || "", travel: s.travel, dayTrips: s.dayTrips || [] })),
     dailyBudget: state.dailyBudget, budgetPer: state.budgetPer || "person", currency: state.currency, travelers: state.travelers, pace: state.pace,
@@ -69,9 +72,16 @@ describe.skipIf(!FILE || !OUT)("checked planner, live", () => {
     const state = saved.state;
     const trip = requestFrom(state);
     const send = (ev: any) => { if (ev.type === "status") console.log(ev.text); };
+    // A stay put on the map by hand is exactly there, as the page sends it (the country from its town).
+    for (const [i, s] of trip.stays.entries()) {
+      const pin = state.stays[i]?.pin;
+      if (typeof pin?.lat !== "number" || typeof pin?.lng !== "number") continue;
+      const town = await locateTown(s.city).catch(() => null);
+      Object.assign(s, { lat: pin.lat, lng: pin.lng, cc: town?.cc, country: town?.country });
+    }
     const places = await prepareTrip(trip, await tripPlaces(trip), null, send);
     // The must-sees' place on the route, as the page works it out, with the travelers' "on the way" choices.
-    const located = trip.stays.map((s) => (typeof s.lat === "number" ? { city: s.city, start: s.start, nights: Number(s.nights), lat: s.lat, lng: s.lng! } : null));
+    const located = trip.stays.map((s) => (typeof s.lat === "number" ? { city: s.city, start: s.start, nights: Number(s.nights), lat: s.lat, lng: s.lng!, travel: s.travel } : null));
     trip.mustSeeRoute = Object.fromEntries(trip.mustSee.map((t) => {
       const p = places.find((x) => x.title === t);
       const r: MustSeeRoute = p && typeof p.lat === "number" ? routeFor({ lat: p.lat, lng: p.lng! }, located) : { onWay: false };
@@ -98,9 +108,22 @@ describe.skipIf(!FILE || !OUT)("checked planner, live", () => {
     const events: any[] = [];
     const abort = new AbortController();
     const standard = !!process.env.STANDARD, tag = standard ? "standard" : "checked";
+    // WRITTEN: a plan the usual planner made earlier (a <tag>-itinerary.json with its <tag>-result.json beside it), so
+    // only the checks run on it.
+    const written = process.env.WRITTEN ? async () => {
+      const r = JSON.parse(fs.readFileSync(process.env.WRITTEN!.replace(/-itinerary\.json$/, "-result.json"), "utf8"));
+      return { itinerary: JSON.parse(fs.readFileSync(process.env.WRITTEN!, "utf8")), reasoning: r.reasoning || "", durationMs: r.durationMs || 0, tokens: r.tokens || 0, engine: r.engine || "written earlier" };
+    } : null;
+    // The plan as the usual planner wrote it is kept too (written-itinerary.json), to run the checks on again.
+    const keepWritten = async (...args: Parameters<ReturnType<typeof runnerFor>>) => {
+      const r = await runnerFor(String(trip.model || ""))(...args);
+      fs.writeFileSync(path.join(OUT, "written-itinerary.json"), JSON.stringify(r.itinerary, null, 1));
+      fs.writeFileSync(path.join(OUT, "written-result.json"), JSON.stringify({ engine: r.engine, durationMs: r.durationMs, tokens: r.tokens, reasoning: r.reasoning }, null, 1));
+      return r;
+    };
     const result = standard
       ? await runnerFor(String(trip.model || ""))(trip, places, (ev) => { events.push(ev); if (ev.type === "status") console.log(ev.text); }, abort.signal)
-      : await planChecked(trip, places, (ev) => { events.push(ev); if (ev.type === "status") console.log(ev.text); }, abort.signal, route);
+      : await planChecked(trip, places, (ev) => { events.push(ev); if (ev.type === "status") console.log(ev.text); }, abort.signal, route, undefined, undefined, process.env.STEPS ? undefined : written || keepWritten, realJourney);
     const { ctx: afterCtx } = await contextFor(setup, structuredClone(result.itinerary.days));
     const after = evaluatePlan(result.itinerary, afterCtx, trip.holidays);
     fs.writeFileSync(path.join(OUT, `${tag}-issues.json`), JSON.stringify(validatePlan(result.itinerary.days, afterCtx), null, 1));

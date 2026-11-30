@@ -60,9 +60,11 @@ const KINDS: [RegExp, string[]][] = [
   [/\b(train|trains|rail|railway|s-?bahn|shinkansen|jr|railjet|intercity|regional)\b/, ["Train", "Metro"]],
 ];
 /** The rides are the kind of vehicle the text names (or it names none). A bus where the plan says tram is another way
- *  of going, not the timetable's word for the same one: the plan isn't changed for that. */
+ *  of going, not the timetable's word for the same one: the plan isn't changed for that. Nor is a walk: "Walk, 5 min"
+ *  names no vehicle because there is none, and a timetable's rides between the two pins aren't the plan's way. */
 export function kindsAgree(text: string, rides: Ride[], legMode = ""): boolean {
   const t = plain(text), ok = new Set(KINDS.filter(([re]) => re.test(t)).flatMap(([, k]) => k));
+  if (!ok.size && /\b(walk|walking|on foot|stroll|zu fuss|a pied|a pie|a piedi)\b/.test(t)) return false;
   return !ok.size || rides.every((r) => ok.has(rideKind(r.mode, legMode, r.agency)) || ok.has(rideKind(r.mode)));
 }
 

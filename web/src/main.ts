@@ -30,7 +30,9 @@ import { dayLegs, routeKey, routes, setOnRouted } from "./map/routes";
 import { initMapSearch } from "./map/search";
 import { initChips, renderChips } from "./places/chips";
 import { initLists, loadList, refreshLists } from "./places/lists";
-import { applyState, importTrip, initSaves, refreshSaves, startFresh } from "./saves/saves";
+import { applyState, importTrip, initSaves, openSave, refreshSaves, startFresh } from "./saves/saves";
+import { initPortal } from "./core/portal";
+import { setPortalScheme } from "./core/theme";
 import { initFields, onNames } from "./trip/fields";
 import { initStays, renderStays } from "./trip/stays";
 import { initRoutePlanner } from "./trip/route-planner";
@@ -40,7 +42,7 @@ import { initSettings } from "./settings/settings";
 import { initQuickstart } from "./setup/quickstart";
 import { initGames } from "./games/games";
 import { greet } from "./setup/greet";
-import { initSync } from "./core/sync";
+import { initSync, pullNow } from "./core/sync";
 import { loadPrefs, onAppPrefs, prefs } from "./core/prefs";
 import { renderTripTitle } from "./trip/title";
 
@@ -101,3 +103,5 @@ initTaste();
 if (prefs.app.startWith === "new") await startFresh();
 // The first time the app starts: the quick-start guide. The first start after an update: what's new.
 greet();
+// Inside a portal: its look, and the trip it asks for (a saved one, or a route accepted in its chat).
+initPortal({ openSave, importTrip, setScheme: setPortalScheme, refresh: pullNow });

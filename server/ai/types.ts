@@ -16,6 +16,10 @@ export interface Trip extends TripRequest {
   drives?: Record<number, { km: number; hours: number } | null>;
   /** Real train connections (between stays, from stops on the way, to day trips) as prompt lines; see trains.ts. */
   trains?: string[];
+  /** Set by the checked planner for the usual planner it calls: every stop says where it is ("where"), see prompt.ts. */
+  whereAlways?: boolean;
+  /** Also from the checked planner: where each hotel is when that's away from the middle of its town, in words. */
+  hotelNotes?: string[];
 }
 
 /** Progress events go to the browser as they happen (everything but the final "done"/"error"). */

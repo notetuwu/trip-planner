@@ -8,7 +8,7 @@ import { placeLoc } from "../geo/locate";
 import { renderDayChips, showSavedPlace } from "./days";
 import { drawDays } from "./draw-days";
 import { drawStays } from "./draw-stays";
-import { cssVar, itemMarkers, layers, map, placeMarkers, popupIsOpen, whenPopupCloses } from "./map";
+import { cssVar, itemMarkers, layers, map, placeMarkers, popupIsOpen, popupOpened, whenPopupCloses } from "./map";
 import { dayLegs, requestRoutes } from "./routes";
 
 /** Saved places as small dots, must-sees highlighted. Places already in the itinerary are drawn as its stops. */
@@ -43,11 +43,18 @@ export const quietMapOn = () => localStorage.getItem(QUIET) === "1";
 export function setQuietMap(on: boolean) { localStorage.setItem(QUIET, on ? "1" : "0"); map?.getContainer().classList.toggle("quiet", on); }
 
 let waiting: { fit: boolean } | null = null;
+// When they last clicked or pressed a key outside a popup: a redraw right after that is something they asked for (another
+// day picked, a layer switched), and doesn't wait for the popup they left open.
+let lastInput = 0;
+for (const ev of ["pointerdown", "keydown"]) document.addEventListener(ev, (e) => { if (!(e.target as Element | null)?.closest?.(".leaflet-popup")) lastInput = Date.now(); }, { capture: true, passive: true });
 
 export function drawMap({ fit = false } = {}) {
   if (!map) return;
   // Redrawing makes every marker anew, which would close the popup someone is reading (and new lookups or routes come
-  // in all the time while a big trip loads): wait until it's closed. Actions in a popup close it first.
+  // in all the time while a big trip loads): wait until it's closed. Actions in a popup close it first; what they do
+  // elsewhere on the page (picking a day, switching a layer) closes it and is drawn at once.
+  // (Not the click that opened the popup itself: that one came before it.)
+  if (popupIsOpen() && Date.now() - lastInput < 1000 && lastInput > popupOpened()) map.closePopup();
   if (popupIsOpen()) {
     if (!waiting) whenPopupCloses(() => { const w = waiting; waiting = null; if (w) drawMap(w); });
     waiting = { fit: fit || !!waiting?.fit };

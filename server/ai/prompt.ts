@@ -5,7 +5,7 @@ import type { Day, Place } from "../../shared/types";
 import { bookingsSection, trainsSection, holidayLines, hasChosenModes, nearbySection, placeLines, requestsSection, stayLines, withDay } from "./prompt-sections";
 import { placeMixOf, prefsLines } from "../trip/prefs";
 import { tasteLines } from "../taste";
-import { LOCAL_SCHEMA } from "./schema";
+import { localSchema } from "./schema";
 import type { Trip } from "./types";
 
 /** How many stops a day should have at each pace (meals come on top). */
@@ -38,6 +38,15 @@ const BREAKFAST = {
 } as const;
 
 /** When the days start, breakfast and fitness, as constraint lines. */
+
+/** The rule for a stop's "where". For the checked planner (whereAlways) every stop says where it is, since its stops
+ *  are found on the map by name in the town and district they give; otherwise only stops whose name isn't the place. */
+function whereRule(trip: Trip) {
+  if (!trip.whereAlways) return `- "where": when a stop's name isn't the place itself (an exhibition, event, show or tour, a shop or restaurant inside a mall or station), the venue's real name and area, as you'd search it on a map, e.g. "Shibuya BEAM, Udagawachō, Shibuya" for "Studio Retro exhibition". The map finds the stop by it. Leave it out when the name is the place. On every transfer, give it too: the station, port, terminal, airport or town it arrives at, e.g. "Visby hamnterminal, Visby" for "Nynäshamn → Visby (ferry)".`;
+  return `- "where": on EVERY stop, where it is, as you'd search it on a map: the venue or building when the stop is inside one or its name isn't the place itself (an exhibition, a shop or restaurant in a mall or station), then the district or neighbourhood in a big city, then the town: "Shibuya BEAM, Udagawachō, Shibuya, Tokyo" for "Studio Retro exhibition"; "Trastevere, Rome"; "Alfama, Lisbon"; "Hallstatt". On a day trip that is the town they went to, not the town they sleep in (a palace in Sintra says "Sintra" also when they sleep in Lisbon). On every transfer: the station, port, terminal or airport it arrives at, and its town, e.g. "Visby hamnterminal, Visby" for "Nynäshamn → Visby (ferry)". The stop is looked up on the map there, so the wrong town or district puts it in the wrong place: give the one you are sure of, and no more detail than you are sure of.
+${trip.mealsWhere === "ride" ? "" : `- Meals are eaten where they are at that hour: lunch at a real place within a short walk of the sight before it or the one after it (after a ride across town to a sight, by that sight), dinner by the day's last stop or by the hotel. Never a ride of its own to a restaurant, however good it is: pick the best place that is there.
+`}- A travel day by train or bus: the journey from the hotel they leave to the one they arrive at is ONE transfer item, "<town> → <town> (train)", at the time it leaves. Its exact trains and the way to and from the stations are worked out from the timetable afterwards. Never a stop between leaving one hotel and checking in at the next (they carry their luggage): what they see that day is where they leave, before the journey, or where they arrive, after check-in.`;
+}
 export function dayShapeLines(trip: Trip) {
   const lines = [`- Fitness: ${FITNESS[trip.fitness || "average"] || FITNESS.average}`];
   if (/^\d{2}:\d{2}$/.test(trip.dayStart || "")) lines.push(`- Days start around ${trip.dayStart}: the first stop (or breakfast) is at about that time. Start earlier only when the day needs it (a day trip, a travel day with a long drive, a booked early time, a place that's only quiet or open early, a packed day with several big sights) and then say why in the day's notes; on a normal day in town, don't.`);
@@ -117,7 +126,11 @@ ${json
 
 ## Stays (in order)
 ${stayLines(trip)}
-${requestsSection(trip) ? `
+${trip.hotelNotes?.length ? `
+## Where the hotels are
+${trip.hotelNotes.map((n) => `- ${n}`).join("\n")}
+The day starts and ends at the hotel, not in the middle of town. Eat where they are at that hour: breakfast and dinner by the hotel (or by the last stop, when the hotel is on the way back from it), lunch by the sights of the day. Never a ride of more than about 15 minutes each way only for a meal, and never across a mountain, a lake or a town for one: in the mountains and in the country a bus takes 40 minutes and the last one leaves early in the evening. Order each day's stops as one loop out from the hotel and back, without going over the same way twice. A request for a weekday that comes twice in the trip ("on Monday") goes on the one where it fits without a detour.
+` : ""}${requestsSection(trip) ? `
 ${requestsSection(trip)}
 ` : ""}${tasteLines(trip) ? `
 ${tasteLines(trip)}
@@ -160,7 +173,7 @@ ${nearby}
 - Never write "MUST SEE" (or "[MUST SEE]") into a stop's name or description: the page marks must-sees itself.
 - "time": the start time in 24-hour "HH:MM" only, nothing else. Items in chronological order with realistic durations, travel time between them and opening hours respected.
 - "transport": how to get there from the previous stop, with mode or line and minutes, e.g. "Tram 1 from Hauptbahnhof, 12 min" or "Walk, 5 min".
-- "where": when a stop's name isn't the place itself (an exhibition, event, show or tour, a shop or restaurant inside a mall or station), the venue's real name and area, as you'd search it on a map, e.g. "Shibuya BEAM, Udagawachō, Shibuya" for "Studio Retro exhibition". The map finds the stop by it. Leave it out when the name is the place. On every transfer, give it too: the station, port, terminal, airport or town it arrives at, e.g. "Visby hamnterminal, Visby" for "Nynäshamn → Visby (ferry)".
+${whereRule(trip)}
 - "cost": on every item, for the whole group (0 if free): tickets, meals, fares. The day's "estimatedCost" is the sum of its item costs. Don't pad days to reach the budget. "costPer": "person" when the cost grows with the number of travelers (tickets, meals, fares), "group" when it doesn't (the car, parking, fuel, a taxi, a private tour).
 - "description": ${DETAIL[t.detail]}
 - "kind" on every item: sight, activity, meal, transfer or other. A scenic ride that is an attraction in itself (a cog railway or cable car up a mountain, a boat tour) is an activity, not a transfer.
@@ -210,7 +223,8 @@ Apply the requested changes to the current itinerary and return the complete upd
   if (trip.edit) prompt += editSection(trip.edit);
   if (trip.fix) prompt += fixSection(trip.fix);
   // Servers without schema enforcement only have the prompt to go on.
-  if (opts.schema) prompt += `\n\n## JSON schema\n${JSON.stringify(LOCAL_SCHEMA)}`;
+  // (For the checked planner: with "where" and "transport" on every stop, see localSchema.)
+  if (opts.schema) prompt += `\n\n## JSON schema\n${JSON.stringify(localSchema(full.whereAlways))}`;
   return prompt;
 }
 

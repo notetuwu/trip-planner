@@ -15,8 +15,8 @@ import { checkHours } from "../../trip/hours";
 import { type NearbyList, type NearbyPlace, wantsHere } from "../../trip/nearby";
 import { type Want, WANT_KINDS } from "../../trip/prefs";
 import { detourKm, type Frame, legHours } from "./frames";
-import { type Located, type Spot, spotKey } from "./resolve";
-import { clock, doers, hm, isCheckIn, isCheckOut, isDriveTransfer, isFrameDrive, isHotelStop, isMealStop, isRide, isTransfer, lc, minutes, namedMeal, names, norm, placeOf, short, transferEnds, words } from "./text";
+import { type Located, sameSaved, type Spot, spotKey } from "./resolve";
+import { clock, doers, hm, isCheckIn, isCheckOut, isDriveTransfer, isFrameDrive, isHotelStop, isMealStop, isRide, isTransfer, lc, minutes, namedMeal, names, norm, placeOf, short, transferEnds, words, MEAL_WORD, GENERIC_MEAL } from "./text";
 
 export type Severity = "hard" | "repair" | "warn";
 export interface Issue {
@@ -49,11 +49,35 @@ export interface CheckContext {
   /** The kinds of place they asked to see (prefs.ts), and the real ones found for them per town (nearby.ts). */
   wants?: Want[];
   wished?: NearbyList[];
+  /** How they have breakfast, if they said ("brunch": a late-morning meal instead of breakfast and lunch). */
+  breakfast?: string;
   /** When their days start ("10:30"), if they said: a late start then isn't an empty morning. */
   dayStart?: string;
+  /** Only these checks send a day back to the model; the others are notes. For a plan written in one go by the
+   *  usual planner: it gives no lengths of stay and its own drives and rides, so checks that go by those would send
+   *  good days back for nothing. Unset: every check counts as it says. */
+  trust?: Set<string>;
+  /** What the travelers asked for themselves, as a checklist (asksOf in planner.ts): each has to be on a day. */
+  asks?: Ask[];
   /** The sights each stay's town is known for (the outline's own list), and what the plan left out on purpose. */
   essentials?: { town: string; place: string }[];
   unused?: string[];
+}
+
+/** One thing the travelers asked for: the towns or places it names (each has to be on a day), or failing those the
+ *  words a day containing it is recognised by; the dates it may be on ("" = any); the day the outline gave it. */
+export interface Ask { what: string; names: string[]; words: string[]; from: string; to: string; date?: string }
+
+/**
+ * What of a request no day has: each name it gives that is on no day in its dates (in a day's title or any stop), or
+ * the request itself when it names nothing and none of its words is. `texts`: what each date says, as one string.
+ */
+export function askMissing(a: Ask, texts: Map<string, string>): { missing: string[]; date?: string } {
+  const inRange = [...texts].filter(([date]) => (!a.from || date >= a.from) && (!a.to || date <= a.to)).map(([date, t]) => ({ date, t: ` ${norm(t)} ` }));
+  const on = (w: string) => { const n = norm(w); return n ? inRange.find((d) => d.t.includes(n))?.date : undefined; };
+  if (a.names.length) { const found = a.names.map(on); return { missing: a.names.filter((_, i) => !found[i]), date: found.find(Boolean) }; }
+  const date = a.words.map(on).find(Boolean);
+  return { missing: date || !a.words.length ? [] : [a.what], date };
 }
 
 /** A day trip is at most about this far from the stay, in a straight line (some two hours by road each way). */
@@ -94,7 +118,14 @@ export function unverifiedTimes(x: ItineraryItem, known: string) {
 }
 
 const WALK = /\b(walk|walking|on foot|stroll|hike)\b/i;
-const TRANSIT = /\b(metro|tram|bus|train|subway|u-?bahn|s-?bahn|underground|line \d|transit|public transport|streetcar|funicular)\b/i;
+const TRANSIT = /\b(metro|tram|bus|train|rail|railway|shinkansen|express|subway|u-?bahn|s-?bahn|underground|line|transit|public transport|streetcar|funicular)\b/i;
+const FAST_RAIL = /\b(train|rail|railway|shinkansen|express|intercity|s-?bahn)\b/i;
+/** The minutes a stop's "transport" says the way takes, all its parts added up ("Walk 10 min; Shinkansen 45 min" → 55); 0 when it says none. */
+export function statedMinutes(transport: string | undefined) {
+  let sum = 0;
+  for (const m of String(transport || "").matchAll(/(\d+)\s*h(?:ours?|rs?)?(?:\s*(\d+)\s*min)?|(\d+)\s*min/gi)) sum += m[3] ? Number(m[3]) : Number(m[1]) * 60 + Number(m[2] || 0);
+  return sum;
+}
 const CAR = /\b(drive|driving|(?<!cable[ -])car(?!\s*ferry)|taxi|uber|park|parking)\b/i;
 const RIDE_WORDS = /\b(ferry|boat|catamaran|flight|plane|cable ?car|gondola|ropeway|lift|cruise)\b/i;
 
@@ -108,7 +139,13 @@ export function needMinutes(dist: number, transport: string | undefined, routed?
   const t = transport || "";
   if (RIDE_WORDS.test(t) && !CAR.test(t)) return null;
   if (WALK.test(t) && !CAR.test(t) && !TRANSIT.test(t)) return Math.round(dist * 12);
-  if (TRANSIT.test(t)) return Math.round(10 + dist * 4);
+  // By train, metro, tram or bus the plan's own minutes count (the model knows a Shinkansen from a city bus; a
+  // guess from the distance doesn't), unless they're faster than anything runs. Without any, a short hop is guessed
+  // and a long one is unknown: nothing is shifted or reported on a guess.
+  if (TRANSIT.test(t)) {
+    const said = statedMinutes(t), floor = dist * (FAST_RAIL.test(t) ? 0.25 : 1);
+    return said ? Math.round(Math.max(said, floor)) : dist < 15 ? Math.round(10 + dist * 4) : null;
+  }
   if (CAR.test(t)) return Math.round(dist < 15 ? 8 + dist * 2.5 : 15 + dist * 1.2);
   if (dist < 1.5) return Math.round(dist * 12);
   return Math.round(dist < 15 ? 10 + dist * 3 : 15 + dist * 1.2);
@@ -232,14 +269,28 @@ export function validatePlan(days: Day[], ctx: CheckContext, only?: Set<string>)
     if (first !== d.date && (!only || only.has(d.date)) && !out.some((o) => o.date === d.date && o.item === i && /duplicate/.test(o.code))) out.push({ code: "duplicate-restaurant", severity: "repair", date: d.date, item: i, message: `"${x.place}" is already the restaurant on ${first}; a different place each time.` });
   });
   // A saved place on two days, whichever town (the stop on the way to Split isn't also seen on the way to Dubrovnik).
+  // (By its whole name: "Toy Store Tower" isn't the "Toy Store Harbour II" twice, nor the store in one town
+  // the one in another.)
+  const isIt = (x: ItineraryItem, title: string) => !isTransfer(x) && !(isMealStop(x) && !namedMeal(x.place)) && sameSaved(namedMeal(x.place) || x.place, title);
   for (const p of ctx.saved) {
-    const on = days.filter((d) => visits(d, p.title));
+    const on = days.filter((d) => d.items.some((x) => isIt(x, p.title)));
     for (const d of on.slice(1)) if (!only || only.has(d.date)) {
-      const i = d.items.findIndex((x) => !isTransfer(x) && names(x.place, p.title));
+      const i = d.items.findIndex((x) => isIt(x, p.title));
       if (!out.some((o) => o.date === d.date && o.item === i && /duplicate/.test(o.code))) out.push({ code: "duplicate-place", severity: "repair", date: d.date, item: i, message: `"${d.items[i].place}" is already planned on ${on[0].date}; it belongs on one day only (${ctx.frames.find((f) => f.legs.some((l) => l.stops.some((s) => s.name === p.title)))?.date ? `the travel day it is a stop on the way of, ${ctx.frames.find((f) => f.legs.some((l) => l.stops.some((s) => s.name === p.title)))!.date}` : "whichever fits better"}); replace it here with something else or leave it out.` });
     }
   }
   if (!only) {
+    // What they asked for themselves: on a day, as the outline placed it.
+    const texts = new Map(days.map((d) => [d.date, [d.title, ...d.items.flatMap((x) => [x.place, x.where, x.description])].join(" ")]));
+    for (const a of ctx.asks || []) {
+      const { missing } = askMissing(a, texts);
+      // (On another day than the checklist thought is still in the plan: "Monday" may be either Monday of the trip.)
+      if (!missing.length || !askMissing({ ...a, from: "", to: "" }, texts).missing.length) continue;
+      const date = a.date || ctx.frames.find((f) => f.kind === "full" && (!a.from || f.date >= a.from) && (!a.to || f.date <= a.to))?.date;
+      // (A day goes back for it only when the request names a place or a date: "a hike" or "a night in a hut" that
+      // the plan may answer in other words is a note for them, not a reason to rewrite a day.)
+      out.push({ code: "request-missing", severity: date && (a.names.length || a.from) ? "repair" : "warn", date, message: `The travelers asked for this themselves and it isn't in the plan: "${a.what}"${a.names.length ? ` (missing: ${missing.join(", ")})` : ""}. Plan it on this day as they ask (a day trip from where they sleep, however far; part of the group may go while the others do something else), in place of what fits least.` });
+    }
     for (const title of ctx.mustSee) {
       if (days.some((d) => visits(d, title))) continue;
       const f = ctx.frames.find((fr) => fr.legs.some((l) => l.stops.some((s) => s.name === title)));
@@ -256,12 +307,21 @@ export function validatePlan(days: Day[], ctx: CheckContext, only?: Set<string>)
   // --- Sights the map doesn't know: a name that isn't the place's usual one, a place of another town, or made up.
   // (Only when the lookups work at all: with most of the plan unfound, the map service was down, not the names wrong.)
   const sights = days.flatMap((d) => d.items.map((x, i) => ({ d, x, i })).filter(({ x }) => isSubstantive(x) && !doers(x)));
-  const lost = sights.filter(({ d, i }) => !ctx.located?.get(spotKey(d.date, i)));
+  // (A guess counts as not found, except for their own saved places: those are real, whatever the map knows.)
+  // (Nor what they asked for by name, an exhibition no map has yet.)
+  const theirs = ` ${norm(ctx.asks?.map((a) => a.what).join(" ") || "")} ${norm(ctx.known)} `;
+  const askedFor = (place: string) => {
+    const n = ` ${norm(place)} `, w = norm(place).split(" ").filter(Boolean);
+    if ((ctx.asks || []).some((a) => [...a.names, ...a.words].some((x) => norm(x) && n.includes(` ${norm(x)} `)))) return true;
+    // Two words of its name in a row in what they wrote ("comic art" for the "Comic Art Exhibition").
+    return w.some((x, k) => k + 1 < w.length && x.length >= 3 && w[k + 1].length >= 3 && theirs.includes(` ${x} ${w[k + 1]} `));
+  };
+  const lost = sights.filter(({ d, x, i }) => { const s = ctx.located?.get(spotKey(d.date, i)); return (!s || s.guess) && !ctx.saved.some((p) => lc(p.title) === lc(x.place)) && !askedFor(x.place); });
   if (ctx.located && sights.length >= 4 && lost.length <= sights.length * 0.4) {
     for (const { d, x, i } of lost) {
       if (only && !only.has(d.date)) continue;
       const f = ctx.frames.find((fr) => fr.date === d.date);
-      const where = f?.sleep ? short(ctx.stays[f.sleep.idx].city) : "the day's towns";
+      const where = String(x.where || "").trim() || (f?.sleep ? short(ctx.stays[f.sleep.idx].city) : "the day's towns");
       out.push({ code: "not-found", severity: "repair", date: d.date, item: i, message: `"${x.place}" couldn't be found on the map in or near ${where} (or where the stop before it is, by the way there it gives). Write the place's usual name as a map shows it and a way there that fits, or replace it with a real place nearby not used on other days.` });
     }
   }
@@ -277,8 +337,14 @@ export function validatePlan(days: Day[], ctx: CheckContext, only?: Set<string>)
     out.push({ code: "essential-missing", severity: "repair", date: pick.date, message: `"${e.place}" is one of the sights ${short(e.town)} is known for and isn't on any day. Add it on this day (or say in the day's notes why not), dropping something lesser if the day is full.` });
   }
   out.push(...wishIssues(days, ctx, only));
+  if (ctx.trust) for (const x of out) if (x.severity === "repair" && !ctx.trust.has(x.code)) x.severity = "warn";
   return out;
 }
+
+/** The checks that are certain whatever wrote the plan: places that aren't on the map or are twice in the trip, what
+ *  the travelers asked for or ruled out, a place closed at its time, a missing meal or day, and a way between two
+ *  stops that can't be done in the time the plan itself gives it. */
+export const CERTAIN_CHECKS = new Set(["not-found", "duplicate-place", "duplicate-restaurant", "same-restaurant", "skip-place", "must-see-missing", "request-missing", "closed-then", "meal-missing", "empty-day", "full-day-empty", "bad-time", "impossible-way"]);
 
 function checkDay(d: Day, f: Frame, fi: number, ctx: CheckContext): Issue[] {
   const out: Issue[] = [];
@@ -331,6 +397,30 @@ function checkDay(d: Day, f: Frame, fi: number, ctx: CheckContext): Issue[] {
       }
       anchor = idx[k];
     }
+  }
+  // A way the plan gives far too little time, by its own words: "Bus, 15 min" to a place 33 km off, "Walk, 10 min"
+  // across 6 km. Either the place is not where the model thinks, or the day can't be done: measured between two stops
+  // whose places are certain, against what is physically possible (not a guess at the real time).
+  for (let i = 1; i < d.items.length; i++) {
+    const x = d.items[i], b = spot(i), said = statedMinutes(x.transport);
+    if (!b || b.how === "near" || isTransfer(x) || !said) continue;
+    // From the last stop before it whose place is certain (a lunch placed only roughly is near that one anyway),
+    // unless a ride or a stop of another part of the group lies between.
+    let j = i - 1;
+    while (j >= 0 && !isTransfer(d.items[j]) && doers(d.items[j]) === doers(x) && (!spot(j) || spot(j)!.how === "near") && isMealStop(d.items[j])) j--;
+    const a = j >= 0 ? spot(j) : undefined;
+    // (A ride just before it is where they are then, the station it arrives at: "Walk 5 min from Hill Station" to a
+    // pagoda 35 km away is measured from there.)
+    if (!a || a.how === "near" || doers(d.items[j]) !== doers(x)) continue;
+    const dist = km(a, b), t = x.transport || "";
+    if (dist < 2 || (RIDE_WORDS.test(t) && !CAR.test(t))) continue;
+    // The way is said to start somewhere else ("Walk 10 min from Bern Station" after the others' stop in
+    // Thun; "from the hotel"): not measured from the stop before then.
+    const from = /\bfrom\s+(?:the\s+)?([\p{L}\p{N}' -]{3,40}?)(?=\s+(?:to|into|along|via|towards?|,|;|\()|[,;(]|$)/iu.exec(t)?.[1];
+    if (from && !words(from).some((w) => words(d.items[j].place).includes(w))) continue;
+    // (On foot: well under half the time a brisk walk takes, since a park or a castle is pinned in its middle. By vehicle: faster than anything goes.)
+    const least = WALK.test(t) && !CAR.test(t) && !TRANSIT.test(t) ? dist * 8 * 0.4 : FAST_RAIL.test(t) ? dist * 0.25 * 0.7 : dist * 0.8 * 0.7;
+    if (said < least) add("impossible-way", "repair", `"${x.place}" is about ${dist < 10 ? dist.toFixed(1) : Math.round(dist)} km from "${d.items[j].place}", but the way there is given as "${t.slice(0, 80)}": that can't be done. If it isn't where you thought, replace it with a real place near the stops around it (not used on other days); otherwise give the way its real time and move what follows.`, i);
   }
   // The same restaurant twice in a day ("Aroma" for lunch, "Dinner at Aroma").
   const eaten = new Map<string, string>();
@@ -423,7 +513,10 @@ function checkDay(d: Day, f: Frame, fi: number, ctx: CheckContext): Issue[] {
     const base = f.sleep ? ctx.stays[f.sleep.idx] : null;
     const placed = d.items.map((x, i) => ({ x, i, s: spot(i) })).filter(({ x, s }) => s && s.how !== "near" && !isHotelStop(x) && !doers(x));
     // Too far for a day trip: hours of driving each way for an afternoon there.
-    const tooFar = base && at(base) ? placed.find(({ s }) => km(base, s!) > DAY_TRIP_MAX_KM) : undefined;
+    // (Not by rail or air, which is how such a day is done at all, and not a town their own requests name.)
+    const byRail = d.items.some((x) => /\b(train|rail|railway|shinkansen|flight|plane|fly)\b/i.test(`${x.place} ${x.transport || ""}`));
+    const asked = (x: ItineraryItem) => { const t = lc(String(x.where || "").split(",").pop()).trim(); return t.length >= 3 && lc(ctx.known).includes(t); };
+    const tooFar = base && at(base) && !byRail ? placed.find(({ x, s }) => km(base, s!) > DAY_TRIP_MAX_KM && !asked(x)) : undefined;
     if (tooFar) add("far-day-trip", "repair", `"${tooFar.x.place}" is about ${Math.round(km(base as { lat: number; lng: number }, tooFar.s!))} km from ${short(base!.city)}, where they sleep: hours of driving each way, too far for a day trip. Plan this day in or near ${short(base!.city)} instead, with places not used on other days.`, tooFar.i);
     // Another stay's day trip (Hallstatt belongs to the days in Salzburg, not to a day in Innsbruck).
     const others = ctx.frames.filter((o) => o.sleep && f.sleep && o.sleep.idx !== f.sleep.idx).flatMap((o) => (o.tripSpots || []).map((t) => ({ t, city: o.sleep!.city })));
@@ -447,7 +540,8 @@ function checkDay(d: Day, f: Frame, fi: number, ctx: CheckContext): Issue[] {
       const gap = b.t - end - way;
       if (gap > idle && end >= Math.max(9 * 60, Number.isNaN(wanted) ? 0 : wanted) && end <= 17 * 60) { add("idle-gap", "repair", `Nothing is planned between ${clock(end)} and ${b.x.time} (after "${a.x.place}"): add a real sight or activity nearby for that time, not used on other days, or move what follows earlier.`, b.i); break; }
     }
-    if (!substantive.length) add("full-day-empty", "repair", `A full day with nothing to see or do: plan about ${size.full[0]}-${size.full[1]} real sights or activities for it, with lunch and dinner.`);
+    // (A day the group spends apart has its sights too: each part's own.)
+    if (!substantive.length && !d.items.some((x) => isSubstantive(x))) add("full-day-empty", "repair", `A full day with nothing to see or do: plan about ${size.full[0]}-${size.full[1]} real sights or activities for it, with lunch and dinner.`);
     else if (substantive.length < size.full[0]) add("full-day-thin", "warn", `A full day with ${substantive.length} sight${substantive.length === 1 ? "" : "s"} or activit${substantive.length === 1 ? "y" : "ies"} (about ${size.full[0]}-${size.full[1]} at their pace, unless one fills the day).`);
     if (substantive.length > size.full[1] + 1) add("full-day-packed", "warn", `A full day with ${substantive.length} sights or activities (about ${size.full[0]}-${size.full[1]} at their pace).`);
   }
@@ -455,7 +549,10 @@ function checkDay(d: Day, f: Frame, fi: number, ctx: CheckContext): Issue[] {
   if (f.kind === "full" && d.items.length >= 2 && !last) {
     const at = (x: ItineraryItem) => minutes(x.time);
     const meals = d.items.filter((x) => isMealStop(x) && !Number.isNaN(at(x)));
-    if (!meals.some((x) => at(x) >= 11 * 60 && at(x) <= 15 * 60 + 30)) add("meal-missing", "repair", `No lunch on this day; add one between 12:00 and 14:00 (a real place from the lists, or "Lunch near <a named spot>").`);
+    // (Lunch only on a day that is under way by noon: not the day they arrive in the afternoon.)
+    const starts = Math.min(...d.items.map(at).filter((n) => !Number.isNaN(n)));
+    // (A brunch is their lunch: by its name, or any late-morning meal when they said they brunch.)
+    if (starts <= 12 * 60 && !meals.some((x) => (at(x) >= 11 * 60 || (at(x) >= 9 * 60 + 30 && (ctx.breakfast === "brunch" || /brunch/i.test(x.place)))) && at(x) <= 15 * 60 + 30)) add("meal-missing", "repair", `No lunch on this day; add one between 12:00 and 14:00 (a real place from the lists, or "Lunch near <a named spot>").`);
     if (!meals.some((x) => at(x) >= 17 * 60)) add("meal-missing", "repair", `No dinner on this day; add one from about 18:30 (a real place from the lists, or "Dinner near <a named spot>").`);
   }
   // --- A travel day goes one way: the arrival town's stops after the departure town's ---
@@ -733,6 +830,27 @@ export function foldTransfers(days: Day[]) {
 }
 
 /** A place planned a little before it opens moves to its opening time, when that still leaves half an hour before the next stop. */
+/** What a meal can't be eaten at, as the map files it: a district, a street, a station, a sight. */
+const NOT_A_TABLE = /^(city|town|village|hamlet|suburb|quarter|neighbourhood|borough|district|administrative|locality|pedestrian|residential|road|street|footway|square|station|stop|halt|platform|mall|department_store|marketplace|museum|park|garden|shrine|temple|place_of_worship|tower|viewpoint|castle|theme_park|bridge|island)$/i;
+/**
+ * A meal the model gave a district or a sight as its place ("Alfama" at 12:00, kind meal): a meal near there
+ * ("Lunch near Alfama"), which the picker can then give a real restaurant. Only where the map says what the
+ * place is; a name it doesn't know may well be a restaurant. Returns notes.
+ */
+export function mealsAtPlaces(days: Day[], ctx: Pick<CheckContext, "located">) {
+  const notes: string[] = [];
+  for (const d of days) d.items.forEach((x, i) => {
+    const s = ctx.located?.get(spotKey(d.date, i)), t = minutes(x.time);
+    if (x.kind !== "meal" || MEAL_WORD.test(x.place) || GENERIC_MEAL.test(x.place) || isHotelStop(x) || !s || s.how !== "geocoded" || !NOT_A_TABLE.test(s.kind || "") || Number.isNaN(t)) return;
+    const was = x.place, word = t >= 16 * 60 + 30 ? "Dinner" : t >= 11 * 60 ? "Lunch" : t >= 10 * 60 ? "Coffee" : "Breakfast";
+    x.place = `${word} near ${was}`;
+    delete x.fixed;
+    ctx.located!.set(spotKey(d.date, i), { ...s, how: "near" });
+    notes.push(`${d.date}: "${was}" at ${x.time} is a place, not somewhere to eat; made it "${x.place}".`);
+  });
+  return notes;
+}
+
 /** Meals the model named wrongly: a "lunch" in the evening is dinner (or, with dinner soon after, nothing); one in
  *  the morning is a coffee; the same restaurant twice in a day keeps the first visit, the second becomes a meal
  *  nearby (for the model to name, or not). Returns notes. */

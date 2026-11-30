@@ -17,6 +17,8 @@ interface WhereOptions {
   title: string;
   /** What the search starts with. */
   query: string;
+  /** What to search for instead when that finds nothing (the venue or area the stop says it is in). */
+  fallback?: string;
   /** Results near here first. */
   near?: { lat: number; lng: number } | null;
   /** What the map's picking mode says they're clicking. */
@@ -40,8 +42,8 @@ export function wherePanel(o: WhereOptions) {
   o.host.appendChild(panel);
   const input = panel.querySelector("input")!, list = panel.querySelector<HTMLElement>(".pin-results")!;
   // As they type (Photon only: Nominatim's rules don't allow a search per key press); Enter or Search looks harder.
-  let asked = 0, typing = 0;
-  const search = async (quick = false) => {
+  let asked = 0, typing = 0, triedFallback = false;
+  const search = async (quick = false): Promise<void> => {
     const q = input.value.trim(), mine = ++asked;
     clearTimeout(typing);
     if (!q) { list.innerHTML = ""; return; }
@@ -50,6 +52,9 @@ export function wherePanel(o: WhereOptions) {
       const params = new URLSearchParams({ q, ...(o.near ? { lat: o.near.lat.toFixed(4), lng: o.near.lng.toFixed(4) } : {}), ...(quick ? { quick: "1" } : {}) });
       const hits = await api<GeoHit[]>(`/api/search?${params}`);
       if (mine !== asked || !panel.isConnected) return;
+      // The map doesn't know the name (a shop inside a mall, an exhibition): where the stop says it is, once, unless
+      // they have typed something of their own meanwhile.
+      if (!hits.length && !quick && o.fallback && q === o.query && !triedFallback) { triedFallback = true; input.value = o.fallback; return search(); }
       list.innerHTML = hits.length ? hits.slice(0, 6).map((h, i) => `<li><button type="button" data-hit="${i}"><b>${esc(h.name || h.label.split(",")[0])}</b><small>${esc(h.label)}</small></button></li>`).join("")
         : `<li class="hint">Nothing found${quick ? " yet: press Enter to look harder" : ". Try the town or address, or click it on the map"}.</li>`;
       list.querySelectorAll<HTMLButtonElement>("[data-hit]").forEach((b) => { b.onclick = () => { const h = hits[+b.dataset.hit!]; close(); o.onPick(h.lat, h.lng, h.label.split(",").slice(0, 2).join(",")); }; });
@@ -106,12 +111,16 @@ export function openPin(di: number, xi: number, anchor: HTMLElement) {
   // one. A travel day goes through several ("Annecy / Chamonix / Turin"): the first isn't where the stop is, and the
   // search is around the stop's own area anyway.
   const towns = d.city.split("/").map((s) => s.trim()).filter(Boolean);
-  const what = (x.where || x.place).replace(/^(?:breakfast|brunch|lunch|dinner|coffee|drinks)\b.*?\b(?:near|in|at|by|around)\s+(?:the\s+)?/i, "");
+  // (By its own name first: a model may give every stop a "where" that is only its district, and the district isn't
+  // the place. The "where" is searched when the name finds nothing.)
+  const what = x.place.replace(/^(?:breakfast|brunch|lunch|dinner|coffee|drinks)\b.*?\b(?:near|in|at|by|around)\s+(?:the\s+)?/i, "");
   const town = towns.length === 1 && !what.toLowerCase().includes(towns[0].toLowerCase()) ? towns[0] : "";
+  const where = String(x.where || "").trim();
   wherePanel({
     host, near: here,
     title: ends ? `Where does it arrive in ${ends[1]}?` : `Where is ${x.place}?`,
     query: ends ? x.where || ends[1] : town ? `${what}, ${town}` : what,
+    ...(!ends && where && where !== what ? { fallback: where } : {}),
     mapLabel: ends ? `where it arrives in ${ends[1]}` : x.place,
     onPick: (lat, lng, label) => setAt(di, xi, lat, lng, label),
   });

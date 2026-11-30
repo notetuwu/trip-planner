@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { CloudProvider, KeyStatus } from "../shared/types";
 import { ROOT } from "./config";
+import { portal } from "./portal";
 
 export const PROVIDERS: Record<CloudProvider, { env: string; name: string }> = {
   anthropic: { env: "ANTHROPIC_API_KEY", name: "Anthropic" },
@@ -28,6 +29,9 @@ function readFile(): Partial<Record<CloudProvider, string>> {
 }
 
 export function getKey(p: CloudProvider): string {
+  // Inside a portal the keys are the portal's (see portal.ts); the planner's own aren't used there.
+  const shared = portal();
+  if (shared?.models) return (shared.keys[p] || "").trim();
   return (process.env[PROVIDERS[p].env] || "").trim() || (readFile()[p] || "").trim();
 }
 
@@ -39,8 +43,9 @@ export function setKey(p: CloudProvider, key: string) {
 }
 
 export function keyStatus(): Record<CloudProvider, KeyStatus> {
-  const file = readFile();
+  const file = readFile(), shared = portal();
   const status = (p: CloudProvider): KeyStatus => {
+    if (shared?.models) { const key = (shared.keys[p] || "").trim(); return { set: !!key, source: key ? "portal" : "", hint: key ? `…${key.slice(-4)}` : "" }; }
     const env = (process.env[PROVIDERS[p].env] || "").trim();
     const key = env || (file[p] || "").trim();
     return { set: !!key, source: env ? "env" : key ? "file" : "", hint: key ? `…${key.slice(-4)}` : "" };

@@ -167,6 +167,31 @@ async function aroundWhat(lat: number, lng: number): Promise<{ within: Around | 
   } catch { return { within: null, beside: null }; }
 }
 
+export interface NearStop { name: string; kind: "station" | "pier" | "bus stop"; lat: number; lng: number; km: number }
+/**
+ * The stations, piers and bus stops around a point, by name, nearest first: what a hotel is next to says where it is
+ * ("by the Seedorf bus stop and Seedorf Pier") when its address is a road number, and what a station is
+ * called in Latin letters. From Photon, kept; [] when it can't be asked.
+ */
+export async function stopsNear(lat: number, lng: number, radiusKm = 0.5): Promise<NearStop[]> {
+  const key = `@stops:${lat.toFixed(4)},${lng.toFixed(4)},${radiusKm}`;
+  if (!(key in geoCache.data)) {
+    try {
+      const params = new URLSearchParams({ lat: lat.toFixed(6), lon: lng.toFixed(6), limit: "20", radius: String(radiusKm), lang: "en" });
+      for (const tag of ["railway:station", "railway:halt", "public_transport:station", "amenity:ferry_terminal", "highway:bus_stop", "amenity:bus_station"]) params.append("osm_tag", tag);
+      const far = (f: any) => Math.hypot(f.geometry.coordinates[1] - lat, (f.geometry.coordinates[0] - lng) * Math.cos((lat * Math.PI) / 180)) * 111.2;
+      const seen = new Set<string>();
+      // (Asked by kind within a radius, Photon takes its time: this is asked once per place and kept.)
+      const found: NearStop[] = (await photonNear(params, 25_000)).filter((f) => f.properties?.name && f.geometry?.coordinates)
+        .map((f) => ({ name: String(f.properties.name).trim(), kind: (f.properties.osm_value === "ferry_terminal" ? "pier" : /bus/.test(String(f.properties.osm_value)) ? "bus stop" : "station") as NearStop["kind"], lat: f.geometry.coordinates[1], lng: f.geometry.coordinates[0], km: +far(f).toFixed(2) }))
+        .filter((s) => s.km <= radiusKm && !seen.has(`${s.kind}|${s.name.toLowerCase()}`) && !!seen.add(`${s.kind}|${s.name.toLowerCase()}`))
+        .sort((a, b) => a.km - b.km);
+      geoCache.data[key] = found as any; geoCache.save();
+    } catch { return []; }
+  }
+  return (geoCache.data[key] as any as NearStop[]) || [];
+}
+
 /**
  * What is at a clicked map point. Besides the nearest named thing (shop, sight, street…), returns the broader names
  * for the same spot (neighbourhood, town), because a click on "Venice" usually lands on some shop or cash machine;

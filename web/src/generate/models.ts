@@ -3,6 +3,7 @@
 import type { CloudModel, CloudProvider, LocalModel, ModelsResponse } from "../../../shared/types";
 import { claudeLines } from "./claude-limits";
 import { $, api, esc } from "../core/dom";
+import { portal } from "../core/portal";
 import { save, state } from "../core/state";
 import { openKeys } from "./keys";
 import { openSettings } from "../settings/settings";
@@ -89,7 +90,9 @@ export async function refreshModels() {
     const why = isApi(state.model) ? "no key" : isLocal(state.model) ? "offline" : "Claude Code not found";
     html += `<optgroup label="Not available">${option(state.model, `${modelLabel(state.model)} (${why})`)}</optgroup>`;
   }
-  html += `<optgroup label="More">${option(SETUP, usable.length ? "Set up more models…" : "Set up a model to plan with…")}${option(ADD_KEY, "Add or change API keys…")}</optgroup>`;
+  // (Inside a portal the models and keys are the portal's: its settings open instead, see core/portal.ts.)
+  html += portal?.models ? `<optgroup label="More">${option(ADD_KEY, `Models and API keys: in ${portal.name}…`)}</optgroup>`
+    : `<optgroup label="More">${option(SETUP, usable.length ? "Set up more models…" : "Set up a model to plan with…")}${option(ADD_KEY, "Add or change API keys…")}</optgroup>`;
   sel.innerHTML = html;
   sel.value = state.model;
   if (sel.value !== state.model) sel.value = usable[0] || state.model;

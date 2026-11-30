@@ -36,7 +36,7 @@ export function transferEnds(place: string): [string, string] | null {
 export const isTransfer = (x: Pick<ItineraryItem, "kind" | "place">) => x.kind === "transfer" || !!transferEnds(x.place);
 
 /** Rides the map can't draw by itself (and the only transfers a plan should spell out). */
-export const RIDE = /\b(ferry|ferries|boat|catamaran|ship|hydrofoil|cruise|train|rail|railway|cog|funicular|cable ?car|cableway|gondola|ropeway|chair ?lift|lift|flight|plane|bus|coach)\b/i;
+export const RIDE = /\b(ferry|ferries|boat|catamaran|ship|hydrofoil|cruise|train|rail|railway|shinkansen|jr|metro|subway|tram|monorail|s-?bahn|u-?bahn|express|rapid|line|cog|funicular|cable ?car|cableway|gondola|ropeway|chair ?lift|lift|flight|plane|bus|coach)\b/i;
 /** A transfer that is a ride (by its mode in brackets, its name, or failing those its transport). */
 export function isRide(x: Pick<ItineraryItem, "kind" | "place" | "transport">) {
   if (!isTransfer(x)) return false;
@@ -54,7 +54,7 @@ export const isFrameDrive = (x: Pick<ItineraryItem, "kind" | "place" | "descript
 
 /** A transfer destination that is no place of its own ("→ Hotel", "Beach → Port", "Fort → Lunch"). */
 export const GENERIC_DEST = /^(the\s+)?(port|old port|harbou?r|ferry terminal|terminal|pier|dock|station|bus station|train station|parking|car ?park|hotel|accommodation|lunch|dinner|breakfast|brunch|coffee|home|town|city|old town|city cent(re|er)|centre|center|beach|restaurant|café|cafe)$/i;
-export const HOTEL_STOP = /^(hotel\b|(breakfast|dinner|rest|relax\w*|evening|night)\s+(at|in)\s+(the\s+|your\s+)?hotel|check[- ]?(in|out)\b|[\p{L}' -]{2,30}\s+hotel(\s*\(.*\))?$)|\b(at|back to|return to|rest at)\s+(the\s+|your\s+)?hotel\b|\bcheck[- ]?(in|out)\b/iu;
+export const HOTEL_STOP = /^(hotel\b|(breakfast|dinner|rest|relax\w*|evening|night)\s+(at|in)\s+(the\s+|your\s+)?hotel|check[- ]?(in|out)\b|[\p{L}' -]{2,30}\s+(hotel|accommodation|lodging|ryokan|guest ?house|hostel)(\s*\(.*\))?$|(the\s+|your\s+)?(accommodation|lodging|ryokan|guest ?house|hostel|apartment)$)|\b(at|back to|return to|rest at)\s+(the\s+|your\s+)?hotel\b|\bcheck[- ]?(in|out)\b/iu;
 export const isCheckIn = (place: string) => /check[- ]?in\b/i.test(place) && !/check[- ]?out\b/i.test(place);
 export const isCheckOut = (place: string) => /check[- ]?out\b/i.test(place);
 export const isHotelStop = (x: Pick<ItineraryItem, "place">) => HOTEL_STOP.test(String(x.place));
@@ -68,7 +68,9 @@ export function namedMeal(place: string) {
   const p = String(place || "").replace(/\s*\([^)]*\)/g, "").trim();
   if (!MEAL_WORD.test(p)) return GENERIC_MEAL.test(p) ? "" : p;
   const m = /^(?:[\p{L}-]+\s+)?[^\s:@-]+(?:\s+(?:break|stop|time))?\s*(?::|-|–|@|\bat\b)\s*(?!the\b|a\b|an\b)(.+)$/iu.exec(p);
-  return m && /^\p{Lu}/u.test(m[1].trim()) ? m[1].trim() : "";
+  // (A name starts with a capital, or in a script that has none: "Dinner – 山の茶屋" names a restaurant too; so
+  // does one that starts with a number, "Lunch – 21 Tables", but not a time or a count, "Lunch – 12:30".)
+  return m && /^(?:\d+\s*)?[\p{Lu}\p{Lo}]/u.test(m[1].trim()) ? m[1].trim() : "";
 }
 /** Where a meal with no named place is ("Lunch near the Great Market Hall" → "the Great Market Hall"), "" when it says nothing. */
 export function mealSpot(place: string) {
@@ -89,7 +91,8 @@ export function placeOf(name: string) {
 /** The parts of a name that are places of their own ("Old Town Square & Plečnikova hiša"), the whole first. */
 export function nameParts(name: string) {
   const whole = placeOf(name);
-  const parts = whole.split(/\s*(?:&|\+|\/|,| and )\s*/i).map((s) => s.trim()).filter((s) => s.length >= 3);
+  // ("Museo Archeologico dell'Alto Adige – Ötzi", "Venice – St. Mark's Square": each side of a dash too.)
+  const parts = whole.split(/\s*(?:&|\+|\/|,| and |\s[–—-]\s)\s*/i).map((s) => s.trim()).filter((s) => s.length >= 3);
   // Another name in brackets ("Lucerne Museum of Art (Kunstmuseum Luzern)") is tried too; a remark ("(optional)") isn't one.
   const other = [...String(name || "").matchAll(/\(([^)]{4,60})\)/g)].map((m) => m[1].trim())
     .filter((s) => /^\p{Lu}/u.test(s) && !/^(optional|if time|free|closed|open|book|check|ferry|bus|train|car|boat|cable|cog|walk|bag|luggage)\b/i.test(s));

@@ -159,6 +159,10 @@ async function checkPlan(it: Itinerary, view: ProgressView, signal: AbortSignal,
  *  and repeats that are left show the Fix bar, which runs only on a click. */
 async function fixBeforeShowing(it: Itinerary, view: ProgressView, signal: AbortSignal) {
   if (state.autoFix === false) return;
+  // A plan from the checked planner was checked on the server, which changes single stops and never has a day
+  // rewritten: here its stops are only looked up, and what the page's checks find shows in the Fix bar (which runs on
+  // a click), not in a rewrite before the plan is shown.
+  if (CHECKED_ENGINE.test(state.meta?.engine || "")) { await checkPlan(it, view, signal, "Checking the plan against the map and opening hours…"); return; }
   // Settings → Planning: how many rounds (each checks again what the last fix changed).
   const rounds = prefs.fixRounds;
   for (let round = 1; round <= rounds; round++) {

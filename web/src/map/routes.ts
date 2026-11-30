@@ -122,7 +122,7 @@ const escRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
  */
 function viaPoints(d: Day, byTitle: ByTitle, text: string, ends: number[], from: LatLng, to: LatLng) {
   if (!text) return [];
-  const cands: { name: string; at: LatLng }[] = [];
+  const cands: { name: string; at: LatLng; stay?: boolean }[] = [];
   d.items.forEach((y, yi) => {
     if (ends.includes(yi) || !onMap(y, d)) return;
     const loc = itemLoc(y, d, byTitle);
@@ -133,13 +133,16 @@ function viaPoints(d: Day, byTitle: ByTitle, text: string, ends: number[], from:
   });
   for (const s of state.stays) {
     const l = stayLoc(s);
-    if (l && s.city) cands.push({ name: s.city.split(",")[0].trim(), at: [l.lat, l.lng] });
+    if (l && s.city) cands.push({ name: s.city.split(",")[0].trim(), at: [l.lat, l.lng], stay: true });
   }
   const direct = kmBetween(from, to);
   const found: { at: LatLng; start: number; end: number }[] = [];
   for (const c of cands) {
     const m = new RegExp(`(?<![\\p{L}\\p{N}])${escRe(c.name)}(?![\\p{L}\\p{N}])`, "iu").exec(text);
     if (!m || kmBetween(c.at, from) < 1.5 || kmBetween(c.at, to) < 1.5) continue;
+    // A town they stay in is on the way only where the text goes there ("back to Lucerne", "via Zermatt"), not where
+    // its name is part of a line's ("Zermatt Gornergrat Railway": the hotel in Zermatt isn't on that way).
+    if (c.stay && !/(?:^|\s)(?:to|via|through|into|in|at|from)\s+(?:the\s+)?$/i.test(text.slice(0, m.index))) continue;
     if (kmBetween(from, c.at) + kmBetween(c.at, to) > direct * 2.5 + 5) continue;
     found.push({ at: c.at, start: m.index, end: m.index + m[0].length });
   }

@@ -47,6 +47,10 @@ export async function launch({ prepare } = {}) {
   const base = `http://localhost:${appPort}`;
   await waitFor(() => fetch(`http://127.0.0.1:${appPort}/api/health`).then((r) => r.ok), 20000, "the app to start");
 
+  // Files the tests download (KML, phone JSON…) land in the temporary folder, never in the user's Downloads.
+  const downloads = path.join(data, "downloads");
+  fs.mkdirSync(path.join(data, "browser", "Default"), { recursive: true });
+  fs.writeFileSync(path.join(data, "browser", "Default", "Preferences"), JSON.stringify({ download: { default_directory: downloads, prompt_for_download: false } }));
   const browser = spawn(findBrowser(), [
     "--headless=new", `--remote-debugging-port=${cdpPort}`, `--user-data-dir=${path.join(data, "browser")}`,
     "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--window-size=1500,950", "about:blank",
@@ -63,6 +67,7 @@ export async function launch({ prepare } = {}) {
   };
   const send = (method, params = {}) => new Promise((r) => { const i = ++id; pending.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
   await send("Runtime.enable"); await send("Page.enable");
+  await send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloads });
 
   const page = {
     base, errors,

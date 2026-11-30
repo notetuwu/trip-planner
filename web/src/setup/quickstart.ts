@@ -7,6 +7,7 @@
 import type { CloudProvider, KeyStatus } from "../../../shared/types";
 import { $, api, esc } from "../core/dom";
 import { ext, icon } from "../core/icons";
+import { openPortalSettings, portal } from "../core/portal";
 import { renderKeyRows } from "../generate/keys";
 import { refreshModels } from "../generate/models";
 import { type ServiceKey, openSettings, serviceKeyField, wireServiceKeys } from "../settings/settings";
@@ -184,7 +185,11 @@ function render() {
   if (!animated) { animated = true; body.classList.add("intro"); setTimeout(() => body.classList.remove("intro"), 2400); }
   const s = setup;
   const keys = body.querySelector<HTMLElement>("#qsKeys");
-  if (keys) renderKeyRows(keys, () => { refreshModels(); check(); }, s.keys);
+  // Inside a portal (core/portal.ts) the keys are the portal's: set there, shown here.
+  if (keys && portal?.models) {
+    keys.innerHTML = `<p class="hint">Keys are set in ${esc(portal.name)} while the planner is open inside it. <button type="button" class="link-btn" id="qsPortal">Open its settings</button></p>`;
+    keys.querySelector<HTMLButtonElement>("#qsPortal")!.onclick = () => { dialog().close(); openPortalSettings(); };
+  } else if (keys) renderKeyRows(keys, () => { refreshModels(); check(); }, s.keys);
   body.querySelectorAll<HTMLButtonElement>("[data-step]").forEach((b) => { b.onclick = () => show(b.dataset.step as Step); });
   wireServiceKeys(body, (now) => { serviceKeys = now.serviceKeys || {}; check(); });
   body.querySelectorAll<HTMLButtonElement>("[data-settings]").forEach((b) => { b.onclick = () => toSettings(b.dataset.settings as Parameters<typeof openSettings>[0], b.dataset.provider as Parameters<typeof openSettings>[2]); });

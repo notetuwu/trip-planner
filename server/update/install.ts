@@ -58,6 +58,14 @@ function launch(file: string, args: string[]): Promise<void> {
  *  keep the update from going ahead (that left the window at "restarting" for good). */
 const stopServer = () => Promise.race([shutdown().catch(() => {}), sleep(3000)]);
 
+/** Starts the app again as it is (no update): the server is stopped so the new copy can take the port, the copy is
+ *  started on its own, and this one ends. For a portal's Restart button (server/restart.ts). */
+export async function startAgain(file: string, args: string[]) {
+  await stopServer();
+  await launch(file, args);
+  setTimeout(() => process.exit(0), 300);
+}
+
 /** `beforeInstall` runs once the download is there and checked; if it fails, nothing is installed. */
 async function install(info: UpdateInfo, beforeInstall?: () => void) {
   const data = await download(info.asset!);

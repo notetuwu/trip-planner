@@ -63,11 +63,19 @@ const kmBetween = (a: LatLng, b: LatLng) => {
  * A "boat" (or lift) connection that is mostly walking (the boat goes somewhere near, and the rest is an hour on foot, like a
  * boat to a town across the lake from a place that's inland) isn't a boat route: the map draws a straight line instead.
  */
-function mostlyWalking(r: Route) {
+function mostlyWalking(r: Route, lift = false) {
   if (!r.rail) return true;
   const len = (c: LatLng[]) => c.slice(1).reduce((n, p, k) => n + kmBetween(c[k], p), 0);
   const ride = len(r.c.slice(r.rail[0], r.rail[1] + 1)), walk = len(r.c.slice(0, r.rail[0] + 1)) + len(r.c.slice(r.rail[1]));
-  return walk > 3 || walk > ride;
+  // (A cable car is short, and the sight it is taken from or to is often a walk from its station: to the station
+  // on foot, up by the lift, on foot from the top is how that way goes, however short the lift is.)
+  return walk > 3 || (!lift && walk > ride);
+}
+// Lift routes that were answered "none" before a walk longer than the lift itself was allowed: asked again, once.
+const LIFT_WALKS = "lift:walks-allowed";
+if (!(LIFT_WALKS in routeCache.data)) {
+  for (const k of Object.keys(routeCache.data)) if (k.startsWith("lift:") && routeCache.data[k] === null) delete routeCache.data[k];
+  routeCache.data[LIFT_WALKS] = null; // (kept with the next route that is saved)
 }
 // Boat routes kept from before: the mostly-walking ones count as no route, and "no boat" answers are asked again (they
 // were asked for today's boats, and many lake boats only run in summer: now they're asked for the trip's day).
@@ -76,6 +84,32 @@ for (const k of Object.keys(routeCache.data)) {
   const r = routeCache.data[k];
   if (r === null) delete routeCache.data[k];
   else if (r && mostlyWalking(r)) routeCache.data[k] = null;
+}
+
+/**
+ * A way that passes where it is going and comes back: the quickest connection to a small station is at some hours a
+ * fast train that doesn't stop there, on to the next big city, and a slow one 60 km back. Nobody travels like that, and the map
+ * drew a line to a city the journey never goes to.
+ */
+export function overshoots(c: LatLng[]) {
+  if (c.length < 3) return false;
+  const end = c[c.length - 1], reached = c.findIndex((p) => kmBetween(p, end) < 5);
+  return reached >= 0 && c.slice(reached).some((p) => kmBetween(p, end) > 20);
+}
+// Train routes kept from before that do: asked again, once.
+const NO_OVERSHOOT = "train:no-overshoot";
+if (!(NO_OVERSHOOT in routeCache.data)) {
+  for (const k of Object.keys(routeCache.data)) { const r = routeCache.data[k]; if (k.startsWith("train:") && r && overshoots(r.c)) delete routeCache.data[k]; }
+  routeCache.data[NO_OVERSHOOT] = null; // (kept with the next route that is saved)
+}
+
+/** The same weekday and hour in the week to come, for a day the timetables don't cover (long past, or months ahead). */
+export function comingWeek(when: string, now = Date.now()) {
+  const t = Date.parse(when), week = 7 * 86400000;
+  if (Number.isNaN(t)) return "";
+  if (t >= now && t < now + week) return "";
+  const shifted = t + Math.ceil((now - t) / week) * week;
+  return new Date(shifted).toISOString();
 }
 
 const thin = (c: LatLng[], max = 1500) => { if (c.length <= max) return c; const step = Math.ceil(c.length / max); return c.filter((_, i) => i % step === 0 || i === c.length - 1); };
@@ -130,24 +164,39 @@ async function fetchRail(base: string, a: LatLng, b: LatLng, modes: string, when
   // A town's or hotel's point is often more than the router's default 15-minute walk from a station (Onomichi's is),
   // which made it answer "no connection": allow 30 minutes, then an hour.
   let its: any[] = [];
-  const tries = [...(when ? [when] : []), ""].flatMap((time) => [1800, 3600].map((walk) => ({ time, walk })));
-  for (const { time, walk } of tries) {
-    its = await planIts(base, a, b, modes, time, walk);
-    if (its.length) break;
+  // (A day the timetables don't cover: the same weekday and hour in the week to come, before "whatever leaves now".)
+  const tries = [...(when ? [when, comingWeek(when)].filter(Boolean) : []), ""].flatMap((time) => [1800, 3600].map((walk) => ({ time, walk })));
+  const pathOf = (it: any): LatLng[] => (it.legs || []).flatMap((l: any) => (l.legGeometry?.points ? decodePolyline(l.legGeometry.points, l.legGeometry.precision ?? 6) : []));
+  let asked = { time: "", walk: 1800 };
+  for (const t of tries) {
+    its = await planIts(base, a, b, modes, t.time, t.walk);
+    if (its.length) { asked = t; break; }
+  }
+  // Every connection found passes the destination and comes back: the ones leaving in the hours after are asked for.
+  if (its.length && its.every((it) => overshoots(pathOf(it)))) {
+    const from = Date.parse(asked.time) || Date.now();
+    for (const h of [1, 2, 4]) {
+      await sleep(1050);
+      const later = await planIts(base, a, b, modes, new Date(from + h * 3600000).toISOString(), asked.walk).catch(() => []);
+      if (later.some((it) => !overshoots(pathOf(it)))) { its = later; break; }
+    }
   }
   if (!its.length && snap) {
     // The nearest few stations at the far end, then at the near end (one end at a time, a few asks each).
     for (const end of [b, a]) {
       for (const s of (await stationsNear(end)).filter((s) => kmBetween(s, end) > 0.3).slice(0, 3)) {
         await sleep(1050);
-        its = await planIts(base, end === b ? a : s, end === b ? s : b, modes, when || "", 1800);
+        // (For a day the timetables cover: one long past has no trains at all.)
+        its = await planIts(base, end === b ? a : s, end === b ? s : b, modes, when ? comingWeek(when) || when : "", 1800);
         if (its.length) break;
       }
       if (its.length) break;
     }
   }
   if (!its.length) return null;
-  const it = its.reduce((x: any, y: any) => (y.duration < x.duration ? y : x));
+  // The quickest, among those that go there without passing it (when there is one).
+  const straight = its.filter((x: any) => !overshoots(pathOf(x)));
+  const it = (straight.length ? straight : its).reduce((x: any, y: any) => (y.duration < x.duration ? y : x));
   const parts = it.legs.map((l: any) => ({ walk: l.mode === "WALK", pts: (l.legGeometry?.points ? decodePolyline(l.legGeometry.points, l.legGeometry.precision ?? 6) : []) as LatLng[] }));
   const c: LatLng[] = parts.flatMap((p: { pts: LatLng[] }) => p.pts);
   if (c.length < 2) return null;
@@ -173,13 +222,14 @@ export function ridesOf(legs: any[]): Ride[] {
     const short = String(l.routeShortName || l.displayName || "").trim(), long = String(l.routeLongName || "").trim();
     const line = short && !/^\d{5,}$/.test(short) && short.length <= 24 ? short : undefined;
     const colour = /^[0-9a-f]{6}$/i.test(String(l.routeColor || "")) ? `#${String(l.routeColor).toLowerCase()}` : undefined;
-    const dep = clock(l.from?.departure || l.startTime, l.from?.tz);
+    const dep = clock(l.from?.departure || l.startTime, l.from?.tz), arr = clock(l.to?.arrival || l.endTime, l.to?.tz);
+    const mins = Math.round((Date.parse(l.to?.arrival || l.endTime) - Date.parse(l.from?.departure || l.startTime)) / 60000);
     const pts: LatLng[] = l.legGeometry?.points ? decodePolyline(l.legGeometry.points, l.legGeometry.precision ?? 6) : [];
     return {
       mode: String(l.mode), ...(line ? { line } : {}), ...(long && long !== line ? { name: long } : {}), ...(colour ? { colour } : {}),
       ...(l.agencyName ? { agency: String(l.agencyName) } : {}), to: String(l.headsign || l.tripTo?.name || l.to?.name || "").trim(),
       on: stopOf(l.from), off: stopOf(l.to), stops: (l.intermediateStops || []).map(stopOf).filter((s: { n: string }) => s.n),
-      ...(dep ? { dep } : {}),
+      ...(dep ? { dep } : {}), ...(arr ? { arr } : {}), ...(mins > 0 ? { mins } : {}),
       ...(pts.length > 1 ? { c: thin(pts, 400).map(([lat, lng]) => [+lat.toFixed(5), +lng.toFixed(5)] as LatLng) } : {}),
     };
   });
@@ -194,7 +244,7 @@ async function fetchRoute(mode: RouteMode, a: LatLng, b: LatLng, when?: string):
     const japan = (p: LatLng) => p[0] > 24 && p[0] < 46 && p[1] > 122 && p[1] < 146;
     const modes = mode === "transit" && (japan(a) || japan(b)) ? `${TRANSIT.transit},REGIONAL_RAIL,SUBURBAN,RAIL` : TRANSIT[mode]!;
     const r = await fetchRail(ROUTERS[mode][0], a, b, modes, when, mode === "train" && kmBetween(a, b) > 20);
-    return r && RIDE_ONLY.includes(mode) && mostlyWalking(r) ? null : r;
+    return r && RIDE_ONLY.includes(mode) && mostlyWalking(r, mode === "lift") ? null : r;
   }
   let lastErr: unknown;
   for (const base of ROUTERS[mode]) {
@@ -236,6 +286,19 @@ interface LegRequest { mode: RouteMode; from: LatLng; to: LatLng; when?: string 
 export async function waitForRoute(mode: RouteMode, from: LatLng, to: LatLng, ms = 30000): Promise<Route | null | undefined> {
   const key = routeKey(mode, from, to), t0 = Date.now();
   routeBatch([{ mode, from, to }]);
+  while (!(key in routeCache.data) && Date.now() - t0 < ms) await sleep(300);
+  return routeCache.data[key];
+}
+
+/**
+ * The train connection from one point to another with its rides and how long each takes, for the planner (a journey
+ * between two stays is built from it). A route kept from before rides had their minutes is asked for again.
+ */
+export async function railJourney(from: LatLng, to: LatLng, when?: string, ms = 90000): Promise<Route | null | undefined> {
+  const key = routeKey("train", from, to), kept = routeCache.data[key];
+  if (kept && kept.rides?.some((r) => r.mins == null)) delete routeCache.data[key];
+  const t0 = Date.now();
+  routeBatch([{ mode: "train", from, to, when }]);
   while (!(key in routeCache.data) && Date.now() - t0 < ms) await sleep(300);
   return routeCache.data[key];
 }

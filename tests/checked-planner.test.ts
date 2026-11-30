@@ -56,6 +56,7 @@ const server = http.createServer((req, res) => {
     if (mode === "old-ollama") return send('{"ok":true}');
     if (/only decides which day gets what/.test(prompt)) return send(++outlineCalls === 1 ? "Sure! Here is the outline you asked for." : JSON.stringify(outline));
     if (/^You are fixing/.test(prompt)) return send(JSON.stringify({ days: dates.map(fixed) }));
+    if (/^One stop of a day/.test(prompt)) return send(JSON.stringify({ action: "replace", place: "Lake Pavilion", where: "Annecy", description: "A pavilion by the lake.", transport: "Walk, 5 min", cost: null }));
     if (/^You are writing/.test(prompt)) {
       if (dates.includes("2030-06-12") && dates.length > 1 && !truncatedOnce) { truncatedOnce = true; return send('{"days":[{"date":"2030-06-12","items":[', "length"); }
       return send(JSON.stringify({ days: firstDraft().filter((d) => dates.includes(d.date)) }));
@@ -150,6 +151,52 @@ describe("a repeat the model won't fix", () => {
     expect(day.items.filter((x) => x.place === "Basilica of Fourvière")).toHaveLength(0);
     expect(result.checks!.fixedInCode.join(" ")).toMatch(/2030-06-11: left out "Basilica of Fourvière", already planned on another day/);
     expect(result.checks!.open.map((x) => x.code)).not.toContain("duplicate-place");
+  });
+});
+
+describe("planned in one go, then checked", () => {
+  /** What the model's usual planner returns: the whole trip, with its own (wrong) coordinates, a "where" on some
+   *  stops, the basilica on two days, and a dinner an hour after a lunch 2.5 h away (not a certain problem). */
+  const written = () => {
+    const days = firstDraft().map((d) => ({ ...d, items: d.items.map((x) => ({ ...x, lat: 1.23, lng: 4.56, durationMinutes: undefined })) }));
+    days[5].items[1] = { ...days[5].items[1], place: "Castello Brown", where: "Portofino", transport: "Train, 2 h" };
+    days[3].items[1] = { ...days[3].items[1], place: "Unknown Tower of Annecy", where: "Annecy" }; // no map knows it
+    return { itinerary: { summary: "The usual planner's summary.", destination: "France & Italy", days, tips: ["A tip."], totalEstimatedCost: 1 }, reasoning: "The usual planner's notes.", durationMs: 5, tokens: 100, engine: "fake (usual planner)", billing: "local" as const };
+  };
+  it("keeps the plan, finds every stop on the map in the town it says, and sends back only days with a certain problem", async () => {
+    chats.length = 0;
+    const trip = { ...fixtureTrip(), model: `local|ollama|${base}|fake` };
+    let wrote = 0;
+    const result = await planChecked(trip, fixturePlaces, () => {}, new AbortController().signal, fakeRoute, fakeGeo, async () => [], async () => { wrote++; return written(); });
+    expect(wrote).toBe(1);
+    // No outline, no days written in steps, and no day rewritten: the repeat on the 11th is left out in code, the
+    // place no map knows is asked about alone (one small question), and the tight drive on the 14th and the boat time
+    // on the 16th are for the usual planner's own judgement, not certain.
+    expect(chats.filter((c) => /only decides which day gets what|^You are writing|^You are fixing/.test(c.prompt))).toEqual([]);
+    expect(chats.filter((c) => /^One stop of a day/.test(c.prompt)).map((c) => /← this stop/.test(c.prompt) && /Unknown Tower of Annecy \(Annecy\) {3}← this stop/.test(c.prompt))).toEqual([true]);
+    const day = (date: string) => result.itinerary.days.find((d) => d.date === date)!;
+    expect(day("2030-06-11").items.some((x) => x.place === "Basilica of Fourvière")).toBe(false);
+    expect(day("2030-06-13").items[1]).toMatchObject({ place: "Lake Pavilion", where: "Annecy", time: firstDraft()[3].items[1].time, fixed: true });
+    expect(day("2030-06-13").items.map((x) => x.place).filter((p) => p !== "Lake Pavilion")).toEqual(firstDraft()[3].items.map((x) => x.place).filter((_, k) => k !== 1));
+    expect(day("2030-06-14").items.map((x) => x.time)).toEqual(firstDraft()[4].items.map((x) => x.time));
+    // Where the stops are comes from the map, not from the model's coordinates; a stop that says another town is there.
+    expect(day("2030-06-10").items.every((x) => typeof x.lat === "number" && x.lat !== 1.23 && x.fixed)).toBe(true);
+    expect(day("2030-06-15").items[1]).toMatchObject({ place: "Castello Brown", fixed: true });
+    expect(day("2030-06-15").items[1].lat).toBeCloseTo(44.3036 + 0.004, 3);
+    // The rest is the usual planner's own: its summary, tips and notes, with the checks' report after them.
+    expect(result.itinerary).toMatchObject({ summary: "The usual planner's summary.", tips: ["A tip."] });
+    expect(result.reasoning).toMatch(/^The usual planner's notes\.\n\n\*\*How this plan was checked\*\*[\s\S]*Planned in one go, then checked in code; only single stops were changed, no day was rewritten[\s\S]*"Unknown Tower of Annecy" isn't on the map; "Lake Pavilion" instead/);
+    expect(result.engine).toBe("fake (usual planner), checked planner");
+    expect(result.checks).toMatchObject({ daysRepaired: 0 });
+  });
+  it("plans step by step when planning in one go fails", async () => {
+    chats.length = 0; outlineCalls = 1; truncatedOnce = true;
+    const trip = { ...fixtureTrip(), model: `local|ollama|${base}|fake` };
+    const events: any[] = [];
+    const result = await planChecked(trip, fixturePlaces, (e) => events.push(e), new AbortController().signal, fakeRoute, fakeGeo, async () => [], async () => { throw new Error("the answer was cut off"); });
+    expect(events.some((e) => e.type === "status" && /in one go didn't work \(the answer was cut off\); planning it step by step/.test(e.text))).toBe(true);
+    expect(chats.some((c) => /only decides which day gets what/.test(c.prompt))).toBe(true);
+    expect(result.itinerary.days).toHaveLength(9);
   });
 });
 

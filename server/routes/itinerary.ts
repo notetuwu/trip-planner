@@ -8,7 +8,7 @@ import { runClaude } from "../ai/claude";
 import { runLocal } from "../ai/local";
 import { runResponses } from "../ai/responses";
 import { runGemini } from "../ai/gemini";
-import { fixChecked, planChecked } from "../ai/checked/planner";
+import { fixWritten, planChecked } from "../ai/checked/planner";
 import { ensureOllama } from "../ai/ollama-start";
 import { verifyWebsites } from "../ai/verify-links";
 import type { Runner, Trip } from "../ai/types";
@@ -118,8 +118,8 @@ export async function tripPlaces(trip: Trip): Promise<Place[]> {
   const cc = [...new Set(trip.stays.map((s) => s.cc).filter(Boolean))].join(",");
   const located = lists.map((l) => l.map((p) => {
     if (typeof p.lat === "number" && typeof p.lng === "number") return p;
-    const hit = geoCache.data[geoKey(p.address || p.title, cc)] as { lat?: number; lng?: number } | number | null | undefined;
-    return hit && typeof hit === "object" && typeof hit.lat === "number" ? { ...p, lat: hit.lat, lng: hit.lng } : p;
+    const hit = geoCache.data[geoKey(p.address || p.title, cc)] as { lat?: number; lng?: number; name?: string; label?: string } | number | null | undefined;
+    return hit && typeof hit === "object" && typeof hit.lat === "number" ? { ...p, lat: hit.lat, lng: hit.lng, guessed: true, foundAs: hit.name || String(hit.label || "").split(",")[0].trim() } : p;
   }));
   return [...mergeListPlaces(located, trip.stays, trip.mustSee), ...extra];
 }
@@ -197,7 +197,10 @@ export async function handleItinerary(req: Req, res: Res) {
     const checked = usesChecked(trip);
     // The checked planner talks to Ollama itself (runLocal would otherwise start it if it stopped).
     if (checked && String(trip.model || "").startsWith("local|ollama|") && !(await ensureOllama())) throw new Error("Ollama isn't running and couldn't be started. Start Ollama, then generate again.");
-    const run = checked ? (trip.fix ? fixChecked : planChecked) : runnerFor(String(trip.model || ""));
+    // The checked planner has the model's usual planner write the trip in one go, then checks it.
+    const usual = runnerFor(String(trip.model || ""));
+    // The page's fix round stays with the usual planner too; the days it sends back are found on the map again.
+    const run: Runner = checked ? (trip.fix ? (t, p, s, a) => fixWritten(usual, t, p, s, a) : (t, p, s, a) => planChecked(t, p, s, a, undefined, undefined, undefined, usual)) : usual;
     const result = await run(trip, places, send, abort.signal);
     if (researched) {
       result.reasoning = [`${researched.model} researched online first.`, result.reasoning].filter(Boolean).join("\n\n");

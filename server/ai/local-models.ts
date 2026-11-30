@@ -1,6 +1,7 @@
 // Local model servers (Ollama, LM Studio, llama.cpp, Jan, vLLM…), detected by probing their default ports.
 // More can be added with LOCAL_LLM_URLS (comma-separated base URLs).
 import type { LocalModel } from "../../shared/types";
+import { portal } from "../portal";
 import { getJson } from "../util/http";
 
 export const OLLAMA_URL = process.env.OLLAMA_URL || "http://127.0.0.1:11434";
@@ -26,11 +27,13 @@ export function parseModelId(id: string) {
 
 export async function detectLocalModels(): Promise<LocalModel[]> {
   const found: LocalModel[] = [];
+  // Inside a portal: the servers it found or was given, instead of the planner's own list (see portal.ts).
+  const shared = portal()?.models ? portal() : null, ollama = shared?.ollamaUrl || OLLAMA_URL, servers = shared ? shared.localServers : OPENAI_COMPAT;
   const probes = [
-    getJson(`${OLLAMA_URL}/api/tags`).then((d) => {
-      for (const m of d.models || []) found.push({ id: `local|ollama|${OLLAMA_URL}|${m.name}`, name: m.name, server: "Ollama", size: m.size });
+    getJson(`${ollama}/api/tags`).then((d) => {
+      for (const m of d.models || []) found.push({ id: `local|ollama|${ollama}|${m.name}`, name: m.name, server: "Ollama", size: m.size });
     }),
-    ...OPENAI_COMPAT.map(([server, base]) => getJson(`${base}/v1/models`).then((d) => {
+    ...servers.map(([server, base]) => getJson(`${base}/v1/models`).then((d) => {
       if (!Array.isArray(d?.data)) return;
       for (const m of d.data) if (m.id && !/embed/i.test(m.id)) found.push({ id: `local|openai|${base}|${m.id}`, name: m.id, server });
     })),

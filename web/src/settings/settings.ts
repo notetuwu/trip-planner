@@ -16,6 +16,7 @@ import { ext, icon } from "../core/icons";
 import { type AppPrefs, prefs, setPrefs } from "../core/prefs";
 import { CURRENCIES } from "../core/format";
 import { type Choice, choice, setTheme } from "../core/theme";
+import { openPortalSettings, portal } from "../core/portal";
 import { type UpdateInfo, install } from "../core/update";
 import { engineText, switchWindowMode } from "../core/window-mode";
 import { loadKeys, renderKeyRows } from "../generate/keys";
@@ -60,6 +61,9 @@ const GROUPS: [string, [Tab, Parameters<typeof icon>[0], string][]][] = [
 ];
 const TABS = GROUPS.flatMap(([, tabs]) => tabs);
 const tabName = (t: Tab) => TABS.find((x) => x[0] === t)![2];
+/** Inside a portal (core/portal.ts) the models and API keys are the portal's: AI models isn't offered here, and what
+ *  would open it opens the portal's settings instead. */
+const offered = (t: Tab) => !(portal?.models && t === "ai");
 /** Tabs with keys on them: the search finds them for "key", "api" and "token". */
 const KEY_TABS: Tab[] = ["ai", "search", "photos"];
 /** AI models: the provider whose page is open ("" = the list of them). */
@@ -87,6 +91,7 @@ const dialog = () => $<HTMLDialogElement>("#settingsDialog");
 
 /** Opens Settings at a tab; onKeyChange runs when it closes, if an AI key was added or removed meanwhile. */
 export async function openSettings(which: Tab = tab, onKeyChange?: () => void, provider: Provider | "" = "") {
+  if (!offered(which)) { openPortalSettings(); return; }
   tab = which; find = ""; aiOpen = "";
   updatedFrom = null;
   keysChanged = false; onKeysClosed = onKeyChange || null;
@@ -204,8 +209,11 @@ function render() {
   }
   const input = $<HTMLInputElement>("#setFind");
   if (input.value.trim() !== find) input.value = find;
-  $("#setNav").innerHTML = GROUPS.map(([name, tabs]) => `<div class="set-group"><span class="set-group-name">${name}</span>${tabs.map(nav).join("")}</div>`).join("");
+  $("#setNav").innerHTML = GROUPS.map(([name, tabs]) => `<div class="set-group"><span class="set-group-name">${name}</span>${tabs.filter(([t]) => offered(t)).map(nav).join("")}</div>`).join("")
+    + (portal?.models ? `<div class="set-group"><span class="set-group-name">${esc(portal.name)}</span><button type="button" class="set-tab" id="setPortal" title="Models and API keys are set in ${esc(portal.name)} while the planner is open inside it">${icon("sparkles")}<span>AI models</span></button></div>` : "");
   $$<HTMLButtonElement>("#setNav [data-tab]").forEach((b) => { b.onclick = () => showTab(b.dataset.tab as Tab); });
+  const toPortal = document.querySelector<HTMLButtonElement>("#setPortal");
+  if (toPortal) toPortal.onclick = () => { dialog().close(); openPortalSettings(); };
   if (find) renderFind();
   else if (tab === "general") renderGeneral();
   else if (tab === "credits") $("#setMain").innerHTML = creditsHtml();
@@ -256,6 +264,7 @@ function loadAccountTab() {
 }
 
 function showTab(t: Tab) {
+  if (!offered(t)) { dialog().close(); openPortalSettings(); return; }
   tab = t; find = ""; aiOpen = "";
   render();
   $("#setMain").scrollTop = 0;
@@ -293,7 +302,9 @@ const LIVE_HITS: Hit[] = [
 ];
 
 /** Every setting's title and description, read from the tabs' own markup (so the search can't drift from them). */
-function hits(): Hit[] {
+function hits(): Hit[] { return allHits().filter((h) => offered(h.tab)); }
+
+function allHits(): Hit[] {
   if (!settings) return LIVE_HITS;
   const out: Hit[] = [];
   const read = (t: Tab, html: string) => {
@@ -374,7 +385,7 @@ function generalHtml() {
       ${s?.packaged && s.appWindow ? `<div class="set-row"><div><b>Opens in</b><div class="hint">How the planner opens when you start it.</div></div>
         <select id="setWindow"><option value="app">Its own window</option><option value="browser">A browser tab</option></select></div>` : ""}
       <div class="set-row"><div><b>Theme</b><div class="hint">Light, dark, or following your system${loadError ? " (on this device)" : ""}.</div></div>
-        <div class="segs">${themeSeg("system", "System")}${themeSeg("light", "Light")}${themeSeg("dark", "Dark")}</div></div>
+        ${portal ? `<span class="hint">Follows ${esc(portal.name)} while the planner is open inside it.</span>` : `<div class="segs">${themeSeg("system", "System")}${themeSeg("light", "Light")}${themeSeg("dark", "Dark")}</div>`}</div>
     </div>
     ${loadError ? `<p class="hint">The other settings are on the computer the planner runs on.</p>` : `
     <div class="set-card">
@@ -547,7 +558,7 @@ function planningHtml() {
   return `
     <h3>Plan style</h3>
     <div class="set-card">
-      <div class="set-row"><div><b>Planner</b><div class="hint">Standard: the whole trip in one request (or step by step for local models, below). Checked (experimental, any model): first decides which day goes where, then writes a few days at a time. The model only names places, times and how to get there: where each stop is comes from your saved places, OpenStreetMap and lookups by name, the drives between towns from a routing service (the map draws them; the model writes no drives as stops). Every day is checked in code (dates, where you sleep, the time it takes between stops, opening hours, overlaps, repeats, must-sees, travel days that are too full, empty days, ferry or train times nobody looked up, events outside your stay) and only the days with problems go back; the fixes the page asks for afterwards go the same way. Costs are added up in code. More requests, so slower; research online works with Gemini or local models (or a research model under Search &amp; places).</div></div>
+      <div class="set-row"><div><b>Planner</b><div class="hint">Standard: the whole trip in one request (or step by step for local models, below). Checked (experimental, any model): the same plan in one go, then checked in code. Every stop is found on the map by its name in the town the plan says it's in (not by the model's coordinates); places that aren't on the map or are planned twice, ways that can't be done in the time given, missing meals, your must-sees and what you asked for in your notes are checked, and only what is wrong is fixed: one stop at a time, a whole day only when a must-see or request is missing. A little slower; if planning in one go fails, it plans in steps instead.</div></div>
         <div class="segs">${seg("planner", "legacy", "Standard")}${seg("planner", "checked", "Checked (experimental)")}</div></div>
       <div class="set-row"><div><b>Language</b><div class="hint">What the plan is written in. Place names stay as they're known locally.</div></div>
         <select id="tuneLang">${LANGUAGES.map((l) => opt(l, l || "English", t.language)).join("")}${t.language && !LANGUAGES.includes(t.language) ? opt(t.language, t.language, t.language) : ""}</select></div>

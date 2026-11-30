@@ -25,6 +25,9 @@ export const placeMarkers = new Map<string, L.CircleMarker>();
 /** A popup is open on the map (a redraw would close it: markers are drawn anew). */
 let popupOpen = false;
 export const popupIsOpen = () => popupOpen;
+let popupOpenedAt = 0;
+/** When the popup that is open was opened (the click that opened it came before). */
+export const popupOpened = () => popupOpenedAt;
 const afterPopup: (() => void)[] = [];
 /** Runs `fn` once the open popup closes (right away if none is open). */
 export function whenPopupCloses(fn: () => void) { if (popupOpen) afterPopup.push(fn); else fn(); }
@@ -140,7 +143,7 @@ export function initMap() {
   for (const layer of Object.values(layers)) layer.addTo(map);
   // Clicking empty map adds that spot; a click that merely closes an open popup doesn't.
   let popupClosedAt = 0;
-  map.on("popupopen", () => { popupOpen = true; });
+  map.on("popupopen", () => { popupOpen = true; popupOpenedAt = Date.now(); });
   map.on("popupclose", () => {
     popupClosedAt = Date.now(); popupOpen = false;
     // Redraws that waited for the popup (see drawMap) happen now.

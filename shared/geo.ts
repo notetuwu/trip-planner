@@ -94,6 +94,9 @@ export interface Ride {
   on: RideStop;
   off: RideStop;
   stops: RideStop[];
+  /** When it arrives, local time, and how many minutes the ride takes. */
+  arr?: string;
+  mins?: number;
   /** When it leaves, local time ("08:14"). */
   dep?: string;
   /** Its own stretch of the line, [lat, lng] (the rest of the leg is walking). */

@@ -33,3 +33,6 @@
 @media (max-width: 900px) {
   #gamesBtn, .games { display: none !important; }
 }
+
+/* Inside a portal (core/portal.ts) the games are the portal's own window: the planner's button for them is left out. */
+body.in-portal #gamesBtn { display: none; }

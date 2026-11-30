@@ -8,7 +8,7 @@ import { geo, geoKey } from "../geo/geocode";
 const routeStays = (): (RouteStay | null)[] => state.stays.map((s) => {
   const l = stayLoc(s);
   const trips = (s.dayTrips || []).filter((t) => t.place && geo[geoKey(t.place)]).map((t) => ({ lat: geo[geoKey(t.place)]!.lat, lng: geo[geoKey(t.place)]!.lng, place: t.place }));
-  return l && s.city ? { lat: l.lat, lng: l.lng, city: s.city, start: s.start, nights: Number(s.nights) || 0, trips } : null;
+  return l && s.city ? { lat: l.lat, lng: l.lng, city: s.city, start: s.start, nights: Number(s.nights) || 0, trips, travel: s.travel } : null;
 });
 
 export function mustSeeRoute(title: string, stays = routeStays()): MustSeeRoute | undefined {

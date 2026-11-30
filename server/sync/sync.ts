@@ -806,7 +806,7 @@ export function status(): SyncStatus {
     };
   }
   return {
-    configured: !!g.client(), ...g.clientInfo(), ...acc, ...g.signInState(), gmail: g.gmailAccounts(), identities: store.me().ids, editIds: store.me().ids.map(editId), pictures: pictures(),
+    configured: !!g.client() || g.lentDrive(), ...g.clientInfo(), ...acc, ...g.signInState(), gmail: g.gmailAccounts(), identities: store.me().ids, editIds: store.me().ids.map(editId), pictures: pictures(),
     dropbox: { configured: !!box.appKey(), keyFrom: box.keyFrom(), ...box.account(), ...box.signInState() },
     folders: s.folders, trips, running: !!current, lastRun, error: lastError, notices: s.notices,
   };

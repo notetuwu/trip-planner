@@ -1,7 +1,10 @@
 // Where every stop of a plan is, worked out in code from its name: the travelers' saved places, the real places from
 // OpenStreetMap the model was given, the stay for hotel stops, a transfer's destination, and otherwise a lookup of the
-// name around the town the day is in. Nothing comes from the model's idea of coordinates (a town's middle for every
-// stop, an invented street), so the checks measure real distances and the map pins what was planned.
+// name around the town the stop is in. That town is what the model says in the stop's "where" ("Trastevere, Rome": the
+// district, then the town), which a small local model knows even when its coordinates are wrong; without one, the
+// town the day is in. Nothing comes from the model's idea of coordinates (a town's middle for every stop, an invented
+// street), so the checks measure real distances and the map pins what was planned. A stop that isn't found is put
+// roughly in the town (or district) it says, marked as a guess: never in another town, and never as certain.
 import type { Day, ItineraryItem, Place } from "../../../shared/types";
 import type { GeoHit } from "../../../shared/geo";
 import { km } from "../../../shared/route";
@@ -15,7 +18,7 @@ export type GeoFn = (q: string, cc: string | undefined, near: [number, number] |
 export interface Town { name: string; lat: number; lng: number; cc?: string; /** What the lookup says it is ("village", "peak"). */ kind?: string }
 export type How = "saved" | "poi" | "stay" | "fixed" | "geocoded" | "near";
 /** Where a stop is and how that was found; "near": only roughly (a meal near a named spot), not shown as exact. */
-export interface Spot { lat: number; lng: number; how: How; name: string; hours?: string; cc?: string; /** What kind of place it is, when OpenStreetMap says ("museum", "public bath"). */ kind?: string; /** Only the town's middle (a meal that says no more than the town). */ rough?: boolean }
+export interface Spot { lat: number; lng: number; how: How; name: string; hours?: string; cc?: string; /** What kind of place it is, when OpenStreetMap says ("museum", "public bath"). */ kind?: string; /** Only the town's middle (a meal that says no more than the town). */ rough?: boolean; /** Not found on the map: only the middle of the town or district its "where" says. */ guess?: boolean }
 export type Located = Map<string, Spot>;
 export const spotKey = (date: string, i: number) => `${date}#${i}`;
 
@@ -32,10 +35,14 @@ export interface ResolveInput {
 const at = (p?: { lat?: number; lng?: number } | null): p is { lat: number; lng: number } => typeof p?.lat === "number" && typeof p?.lng === "number" && Number.isFinite(p.lat) && Number.isFinite(p.lng);
 /** How far a stop of a town may be from the town's point to count as found there. */
 const TOWN_REACH_KM = 60;
+/** How far from the town (or from where they are) a restaurant, café or fast-food branch of the name still is the one meant. */
+const EATERY_REACH_KM = 15;
 /** How far a ride out of a town of the day can go (a ferry to an island, a train to the next city). */
 const RIDE_REACH_KM = 150;
 /** A transfer's destination or a day-trip town can't be farther from the day than this. */
 const DAY_REACH_KM = 300;
+/** A place found farther than this from the district the stop says it's in is looked up again in the district. */
+const DISTRICT_KM = 2.5;
 
 /** A found place really has the stop's name: a distinctive word of the name (not "museum", "square" or the town) is in the hit's names. */
 export function sameName(query: string, hit: Pick<GeoHit, "name" | "label" | "names">, townWords: Set<string> = new Set(), inTown = false, searched: Set<string> = townWords) {
@@ -60,6 +67,37 @@ export function sameName(query: string, hit: Pick<GeoHit, "name" | "label" | "na
   return generic.length > 0 && generic.every((w) => found.has(w)) && (!town.length || town.some((w) => found.has(w)) || (inTown && town.some((w) => searched.has(w))));
 }
 
+/** A stop's "where" that says it is by the hotel ("near the hotel", "at our hotel"). */
+export const BY_HOTEL = /^(?:near|at|by|next to|around)\s+(?:the|our|your)\s+hotel$/i;
+interface District { name: string; lat: number; lng: number; /** A building, a station, a quarter: not a whole ward. */ fine: boolean }
+
+/** The parts of a stop's "where", the town last ("Trastevere, Rome" → ["Trastevere", "Rome"]; "Sintra" → ["Sintra"]). */
+export function whereParts(where: unknown): string[] {
+  return String(where ?? "").split(/[,;·|/]/).map((s) => s.replace(/\s*\([^)]*\)/g, "").trim()).filter((s) => s.length >= 2 && s.length <= 60);
+}
+
+/** The words of a name for telling two saved places apart: every one counts ("North", "South", "II"). */
+const nameWords = (s: string) => norm(s.split(",")[0]).split(" ").filter(Boolean);
+/**
+ * A stop's name is a saved place's: the same words, or one name is the start of the other ("Light Museum" for
+ * "Light Museum: Tower Building…", the long title cut at its colon, bar or bracket), or one has all the other's
+ * words and one more. A shared word is not enough: "Linden Chapel" isn't "Rose Chapel", "Lakeside accommodation"
+ * isn't "Lakeside Chapel", "Hilltop Temple" isn't the "Hilltop Temple Mountain Ropeway", and a store in one town isn't
+ * the one in another.
+ */
+export function sameSaved(a: string, b: string) {
+  const A = nameWords(a), B = nameWords(b);
+  const [s, l] = A.length <= B.length ? [A, B] : [B, A];
+  if (!s.length) return false;
+  if (s.length === l.length) return s.every((w, i) => w === l[i]) || (s.length > 1 && [...s].sort().join(" ") === [...l].sort().join(" "));
+  if (s.length < 2) return false;
+  if (l.length - s.length <= 1 && s.every((w) => l.includes(w))) return true;
+  // The longer title's own first part: what stands before its ":", "|", " - " or bracket.
+  const long = A.length <= B.length ? b : a;
+  const head = nameWords(long.split(/\s*(?::|\||｜|\s[-–—]\s|\(|（)/)[0]);
+  return head.length === s.length && s.every((w, i) => w === head[i]);
+}
+
 /** The towns a day happens in, in the order the day goes: where they wake up, the stops on the way, where they arrive. */
 export function dayTowns(f: Frame, i: number, frames: Frame[], stays: ResolveInput["stays"]): Town[] {
   const out: Town[] = [];
@@ -79,6 +117,10 @@ export function dayTowns(f: Frame, i: number, frames: Frame[], stays: ResolveInp
 }
 
 const SETTLEMENT = /^(city|town|village|hamlet|suburb|quarter|neighbourhood|locality|administrative|municipality|borough|district|island|county|state|region)$/;
+/** A part of a "where" that names a region, not a town ("Nagano Prefecture", "Tyrol region", "Nagano-ken"). */
+const REGION_WORD = /\b(prefecture|province|region|county|state|canton|district of|oblast|department)\b|[-\s](ken|fu|gun)$/i;
+const RAIL = /\b(train|rail|railway|shinkansen|metro|subway|tram|s-?bahn|u-?bahn)\b/i;
+const BOAT = /\b(ferry|ferries|boat|catamaran|ship|hydrofoil|cruise)\b/i;
 
 /**
  * Locates the stops of these days in place: lat/lng and `fixed` on the ones found for certain, lat/lng alone on rough
@@ -89,18 +131,17 @@ export async function resolveDays(days: Day[], input: ResolveInput, located: Loc
   const notes: string[] = [];
   const byDate = new Map(input.frames.map((f, i) => [f.date, i]));
   const savedExact = new Map(input.saved.map((p) => [lc(p.title), p]));
-  // A saved place under a slightly different name ("Chamonix" for "Chamonix, France"): most words of each in the
-  // other, and at least one of them a real name, not "bridge" or "museum" ("Chain Bridge" isn't "Pelješac Bridge").
-  const distinctShared = (a: string, b: string) => { const w = new Set(words(b.split(",")[0])); return words(a.split(",")[0]).some((x) => !GENERIC_WORDS.has(x) && w.has(x)); };
+  // A saved place under a slightly different name ("Chamonix" for "Chamonix, France", a long title cut short): see sameSaved.
   const savedNamed = (name: string): Place | null => {
     const n = lc(name).trim();
     const exact = savedExact.get(n) || savedExact.get(lc(namedMeal(name)));
     if (exact) return exact;
-    const hits = input.saved.filter((p) => names(name, p.title) && names(p.title, name) && distinctShared(name, p.title));
+    const hits = input.saved.filter((p) => sameSaved(name, p.title));
     return hits.length === 1 ? hits[0] : null;
   };
   const stayNamed = (name: string) => input.stays.find((s) => at(s) && (lc(s.city) === lc(name) || lc(short(s.city)) === lc(short(name)))) || null;
   const townCache = new Map<string, Town | null>();
+  const districts = new Map<string, District | null>();
   const townLookup = async (name: string, refs: Town[]): Promise<Town | null> => {
     const key = lc(name);
     if (!townCache.has(key)) {
@@ -127,6 +168,13 @@ export async function resolveDays(days: Day[], input: ResolveInput, located: Loc
       if (town && !towns.some((x) => lc(short(x.name)) === lc(short(town.name)))) towns.push(town);
     }
     if (!towns.length) continue;
+    // The towns the day itself names ("Zurich / Thun / Bern": a day trip asked for only in the notes), for the
+    // stops that don't say where they are.
+    for (const seg of String(d.city || "").split("/").map((s) => s.trim()).filter((s) => s && s.length <= 40)) {
+      if (towns.some((t) => norm(short(t.name)) === norm(short(seg)))) continue;
+      const t = await townLookup(seg, towns);
+      if (t && /^(city|town|village|hamlet|suburb|administrative|municipality|island)$/i.test(t.kind || "") && !towns.some((o) => km(o, t) < 2)) towns.push({ ...t, name: seg });
+    }
     const wake = fi > 0 && input.frames[fi - 1].sleep ? input.stays[input.frames[fi - 1].sleep!.idx] : f.legs[0] ? input.stays[f.legs[0].fromIdx] : sleep;
     const arrive = f.legs.length ? input.stays[f.legs[f.legs.length - 1].toIdx] : sleep;
     const pois = input.nearby.filter((n) => towns.some((t) => lc(short(t.name)) === lc(short(n.city)))).flatMap((n) => [...n.sights, ...n.food, ...(n.wished || [])]);
@@ -139,6 +187,20 @@ export async function resolveDays(days: Day[], input: ResolveInput, located: Loc
     // The day trip the day is about, by its title ("Venice Day Trip"), when it names one.
     const titled = f.legs.length ? -1 : towns.findIndex((t, k) => k >= tripFrom && names(d.title || "", short(t.name)));
     let current = 0;
+    /** The town the stop being looked up says it's in (its index among the day's towns), or -1. */
+    let said = -1;
+    /** The district the stop being looked up says it's in, when it was found. */
+    let area: District | null = null;
+    const districtOf = async (name: string, town: Town) => {
+      const key = `${lc(name)}|${lc(town.name)}`;
+      if (!districts.has(key)) {
+        const cc = [...new Set([...(input.countries || "").split(",").filter(Boolean), lc(town.cc || "")].filter(Boolean))].join(",");
+        const hit = norm(name) === norm(short(town.name)) ? null : await input.geo(`${name}, ${short(town.name)}`, cc || undefined, [town.lat, town.lng], "stop").catch(() => null);
+        // (Fine: a building, a station, a quarter. A ward or borough is a part of town whose middle says little.)
+        districts.set(key, hit && km(hit, town) < 40 ? { name, lat: hit.lat, lng: hit.lng, fine: !/^(administrative|city|town|borough|city_district|district|county|state|province|suburb|municipality)$/i.test(hit.kind || "") } : null);
+      }
+      return districts.get(key) || null;
+    };
     const rideTowns = new Set<number>();
     let here: { lat: number; lng: number } = towns[0];
     // Whether "here" is only roughly known (a ride found as the whole island it goes to, a meal somewhere in town).
@@ -170,7 +232,7 @@ export async function resolveDays(days: Day[], input: ResolveInput, located: Loc
     const reachOf = (x?: ItineraryItem) => {
       const t = x?.transport || "", m = /(\d+)\s*h(?:ours?|rs?)?(?:\s*(\d+)\s*min)?|(\d+)\s*min/i.exec(t);
       const mins = m ? (m[3] ? Number(m[3]) : Number(m[1]) * 60 + Number(m[2] || 0)) : 0;
-      if (/\b(walk|walking|on foot|stroll)\b/i.test(t) && !/\b(drive|car|bus|tram|metro|train|ferry|taxi)\b/i.test(t)) return Math.max(2, (mins || 15) * 0.1);
+      if (/\b(walk|walking|on foot|stroll)\b/i.test(t) && !/\b(drive|car|bus|tram|metro|train|ferry|taxi|line|jr|rail|railway|subway|shinkansen|express|monorail|s-?bahn|u-?bahn)\b/i.test(t)) return Math.max(2, (mins || 15) * 0.1);
       if (/\b(metro|tram|bus|subway|u-?bahn|s-?bahn|funicular|cable ?car|lift)\b/i.test(t) && mins && mins <= 45) return Math.max(8, mins * 1.2);
       if (/\b(taxi|drive|driving|car|uber)\b/i.test(t) && mins && mins <= 60) return Math.max(10, mins * 1.3 + 5);
       return Infinity;
@@ -178,6 +240,17 @@ export async function resolveDays(days: Day[], input: ResolveInput, located: Loc
     /** A restaurant or café by its name: a village that shares the name ("Rukavac" for "Konoba Rukavac") isn't it. */
     const EATERY = /^(konoba|restaurant|ristorante|restoran|trattoria|osteria|gostilna|gasthaus|gasthof|caf[ée]|caffè|kavarna|kavana|bistro|pizzeria|wirtshaus|brasserie|taverna|tavern|bar|pub|vegetari\p{L}+|vegan\p{L}*)(?![\p{L}])/iu;
     const SETTLEMENT = /^(city|town|village|hamlet|suburb|locality|island|islet|administrative|municipality|county|state|neighbourhood|quarter|isolated_dwelling|farm|postcode|street|road)$/i;
+    // The district the stop says it's in ("Alfama, Lisbon"): a place of the name found elsewhere in town (the
+    // other branch of a shop, a temple of the same name) gives way to one found in the district.
+    const inDistrict = async (part: string, far: Spot | null, eatery: boolean): Promise<Spot | null> => {
+      if (!area || (far && km(far, area) <= DISTRICT_KM)) return far;
+      const town = towns[current], cc = [...new Set([...(input.countries || "").split(",").filter(Boolean), lc(town.cc || "")].filter(Boolean))].join(",");
+      for (const q of [`${part}, ${area.name}, ${short(town.name)}`, `${part}, ${area.name}`]) {
+        const hit = await input.geo(q, cc || undefined, [area.lat, area.lng], "stop").catch(() => null);
+        if (hit && km(hit, area) <= DISTRICT_KM && sameName(part, hit, townWords, true, new Set(words(short(town.name)))) && !(eatery && SETTLEMENT.test(hit.kind || ""))) return { lat: hit.lat, lng: hit.lng, how: "geocoded", name: hit.name || part, cc: hit.cc, kind: hit.kind };
+      }
+      return far;
+    };
     const geocodeNear = async (name: string, here: { lat: number; lng: number }, reach = Infinity, eatery = EATERY.test(name)): Promise<Spot | null> => {
       if (!name || isTownName(name)) return null;
       // The town the day has got to first, then the others by distance; a name that carries one of the day's towns
@@ -188,11 +261,15 @@ export async function resolveDays(days: Day[], input: ResolveInput, located: Loc
       // A name looked up by itself may be any place of that name in the region ("Museo Civico" 25 km up the valley):
       // it has to be near, unless the way there is a ride or a drive.
       const bareLimit = Number.isFinite(reach) ? Math.max(10, reach) : 25;
+      // A name that carries one of the day's towns ("Thun old town & the lake") is in that town, whichever
+      // of its parts the map knows: not at an "Inland Sea" 20 km out.
+      const anchor = towns.find((t) => short(t.name).length >= 4 && ` ${norm(name)} `.includes(` ${norm(short(t.name))} `));
       for (const part of nameParts(name)) {
         if (isTownName(part) || words(part).length === 0) continue;
         const named = towns.find((t) => lc(part).includes(lc(short(t.name))));
         // Around where they are, too, when that's away from the town's middle (Hvar town, not the island's centre).
         const spots = (named ? [named] : order).flatMap((t) => (!hereRough && km(here, t) > 3 && km(here, t) < 40 ? [t, { ...t, lat: here.lat, lng: here.lng }] : [t]));
+
         for (const town of spots) {
           const cc = [...new Set([...(input.countries || "").split(",").filter(Boolean), lc(town.cc || "")].filter(Boolean))].join(",");
           const tw = short(town.name);
@@ -207,6 +284,10 @@ export async function resolveDays(days: Day[], input: ResolveInput, located: Loc
             if (!hit || km(hit, town) >= TOWN_REACH_KM || !sameName(part, hit, townWords, km(hit, town) < 5, new Set(words(short(town.name))))) continue;
             if (q === part && !lc(part).includes(lc(tw)) && km(hit, town) > bareLimit && km(hit, here) > bareLimit) continue;
             if (eatery && SETTLEMENT.test(hit.kind || "")) continue;
+            if (anchor && !named && km(hit, anchor) > EATERY_REACH_KM) continue;
+            // Somewhere to eat is in the town they are in, not a branch of the name 50 km away (the nearest
+            // "Burger Barn" the map knows, on a day in a town that has none).
+            if (eatery && km(hit, town) > EATERY_REACH_KM && km(hit, here) > EATERY_REACH_KM) continue;
             // Farther than the walk from the stop before allows, and away from every town the day is still in or going
             // to: another place of the name (a church 30 km up the coast, a café back in the town they left this
             // morning); in such a town it stands, the walk being the model's error.
@@ -215,10 +296,12 @@ export async function resolveDays(days: Day[], input: ResolveInput, located: Loc
             if (!named && !hereRough && km(hit, here) > reach && towns.every((t, k) => (k < current && !rideTowns.has(k)) || (k >= tripFrom && k !== current && !rideTowns.has(k)) || km(hit, t) > 5)) continue;
             // A name that carries the town, found much nearer to another town of the day: that town's place, not this
             // one's (the cathedral of Split for "Hvar Cathedral"). A name without a town may be anywhere the day goes.
-            if (named && towns.some((t) => t !== town && km(hit, t) < km(hit, town) / 2)) continue;
-            return { lat: hit.lat, lng: hit.lng, how: "geocoded", name: hit.name || part, cc: hit.cc };
+            if (named && towns.some((t) => t.name !== town.name && km(hit, t) < km(hit, named) / 2)) continue;
+            return inDistrict(part, { lat: hit.lat, lng: hit.lng, how: "geocoded", name: hit.name || part, cc: hit.cc, kind: hit.kind }, eatery);
           }
         }
+        const local = await inDistrict(part, null, eatery);
+        if (local) return local;
       }
       return null;
     };
@@ -231,7 +314,36 @@ export async function resolveDays(days: Day[], input: ResolveInput, located: Loc
       // another place of the same name: looked up here instead.
       if (p && (!at(p) || towns.some((t) => km(t, p) <= TOWN_REACH_KM))) {
         if (mark) { if (lc(p.title) !== lc(name)) notes.push(`"${name}" is your saved "${p.title}".`); mark.fromList = true; }
-        if (at(p)) return { lat: p.lat, lng: p.lng, how: "saved", name: p.title };
+        // Coordinates that were only looked up by the title (a list that has none) may be another place of the
+        // name: in another town than the stop says it's in they don't count, and away from the district it names the
+        // place found in that district wins.
+        const elsewhere = at(p) && p.guessed && said >= 0 && km(p, towns[said]) > TOWN_REACH_KM;
+        if (at(p) && !elsewhere) {
+          const saved: Spot = { lat: p.lat, lng: p.lng, how: "saved", name: p.title };
+          if (!p.guessed) return saved;
+          // Looked-up coordinates that contradict the plan itself: "Walk, 5 min" from a stop whose place is
+          // certain, yet kilometres away. The plan knows the two are next to each other (the shop in the tower's
+          // mall); the lookup found another branch. Looked for by the stop before, else shown roughly there.
+          // (Nothing of the name by the stop before, and the lookup found a place called exactly this: that is the
+          // place, and the plan has it in the wrong part of town. It stays where it is, and the walk is what's wrong.)
+          // ("The Lakeside Sculpture Park" found as "Lakeside Sculpture Park" is found exactly, too.)
+          const bare = (s: string) => norm(s).replace(/^the /, "");
+          const exact = !!p.foundAs && bare(p.foundAs) === bare(p.title);
+          if (mark && !hereRough && Number.isFinite(reach) && reach <= 3 && km(p, here) > Math.max(3, reach * 2)) {
+            const by = await geocodeNear(name, here, reach);
+            return by && km(by, here) <= reach ? by : exact ? saved : { lat: here.lat, lng: here.lng, how: "near", name: p.title, rough: true, guess: true };
+          }
+          const local = await inDistrict(name, saved, false);
+          if (local !== saved) return local;
+          // Not found in the district either. A building or quarter it names, kilometres from the looked-up spot,
+          // is still the better guess (a mall in the district the plan names, not a namesake across town); a whole ward isn't (its
+          // middle is far from everything in it, and the model may have the ward wrong).
+          // (Unless the lookup found the place under a shorter form of its own name, "City Aquarium" for "City
+          // Aquarium Oceanworld": then it found the place, and the district the plan gives is what's wrong.)
+          const tw = new Set(words(p.title)), fw = words(p.foundAs || "");
+          const close = exact || (fw.length >= 2 && fw.every((w) => tw.has(w)));
+          return area?.fine && !close && km(p, area) > 2 * DISTRICT_KM ? { lat: area.lat, lng: area.lng, how: "near", name: p.title, rough: true, guess: true } : saved;
+        }
       }
       const poi = poiNamed(name, here);
       if (poi && !(!hereRough && km(poi, here) > reach && km(poi, towns[current]) > 10)) return { lat: poi.lat, lng: poi.lng, how: "poi", name: poi.name, hours: poi.hours, kind: poi.kind };
@@ -274,8 +386,73 @@ export async function resolveDays(days: Day[], input: ResolveInput, located: Loc
         // (No time that fits, but the day is about a day trip and they're still at the stay: that's where it goes.)
         else if (titled >= 0 && current < tripFrom) { current = titled; here = towns[current]; hereRough = true; }
       }
-      delete x.where;
+      // Where the stop itself says it is ("Trastevere, Rome"; "Sintra" on a day they sleep in Lisbon): the day has got to
+      // that town, known to the frame or not, and the stop is looked up there, around its district when it names one.
+      area = null;
+      const parts = isHotelStop(x) ? [] : whereParts(x.where);
+      said = -1;
+      // A town of the day named anywhere in it comes first ("Seedorf, Lakeside, Uri": Lakeside); otherwise the
+      // last part that is a town and not its region or country ("Matsumoto, Nagano Prefecture": Matsumoto).
+      let ki = -1;
+      // (The most exact first: "Seedorf, Altdorf" is in Seedorf. Then a part that carries a town's name, "Mount Seedorf",
+      // "Altdorf Station"; not a region's, "Nagano Prefecture" for a stop in Matsumoto.)
+      for (let k = 0; k < parts.length && said < 0; k++) { said = towns.findIndex((t) => norm(short(t.name)) === norm(parts[k])); if (said >= 0) ki = k; }
+      for (let k = 0; k < parts.length && said < 0; k++) {
+        if (REGION_WORD.test(parts[k])) continue;
+        said = towns.findIndex((t) => { const n = norm(short(t.name)); return n.length >= 4 && ` ${norm(parts[k])} `.includes(` ${n} `); });
+        if (said >= 0) ki = k + 1; // (the part itself is the place in the town, so it may be the district)
+      }
+      // A town before another one ("Seedorf, Altdorf, Uri Canton"): the first is the one meant, the more exact
+      // of the two, when it is a town in its own right near where the day goes.
+      for (let k = 0; k < parts.length - 1 && said < 0; k++) {
+        // (Not a ward: "Chuo-ku, Sapporo" is in Sapporo, and Fukuoka has a Chuo-ku too.)
+        if (REGION_WORD.test(parts[k]) || /(-ku|-shi|-cho|-machi| ward| district| borough)$/i.test(parts[k])) continue;
+        const t = await townLookup(parts[k], towns);
+        if (!t || !/^(city|town|administrative|municipality)$/.test(t.kind || "") || !towns.some((o) => km(o, t) <= TOWN_REACH_KM)) continue;
+        ki = k;
+        said = towns.findIndex((o) => km(o, t) < 2);
+        if (said < 0) { towns.push({ ...t, name: parts[k] }); said = towns.length - 1; rideTowns.add(said); }
+      }
+      for (let k = parts.length - 1; k >= 0 && said < 0; k--) {
+        if (REGION_WORD.test(parts[k])) continue;
+        let t = await townLookup(parts[k], towns);
+        if (!t || /^(country|state|region|province|county)$/.test(t.kind || "")) continue;
+        ki = k;
+        // (A region the map files like a town, with the town itself before it: "Matsumoto, Nagano".)
+        if (t.kind === "administrative" && k > 0 && !REGION_WORD.test(parts[k - 1])) {
+          const inner = await townLookup(parts[k - 1], towns);
+          if (inner && /^(city|town|village)$/.test(inner.kind || "") && km(inner, t) < 80) { t = inner; ki = k - 1; }
+        }
+        const found = t;
+        said = towns.findIndex((o) => km(o, found) < 2);
+        if (said < 0) { towns.push({ ...found, name: parts[ki] }); said = towns.length - 1; rideTowns.add(said); }
+      }
+      // The district: the most exact part before the town that the map knows ("Harbour Arcade, Alfama, Lisbon":
+      // the building, else the ward), at most two looked up.
+      if (said >= 0 && ki > 0) {
+        // (Not the place's own name again: "The Model Shop Lisbon, Harbour Plaza 7F, Docklands, Lisbon". A district
+        // whose name is merely part of the place's is still its district: "Alfama" for "Glass Studio … Alfama Arcade".)
+        const ownName = (s: string) => norm(x.place).includes(norm(s)) && norm(s).length >= norm(x.place).length * 0.6;
+        const before = parts.slice(0, ki).filter((s) => /\p{L}{3,}/u.test(s) && !/^\d+\s*f$/i.test(s) && !sameSaved(s, x.place) && !ownName(s) && !BY_HOTEL.test(s));
+        for (const part of [...new Set([before[0], before.at(-1)])].filter((s): s is string => !!s)) { area = await districtOf(part, towns[said]); if (area) break; }
+      }
+      // "near the hotel, Lakeside": around the hotel itself, which the plan can't name any other way when the marker
+      // stands on a road with a number (the planner is told to write exactly that; a model left to name the hotel's
+      // part of town makes one up, and the stop lands in the middle of town).
+      if (parts.some((s) => BY_HOTEL.test(s))) {
+        const to = said >= 0 ? towns[said] : here;
+        const st = [arrive, wake].filter((s): s is NonNullable<typeof s> & { lat: number; lng: number } => !!s && at(s)).sort((p, q) => km(p, to) - km(q, to))[0];
+        if (st && (said < 0 || km(st, towns[said]) < 40)) { area = { name: "the hotel", lat: st.lat, lng: st.lng, fine: true }; if (said < 0) said = nearestTown(st); }
+      }
+      if (said >= 0) {
+        current = said;
+        const centre = area || towns[said];
+        if (km(here, centre) > (area ? DISTRICT_KM : 30)) { here = centre; hereRough = true; }
+      }
       const keep = (x.pinned || x.fixed) && at(x);
+      // The model's own coordinates, when it gave some: never taken as the place, but a better guess than a town's
+      // middle for a stop the map doesn't know, as long as they are where the stop says it is.
+      const hint = !keep && at(x) ? { lat: x.lat, lng: x.lng } : null;
       if (!keep) { delete x.lat; delete x.lng; delete x.fixed; }
       let spot: Spot | null = null;
       if (keep) spot = { lat: x.lat!, lng: x.lng!, how: "fixed", name: x.place };
@@ -295,6 +472,7 @@ export async function resolveDays(days: Day[], input: ResolveInput, located: Loc
           const town = way || (p && at(p) ? p : null) || (await townLookup(dest, towns));
           // A town of that name on the other side of the country ("Upper Lakes" in Hungary for a shuttle in Plitvice) isn't it.
           if (town && at(town) && towns.some((t) => km(t, town) <= RIDE_REACH_KM)) spot = { lat: town.lat, lng: town.lng, how: way || p ? "saved" : "geocoded", name: dest };
+
           // No town of that name within reach, on a ride that doesn't go far (the cable car up to "Seegrube"): a
           // place around where they are. (A shuttle bus "to Faraway" may go anywhere: left unknown.)
           else if (/\b(cable ?car|cableway|gondola|funicular|ropeway|chair ?lift|lift|cog|rack)\b/i.test(`${x.place} ${x.transport || ""}`)) spot = await geocodeNear(dest, here, 15);
@@ -305,20 +483,34 @@ export async function resolveDays(days: Day[], input: ResolveInput, located: Loc
           // "Split Riva Ferry Terminal": a place of its own; "Zugspitze" written as the way there: the day trip's place.
           spot = townMeant(x.place) >= 0 ? townSpot(townMeant(x.place)) : await geocodeNear(x.place, here);
         }
+        // A train arrives at the town's station, not in the town's middle (nor at the hotel: that stays as it is).
+        if (spot && spot.how === "geocoded" && dest && !stay && RAIL.test(`${x.place} ${x.transport || ""}`) && !/\bstation\b/i.test(dest)) {
+          const st = await input.geo(`${dest} Station`, input.countries || undefined, [spot.lat, spot.lng], "stop").catch(() => null);
+          if (st && km(st, spot) < 15 && /station|halt|stop|platform/i.test(st.kind || "")) spot = { lat: st.lat, lng: st.lng, how: "geocoded", name: `${dest} Station`, cc: st.cc };
+        }
       } else if (isHotelStop(x) && !savedExact.has(lc(x.place))) {
         const checkIn = isCheckIn(x.place), out = isCheckOut(x.place) || /breakfast/i.test(x.place);
         spot = stayOf(checkIn || (inArrival() && !out) ? arrive : wake);
       } else if ((MEAL_WORD.test(x.place) || GENERIC_MEAL.test(x.place)) && !namedMeal(x.place)) {
         // "Lunch near the Great Market Hall": roughly at the hall; "Dinner in Zagreb", "Lunch": roughly in the town
         // they're in (so the day's timeline can be checked), not pinned.
-        const nearWhat = mealSpot(x.place);
+        let nearWhat = mealSpot(x.place);
+        // "Breakfast near the hotel", or a meal whose "where" is the hotel: there (never another hotel the map knows).
+        const hotel = /^(?:the\s+|our\s+|your\s+)?hotel\b/i.test(nearWhat) || area?.name === "the hotel";
+        const home = hotel ? (area?.name === "the hotel" ? area : stayOf(inArrival() ? arrive : wake)) : null;
+        if (home) nearWhat = "";
         // "Dinner in Salzburg" after a day in Hallstatt is in Salzburg; "Lunch in Bad Ischl" in Bad Ischl.
         let ti = nearWhat ? townMeant(nearWhat) : -1;
-        const s = nearWhat && ti < 0 ? await findPlace(nearWhat, here, undefined, reachOf(x)) : null;
+        let s = nearWhat && ti < 0 ? await findPlace(nearWhat, here, undefined, reachOf(x)) : null;
+        // (A "Burger Barn" 60 km away isn't the one the meal is near: then it is where they are.)
+        if (s && km(s, here) > 25) { s = null; nearWhat = ""; }
+        if (home) s = { lat: home.lat, lng: home.lng, how: "near", name: "the hotel" };
         if (nearWhat && ti < 0 && !s) ti = await otherTown(nearWhat, here, x);
         if (ti >= 0) { current = ti; if (km(here, towns[ti]) >= 30) here = towns[ti]; }
         const town = towns[current];
-        spot = s ? { ...s, how: "near" } : town ? { lat: km(here, town) < 30 ? here.lat : town.lat, lng: km(here, town) < 30 ? here.lng : town.lng, how: "near", name: short(town.name), rough: true } : null;
+        // (A meal that names no town is where they are then: lunch after the castle on a day trip, not back where they sleep.)
+        const stay = ti < 0 || km(here, town) < 30;
+        spot = s ? { ...s, how: "near" } : town ? { lat: stay ? here.lat : town.lat, lng: stay ? here.lng : town.lng, how: "near", name: short(town.name), rough: true } : null;
       } else {
         spot = await findPlace(x.place, here, x);
         // "Lunch at Zugspitze Summit": no restaurant of that name, but they eat there: roughly at the place.
@@ -330,6 +522,12 @@ export async function resolveDays(days: Day[], input: ResolveInput, located: Loc
         current = titled; here = towns[titled]; hereRough = true;
         if (!spot) spot = townSpot(titled);
       }
+      // Not found, but it says where it is: roughly there (the district's or the town's middle), as a guess, so the
+      // map shows it in the right town and the stops after it are looked up around it.
+      if (!spot && said >= 0 && !isHotelStop(x)) {
+        const c = area || towns[said], own = hint && km(hint, c) <= (area ? 2 * DISTRICT_KM : 12) ? hint : c;
+        spot = { lat: own.lat, lng: own.lng, how: "near", name: x.place, cc: towns[said].cc, rough: true, guess: true };
+      } else if (!spot && hint && !isHotelStop(x) && !isTransfer(x) && towns.some((t) => km(hint, t) <= 12)) spot = { lat: hint.lat, lng: hint.lng, how: "near", name: x.place, cc: towns[current].cc, rough: true, guess: true }; // (in any town of the day: up on the day trip's mountain)
       if (!spot) continue;
       located.set(key, spot);
       if (spot.hours) located.get(key)!.hours = spot.hours;
@@ -345,7 +543,8 @@ export async function resolveDays(days: Day[], input: ResolveInput, located: Loc
     // the first stop after it that was found, when that is near.
     for (let i = 0; i < d.items.length; i++) {
       const x = d.items[i], s = located.get(spotKey(d.date, i));
-      if (!s || !isRide(x) || s.how !== "geocoded") continue;
+      // (A boat: a train's station is where it is, however near the first sight.)
+      if (!s || !isRide(x) || s.how !== "geocoded" || !BOAT.test(`${x.place} ${x.transport || ""}`)) continue;
       const next = d.items.slice(i + 1).map((y, j) => ({ y, s: located.get(spotKey(d.date, i + 1 + j)) })).find((o) => o.s && !isTransfer(o.y) && o.s.how !== "near");
       if (next && km(next.s!, s) < 25 && km(next.s!, s) > 0.5) { s.lat = next.s!.lat; s.lng = next.s!.lng; x.lat = s.lat; x.lng = s.lng; }
     }

@@ -1,15 +1,30 @@
-// The checked planner (Settings → Plan style → Planner → Checked, the default). Works with every model through
-// askModel (ask.ts), which enforces the JSON schemas where the provider can:
+// The checked planner (Settings → Plan style → Planner → Checked, experimental). Works with every model.
+//
+// One go, then checked (the usual way; checkWritten): the model's usual planner writes the whole trip in one request,
+// because a model that sees the whole trip plans it better than one fed an outline and a few days at a time (a small
+// local model above all: it kept every request in one go and lost half of them in steps). Then, in code:
+//   1. where every stop is (resolve.ts): found on the map by its name in the town and district the stop says it is in
+//      ("Trastevere, Rome"), never taken from the model's coordinates; a stop the map doesn't know is shown roughly there
+//   2. the checks that are certain whatever wrote the plan (validate.ts, CERTAIN_CHECKS): a place that isn't on the map
+//      or is twice in the trip, a way that can't be done in the time the plan itself gives it, what the travelers
+//      asked for (read into a checklist by one short request) or ruled out, a day without a meal
+//   3. repairs as small as the problem: in code where that is certain (a repeat left out, a meal added), one stop at a
+//      time where a place is made up or misplaced (the model is asked for that stop alone, and the map has to confirm
+//      the answer); a must-see or request that is on no day is reported, never forced in by rewriting a day
+// Nothing else of the plan is changed: no times shifted on estimates, no stops added.
+//
+// In steps (when one go fails: an answer cut off, a model that can't hold the trip), through askModel (ask.ts), which
+// enforces the JSON schemas where the provider can:
 //   0. model: before any planner runs (routes/itinerary.ts), their interests, wishes and notes are read into diets,
 //             allergies and the kinds of place they asked for (trip/prefs.ts), so the place lists suit them and a wish
 //             that no stop meets is sent back as a problem (validate.ts)
 //   1. code:  the trip's frame (frames.ts): dates, travel/full days, where they sleep, routed drives through the stops
 //             on the way, holidays where they actually are; research lines dated outside their stay are marked
-//   2. model: the outline: which day gets which places (short answer, one request)
+//   2. model: their own requests as a checklist, then the outline: which day gets which places (short answers)
 //   3. model: the days in detail, a few at a time, with a shared ledger of what earlier days already use. The model
-//             names places, times and how to get there; it gives no coordinates and writes no drives as stops.
-//   4. code:  where every stop is (resolve.ts: saved places, OpenStreetMap, the stay, lookups by name), the real time
-//             between stops that are far apart (routing service), then the checks (validate.ts)
+//             names places, the town each is in, times and how to get there; no coordinates, no drives as stops.
+//   4. code:  where every stop is (resolve.ts), the real time between stops that are far apart (routing service), then
+//             the checks (validate.ts)
 //   5. model: only the days with problems go back, with the problems; a rewrite is kept only if it's better
 //   6. code:  assembly: the drives between towns written into the first stop there with the routed time, costs added
 //             up, local currency, holidays and events filtered, must-sees left out reported
@@ -21,7 +36,8 @@ import { km } from "../../../shared/route";
 import { DAY_SIZE, paceOf } from "../../../shared/planner";
 import { errMsg } from "../../config";
 import { geoCache, geocodeOne, geoKey, locateTown } from "../../geo/geocode";
-import { waitForRoute } from "../../geo/routing";
+import { reverseGeocode, stopsNear } from "../../geo/search";
+import { railJourney, waitForRoute } from "../../geo/routing";
 import { researchWith } from "../../research/research-model";
 import { checkHours } from "../../trip/hours";
 import { type Eatery, eateries, type NearbyPlace } from "../../trip/nearby";
@@ -34,11 +50,15 @@ import { parseModelId, serverName } from "../local-models";
 import { addMissingMustSees, normalizeItinerary, parseJsonLoose } from "../output";
 import type { OnEvent, Trip } from "../types";
 import { annotateResearch, buildFrames, type Frame, type LocateFn, localCurrency, placeDayTrips, placeWayStops, routeFrames, type RouteFn, travelLoad, TOO_LONG_HOURS } from "./frames";
-import { batchPrompt, outlinePrompt, repairPrompt } from "./prompts";
+import { asksPrompt, batchPrompt, outlinePrompt, repairPrompt, splitPrompt, swapPrompt } from "./prompts";
+import { type JourneyIo, settleJourneys } from "./journey";
 import { type GeoFn, type Located, resolveDays, type Spot, spotKey } from "./resolve";
-import { CHECKED_VERSION, daysSchema, dropNulls, KINDS, OUTLINE_SCHEMA, type SchemaOptions } from "./schema";
+import { ASKS_SCHEMA, SPLIT_SCHEMA, SWAP_SCHEMA, CHECKED_VERSION, daysSchema, dropNulls, KINDS, OUTLINE_SCHEMA, type SchemaOptions } from "./schema";
 import { clock, doers, hm, isCheckIn, isDriveTransfer, isHotelStop, isMealStop, isRide, isTransfer, lc, mealSpot, minutes, namedMeal, norm, short, tidyProse, transferEnds } from "./text";
-import { type CheckContext, defaultMinutes, dropSameDayRepeats, dropStandIns, filterEvents, foldTransfers, isSubstantive, type Issue, names, orderByRoute, quickFixHours, quickFixMeals, score, shiftTimes, stayNotDrive, stripFrameDrives, tidyDays, unverifiedTimes, validatePlan, visits } from "./validate";
+import { type Ask, askMissing, CERTAIN_CHECKS, type CheckContext, defaultMinutes, dropSameDayRepeats, dropStandIns, filterEvents, foldTransfers, isSubstantive, type Issue, mealsAtPlaces, names, orderByRoute, quickFixHours, quickFixMeals, score, shiftTimes, stayNotDrive, stripFrameDrives, tidyDays, unverifiedTimes, validatePlan, visits } from "./validate";
+
+/** How far off the way (there and on, against going straight on) a restaurant may be before the meal is one eaten where they are. */
+const MEAL_DETOUR_KM = 8;
 
 /** Tunable limits (code-level settings of the checked planner). */
 export const CHECKED_LIMITS = {
@@ -78,19 +98,32 @@ const roadRoute: RouteFn = async (a, b) => {
   return r ? { hours: r.t / 3600, km: Math.round(r.d / 1000) } : r;
 };
 
+/** The timetable and the station names the journeys between stays are built from (journey.ts), with the real services. */
+export const realJourney: Pick<JourneyIo, "rail" | "nameAt"> = {
+  rail: (from, to, when) => railJourney(from, to, when),
+  nameAt: async (lat, lng) => (await stopsNear(lat, lng, 0.5)).find((s) => s.kind === "station")?.name || "",
+};
+
 /** Lookups through the same disk cache the page uses (so what's found here is known to the map at once). */
 export const geoCached: GeoFn = async (q, cc, near, kind) => {
   if (kind === "town") return locateTown(q, cc);
   const key = geoKey(q, cc, near, true);
   if (key in geoCache.data) { const v = geoCache.data[key]; return v && typeof v === "object" && "lat" in v ? (v as GeoHit) : null; }
-  const hit = await geocodeOne(q, cc, near, true).catch(() => null);
+  // A lookup that failed (the service refusing or down) says nothing about the place: asked once more, and never
+  // kept as "not found" (which would hide the place from every later plan).
+  let hit: GeoHit | null;
+  try { hit = await geocodeOne(q, cc, near, true); }
+  catch {
+    await new Promise((r) => setTimeout(r, 2500));
+    try { hit = await geocodeOne(q, cc, near, true); } catch { return null; }
+  }
   geoCache.data[key] = hit; geoCache.save();
   return hit;
 };
 
 /** A day from a model's answer, coerced into the app's shape (strict schemas send nulls; small models stray). The
- *  model's idea of where a stop is (if it gave one anyway) is dropped: resolve.ts finds that out. */
-export function coerceDay(raw: any): Day | null {
+ *  model's coordinates (if it gave any anyway) are dropped: resolve.ts finds the stop by its name in the town it says. */
+export function coerceDay(raw: any, written = false): Day | null {
   if (!raw || typeof raw !== "object" || !/^\d{4}-\d{2}-\d{2}$/.test(String(raw.date))) return null;
   const d = dropNulls(raw);
   const items: ItineraryItem[] = (Array.isArray(d.items) ? d.items : []).filter((x: any) => x && typeof x.place === "string" && x.place.trim()).map((x: any) => {
@@ -98,11 +131,15 @@ export function coerceDay(raw: any): Day | null {
     if (!KINDS.includes(item.kind as any)) item.kind = "other";
     if (item.cost != null) item.cost = Number(item.cost);
     if (item.durationMinutes != null) item.durationMinutes = Number(item.durationMinutes);
-    if (!item.pinned && !item.fixed) { delete item.lat; delete item.lng; }
-    delete item.where; delete (item as any).website;
+    // (`written`: a day of a plan the usual planner wrote: its coordinates stay as a hint for stops the map doesn't
+    // know, and its links stay.)
+    if (!item.pinned && !item.fixed && !written) { delete item.lat; delete item.lng; }
+    // (Where it says it is, "Trastevere, Rome", stays: the stop is looked up there.)
+    if (typeof item.where === "string" && item.where.trim()) item.where = item.where.trim().slice(0, 120); else delete item.where;
+    if (!written) delete (item as any).website;
     return item;
   });
-  return { date: String(d.date), city: String(d.city ?? ""), title: String(d.title ?? d.city ?? ""), notes: d.notes ? tidyProse(String(d.notes), 450) || undefined : undefined, estimatedCost: 0, items };
+  return { date: String(d.date), city: String(d.city ?? ""), title: String(d.title ?? d.city ?? ""), notes: d.notes ? tidyProse(String(d.notes), 450) || undefined : undefined, estimatedCost: written ? Number(d.estimatedCost) || 0 : 0, items };
 }
 
 /** The days of an answer, or null when it isn't one. */
@@ -111,6 +148,33 @@ function daysOf(text: string): Day[] | null {
   try { o = parseJsonLoose(text); } catch { return null; }
   if (!o || !Array.isArray(o.days)) return null;
   return o.days.map(coerceDay).filter((d: Day | null): d is Day => !!d);
+}
+
+/**
+ * A place of the outline by its name alone: small models add remarks in brackets ("Old Castle (Historic Site)",
+ * "Alfama (Lunch & Shopping)", "… (MUST SEE)") and list what isn't a place ("Return to Lisbon", the hotel, the
+ * airport). A saved place keeps its title as it is; "" for what isn't a place to visit.
+ */
+export function outlinePlace(raw: string, saved: Set<string> = new Set()) {
+  const n = raw.trim();
+  if (saved.has(lc(n))) return n;
+  const name = n.replace(/\s*[(\[]\s*[a-z][^)\]]*[)\]]\s*$/, "").replace(/\s*[(\[][^)\]]*\b(?:must[- ]?see|historic|lunch|dinner|breakfast|walk|shopping|optional|otherwise|if |stop|check[- ]?in|check[- ]?out|booked|visit|views?|site|lesser|light|evening|morning|afternoon|anime|figures?|experience|on the way|day trip)\b[^)\]]*[)\]]\s*$/i, "").replace(/\s+[-–]\s+(?:lunch|dinner|walk|shopping|visit|must[- ]?see).*$/i, "").trim();
+  if (!name || /^(return|back|travel|transfer|arrive|arrival|depart|departure|flight|fly|drive|check[- ]?(in|out))\b/i.test(name) || /^(the\s+)?(airport|station|airport\s*\/\s*station)$/i.test(name) || isHotelStop({ place: name })) return "";
+  return name;
+}
+
+/** The checklist from a model's answer: entries with something to check them by, their dates within the trip. */
+export function asksOf(raw: any, frames: Frame[]): Ask[] {
+  const first = frames[0]?.date || "", last = frames.at(-1)?.date || "";
+  const list = (v: unknown) => (Array.isArray(v) ? v.map((s) => String(s ?? "").trim()).filter((s) => s.length >= 3 && s.length <= 60) : []);
+  return (Array.isArray(raw?.asks) ? raw.asks : []).map((a: any): Ask | null => {
+    const what = String(a?.what ?? "").trim(), names = list(a?.names), words = names.length ? [] : list(a?.words);
+    if (!what || (!names.length && !words.length)) return null;
+    const m = /^(\d{4}-\d{2}-\d{2})(?:\s*\.\.\s*(\d{4}-\d{2}-\d{2}))?$/.exec(String(a?.when ?? "").trim());
+    let from = m ? m[1] : "", to = m ? m[2] || m[1] : "";
+    if (from && (from > to || to < first || from > last)) { from = ""; to = ""; }
+    return { what: what.slice(0, 160), names: names.slice(0, 4), words: words.slice(0, 3), from, to };
+  }).filter((a: Ask | null): a is Ask => !!a).slice(0, 12);
 }
 
 /** Groups of consecutive days to write together: the days of one stay, at most `size` at a time. */
@@ -148,7 +212,7 @@ export async function travelNeeds(days: Day[], located: Located, route: RouteFn,
     for (const i of line) {
       const x = d.items[i], s = located.get(spotKey(d.date, i));
       if (!s || isDriveTransfer(x)) continue;
-      if (anchor && !isRide(x) && !/\b(ferry|boat|catamaran|flight|plane|train|rail)\b/i.test(x.transport || "")) {
+      if (anchor && !isRide(x) && !/\b(ferry|boat|catamaran|flight|plane|train|rail|shinkansen|express)\b/i.test(x.transport || "")) {
         if (km(anchor, s) >= CHECKED_LIMITS.routeFromKm) {
           const r = await route(anchor, { ...s, name: x.place });
           if (r) into[spotKey(d.date, i)] = r.hours * 60;
@@ -186,6 +250,7 @@ export async function prepareFrames(frames: Frame[], trip: Trip, route: RouteFn,
   const way = await placeWayStops(frames, trip, route);
   const trips = await placeDayTrips(frames, trip, route, locate);
   await routeFrames(frames, trip, route);
+  for (const [i, where] of await hotelPlaces(trip, countries, geo)) for (const f of frames) if (f.sleep?.idx === i) f.sleep.where = where;
   return { notes: [...way, ...trips.notes], moves: trips.moves };
 }
 
@@ -200,7 +265,7 @@ export async function contextFor({ trip, places, frames, route, geo }: Setup, da
     frames, stays: trip.stays, mustSee: trip.mustSee || [], skip: trip.skip || [], saved: places, pace: paceOf(trip.pace), getAround: trip.getAround || "",
     dailyBudget: trip.budgetPer === "person" ? trip.dailyBudget * (Number(trip.travelers) || 1) : trip.dailyBudget,
     known: [...(trip.trains || []), trip.researchNotes || "", trip.notes || "", ...(trip.bookings || []).map((b) => `${b.name} ${b.from || ""} ${b.to || ""}`)].join("\n"),
-    located: new Map(), hops: {}, wants: trip.prefs?.wants || [], wished: trip.nearby || [], dayStart: trip.dayStart || "",
+    located: new Map(), hops: {}, wants: trip.prefs?.wants || [], wished: trip.nearby || [], dayStart: trip.dayStart || "", breakfast: trip.breakfast || "",
   };
   const notes = await refresh({ trip, places, frames, route, geo }, ctx, days);
   return { ctx, notes };
@@ -434,7 +499,8 @@ export async function nameMeals(trip: Trip, ctx: CheckContext, days: Day[], arou
     if (Date.now() > deadline) return;
     found.set(key, await Promise.race([around(s.lat, s.lng).catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), Math.max(1000, deadline - Date.now())))]));
   });
-  let named = 0;
+  let named = 0, listed1 = 0;
+  const offered = new Set<string>();
   for (const { d, x, i, s } of targets) {
     const dinner = /\b(dinner|supper)\b/i.test(x.place);
     const all: Eatery[] = [...listed, ...eateries(found.get(cell(s!)) || [], prefs)];
@@ -443,18 +509,39 @@ export async function nameMeals(trip: Trip, ctx: CheckContext, days: Day[], arou
     const fits = (reach: number) => all.filter((p) => km(p, s!) <= reach && (dinner ? /restaurant|biergarten|pub/ : /restaurant|cafe|biergarten|pub/).test(p.kind) && !used.has(norm(p.name)) && open(p))
       .sort((a, b) => Number(b.suits) - Number(a.suits) || (tableScore(b, cc) - km(b, s!) * 4) - (tableScore(a, cc) - km(a, s!) * 4));
     const reach = s!.rough ? 1.2 : 0.7;
-    const pick = fits(reach)[0] || fits(reach * 1.6)[0];
-    if (!pick) continue;
+    // A diet that most kitchens can't simply cook around (vegan, gluten-free, halal, kosher) takes only a place
+    // tagged for it, looked for a little farther out; with none, the meal stays as the model wrote it ("Dinner near
+    // the station", with what to ask for) rather than becoming the grill house that happens to be nearest.
+    const strict = prefs.diet.some((d) => d === "vegan" || d === "gluten_free" || d === "halal" || d === "kosher");
+    const pick = strict ? [...fits(reach), ...fits(reach * 1.6), ...fits(reach * 3)].find((p) => p.suits) : fits(reach)[0] || fits(reach * 1.6)[0];
+    if (!pick) {
+      // None tagged for their diet: the meal keeps its name ("Lunch near the castle"), with the places that are
+      // there to choose from, and the warning that none says it caters for them.
+      // (Other places each evening of a stay, as far as there are some.)
+      const all3 = [...new Map([...fits(reach), ...fits(reach * 1.6)].map((p) => [norm(p.name), p])).values()];
+      const near = [...all3.filter((p) => !offered.has(norm(p.name))), ...all3.filter((p) => offered.has(norm(p.name)))].slice(0, 3);
+      for (const p of near) offered.add(norm(p.name));
+      if (strict && near.length && !/Places to eat (near|by)/.test(x.description || "")) {
+        x.description = `${(x.description || "").trim()} Places to eat near here: ${near.map((p) => `${p.name} (${p.kind}, ${Math.max(50, Math.round(km(p, s!) * 20) * 50)} m)`).join(", ")}. From OpenStreetMap, where none of them is tagged as catering for their diet: ask before sitting down, and check reviews.`.trim();
+        listed1++;
+      }
+      continue;
+    }
+    // (Two more that would do as well, to choose from on the spot.)
+    const others = [...new Map([...fits(reach), ...fits(reach * 1.6)].filter((p) => p !== pick && norm(p.name) !== norm(pick.name) && (p.suits || !pick.suits)).map((p) => [norm(p.name), p])).values()].slice(0, 2);
     const where = mealSpot(x.place), far = Math.round(km(pick, s!) * 20) * 50;
     const what = [pick.kind, ...pick.extras].join(", ");
     const diet = prefs.diet.length && !pick.suits ? ` Not tagged as catering for their diet: ask before sitting down.` : "";
-    x.description = `${(x.description || "").trim()} ${pick.name} (${what}) is ${far < 100 ? "right" : `about ${far} m`} ${where ? `from ${where}` : "from where they are then"}: picked from OpenStreetMap, which has no ratings, so check reviews first.${diet}`.trim();
+    x.description = `${(x.description || "").trim()} ${pick.name} (${what}) is ${far < 100 ? "right" : `about ${far} m`} ${where ? `from ${where}` : "from where they are then"}: picked from OpenStreetMap, which has no ratings, so check reviews first.${diet}${others.length ? ` Also near: ${others.map((p) => `${p.name} (${p.kind}, ${Math.max(50, Math.round(km(p, s!) * 20) * 50)} m)`).join(", ")}.` : ""}`.trim();
     x.place = pick.name; x.kind = "meal"; x.lat = pick.lat; x.lng = pick.lng; x.fixed = true;
     ctx.located!.set(spotKey(d.date, i), { lat: pick.lat, lng: pick.lng, how: "poi", name: pick.name, hours: pick.hours, kind: pick.kind });
     used.add(norm(pick.name));
     named++;
   }
-  return named ? [`${named} of ${targets.length} meals without a restaurant got a real one near where they are then (OpenStreetMap; no ratings there, so check reviews).`] : [];
+  return [
+    ...(named ? [`${named} of ${targets.length} meals without a restaurant got a real one near where they are then (OpenStreetMap; no ratings there, so check reviews).`] : []),
+    ...(listed1 ? [`${listed1} meal${listed1 > 1 ? "s" : ""} without a restaurant list the places to eat near there (none tagged for their diet).`] : []),
+  ];
 }
 
 /**
@@ -585,7 +672,7 @@ JSON only: {"stops": [{"n": 1, "closed": false, "open": "09:00-18:00"}, ...]} wi
 
 /** Shared by planning and fixing: a sight still repeated after the repairs goes when its day keeps enough; drives the
  *  model wrote as stops are folded into the next stop; departure times without a source are marked. */
-async function settle(setup: Setup, ctx: CheckContext, days: Day[], issues: Issue[], stats: PlanChecks) {
+async function settle(setup: Setup, ctx: CheckContext, days: Day[], issues: Issue[], stats: PlanChecks, opts: { fold?: boolean } = {}) {
   const size = DAY_SIZE[ctx.pace];
   let changed = new Set<string>();
   // A rewrite may have brought a restaurant back twice in a day, a place twice in a day, or a lunch at dinner time.
@@ -597,6 +684,8 @@ async function settle(setup: Setup, ctx: CheckContext, days: Day[], issues: Issu
     const d = days.find((y) => y.date === x.date)!, stop = d.items[x.item!];
     if (!stop || !namedMeal(stop.place)) continue;
     const t = minutes(stop.time), word = t >= 16 * 60 ? "Dinner" : t >= 11 * 60 ? "Lunch" : t < 10 * 60 + 30 ? "Breakfast" : "Coffee";
+    // (The same café for breakfast every morning of a stay is how people travel, not a repeat.)
+    if (word === "Breakfast") continue;
     const was = stop.place; stop.place = `${word} near ${namedMeal(stop.place)}`; stop.kind = "meal";
     stats.fixedInCode.push(`${x.date}: "${was}" was already the restaurant on another day; made it "${stop.place}".`);
     changed.add(d.date);
@@ -610,6 +699,7 @@ async function settle(setup: Setup, ctx: CheckContext, days: Day[], issues: Issu
     const was = stop.place;
     // (Dinner is back where they sleep; lunch is near what they see before it.)
     stop.place = word === "Lunch" && before ? `Lunch near ${before.place}` : `${word} in ${town}`;
+    if (word === "Dinner") stop.where = `near the hotel, ${town}`;
     stop.kind = "meal"; delete stop.lat; delete stop.lng; delete stop.fixed;
     stats.fixedInCode.push(`${x.date}: "${was}" is closed at ${stop.time}; made it "${stop.place}" (a place that is open then is picked instead).`);
     changed.add(d.date);
@@ -630,7 +720,13 @@ async function settle(setup: Setup, ctx: CheckContext, days: Day[], issues: Issu
     const generic = before && isMealStop(before[0]) && !namedMeal(before[0].place);
     const near = !before || isHotelStop(before[0]) ? inTown : generic ? (mealSpot(before[0].place) ? `near ${mealSpot(before[0].place)}` : inTown) : `near ${namedMeal(before[0].place) || before[0].place}`;
     const meal: ItineraryItem = { time: clock(t), place: `${lunch ? "Lunch" : "Dinner"} ${near}`, kind: "meal", description: "", durationMinutes: lunch ? 60 : 90, transport: "Walk, 5 min" };
-    d.items.splice(before ? before[1] + 1 : d.items.length, 0, meal);
+    // A day that ends with the ride back (a day trip by train): dinner is where they sleep, after the ride.
+    const lastStop = d.items.at(-1);
+    if (!lunch && lastStop && isTransfer(lastStop) && !Number.isNaN(minutes(lastStop.time))) {
+      meal.time = clock(Math.max(want, minutes(lastStop.time) + (Number(lastStop.durationMinutes) || 120)));
+      meal.place = `Dinner ${inTown}`;
+      d.items.push(meal);
+    } else d.items.splice(before ? before[1] + 1 : d.items.length, 0, meal);
     stats.fixedInCode.push(`${x.date}: added "${meal.place}" at ${meal.time} (the day had no ${lunch ? "lunch" : "dinner"}).`);
     changed.add(d.date);
   }
@@ -652,7 +748,8 @@ async function settle(setup: Setup, ctx: CheckContext, days: Day[], issues: Issu
       changed.add(d.date);
     }
   }
-  const folded = foldTransfers(days);
+  // (Not in a plan the usual planner wrote: its drives between towns are stops of their own, which the page shows as the journey.)
+  const folded = opts.fold === false ? [] : foldTransfers(days);
   if (folded.length) {
     stats.fixedInCode.push(`Folded ${folded.length} drive${folded.length > 1 ? "s" : ""} or walk${folded.length > 1 ? "s" : ""} written as stops into the stop${folded.length > 1 ? "s" : ""} they lead to.`);
     for (const n of folded) changed.add(n.slice(0, 10));
@@ -666,7 +763,357 @@ async function settle(setup: Setup, ctx: CheckContext, days: Day[], issues: Issu
   if (changed.size) await refresh(setup, ctx, days.filter((d) => changed.has(d.date)));
 }
 
-export async function planChecked(input: Trip, allPlaces: Place[], onEvent: OnEvent, abort: AbortSignal, route: RouteFn = roadRoute, geo: GeoFn = geoCached, eat: EatFn = eateriesAround): Promise<RunResult> {
+/**
+ * One stop at a time: a sight the map doesn't know (made up, or under a name no map has), or one that isn't where the
+ * day is (the way to it can't be done in the time given, and it is far from the stops around it). The model is asked
+ * for a replacement for that stop alone; it is taken when the map finds it near the stops around it and the trip
+ * doesn't have it yet. Otherwise the stop goes when the day keeps enough, or stays and is reported. The rest of the
+ * day is never touched. Returns notes.
+ */
+async function swapStops(setup: Setup, ctx: CheckContext, days: Day[], ask: Asker, onEvent: OnEvent, limit = 8): Promise<string[]> {
+  const notes: string[] = [];
+  const tried = new Set<string>();
+  for (let n = 0; n < limit; n++) {
+    const issue = validatePlan(days, ctx).find((x) => (x.code === "not-found" || x.code === "impossible-way") && x.date && x.item != null && !tried.has(`${x.date}|${days.find((d) => d.date === x.date)?.items[x.item!]?.place}`));
+    if (!issue) break;
+    const d = days.find((y) => y.date === issue.date)!, i = issue.item!, old = d.items[i];
+    tried.add(`${d.date}|${old.place}`);
+    const spot = (k: number) => ctx.located?.get(spotKey(d.date, k));
+    // Around it: the nearest stops before and after whose places are certain.
+    // (Not a meal: a dinner planned next to a stroll that is across the mountain doesn't make the stroll belong there.)
+    const anchor = (k: number) => !!spot(k) && spot(k)!.how !== "near" && !isMealStop(d.items[k]);
+    const before = d.items.map((_, k) => k).filter((k) => k < i && anchor(k)).at(-1), after = d.items.map((_, k) => k).find((k) => k > i && anchor(k));
+    const around = [before, after].filter((k): k is number => k != null).map((k) => spot(k)!);
+    if (issue.code === "impossible-way") {
+      // Only when the stop itself is the one out of place: far from what is before it and from what is after it. A
+      // way that is merely given too little time is the model's wording, and is left as a note.
+      const s = spot(i);
+      // (A saved place whose own pin is certain is out of place just the same: the plan put a pagoda that stands
+      // 60 km away on a day in town, as a five-minute walk. A must-see stays, and is reported.)
+      if (!s || !around.length || around.some((a) => km(a, s) < 12) || ctx.mustSee.some((m) => lc(m) === lc(old.place))) continue;
+    }
+    onEvent({ type: "status", text: `Checking the plan: "${old.place}" on ${d.date.slice(5)} ${issue.code === "not-found" ? "isn't on the map" : "isn't where the day is"}; asking for one that is…` });
+    const used = days.flatMap((y) => y.items.filter((x) => isSubstantive(x) || (isMealStop(x) && namedMeal(x.place))).map((x) => namedMeal(x.place) || x.place));
+    let got: any = null;
+    // (A name the map doesn't know may be a real place under another name: asked for that first.)
+    const problem = issue.code === "not-found"
+      ? `"${old.place}" wasn't found on the map under that name. If it is a real place, "replace" it with the same place under the name a map shows it by (its official or local name, without remarks). Only if it doesn't exist, or you aren't sure it does, replace it with another real place near the stops around it.`
+      : issue.message;
+    try { got = dropNulls(parseJsonLoose(await ask(`One stop: ${old.place} (${d.date})`, swapPrompt(setup.trip, setup.frames.find((f) => f.date === d.date)!, d, i, problem, used.filter((u) => u !== old.place)), { name: "swap", schema: SWAP_SCHEMA }, "a replacement for one stop"))); }
+    catch (e) { if (/Stopped/.test(errMsg(e)) || (e as any)?.name === "AbortError") throw e; }
+    const backup = structuredClone(old);
+    const place = String(got?.place ?? "").trim();
+    let taken = false;
+    if (got?.action === "replace" && place && !used.some((u) => names(u, place) && names(place, u))) {
+      d.items[i] = { ...old, place, where: String(got.where ?? old.where ?? "").trim() || undefined, description: tidyProse(String(got.description ?? "")), transport: String(got.transport ?? old.transport ?? "").trim() || undefined, ...(got.cost != null ? { cost: Number(got.cost) } : { cost: undefined }), fromList: undefined, website: undefined, mustSee: undefined };
+      delete d.items[i].lat; delete d.items[i].lng; delete d.items[i].fixed;
+      await refresh(setup, ctx, [d]);
+      const s = spot(i);
+      // Taken when the map knows it, near the stops around it, and nothing new is wrong with it.
+      taken = !!s && !s.guess && !/^(city|town|village|hamlet|suburb|quarter|neighbourhood|borough|district|administrative|locality)$/i.test(s.kind || "") && !/,/.test(place) && (!around.length || around.some((a) => km(a, s) < 12)) && !validatePlan(days, ctx).some((x) => x.date === d.date && x.item === i && CERTAIN_CHECKS.has(x.code));
+      if (taken) notes.push(`${d.date}: "${backup.place}" ${issue.code === "not-found" ? "isn't on the map" : "isn't where the day is"}; "${place}" instead.`);
+    }
+    if (!taken) {
+      // Left out when the day keeps enough to do, or when it is somewhere else altogether; else it stays, reported.
+      const left = d.items.filter((y, k) => k !== i && isSubstantive(y)).length;
+      // (A place the map doesn't know stays, shown roughly where it should be: it may well be real.)
+      if (issue.code === "impossible-way" && left >= 1) {
+        d.items.splice(i, 1);
+        notes.push(`${d.date}: left out "${backup.place}" (it isn't where the day is, and no replacement near was found).`);
+      } else d.items[i] = backup;
+      await refresh(setup, ctx, [d]);
+    }
+  }
+  return notes;
+}
+
+/**
+ * Where each hotel is, in words the model can plan with, when that's away from the middle of its town (a marker set
+ * by hand up by the lake, 9 km from the station): how far and which way, and the known place it is next to. By the
+ * stay's index.
+ */
+async function hotelPlaces(trip: Trip, countries: string | undefined, geo: GeoFn, named = false, places: Place[] = []): Promise<Map<number, string>> {
+  const out = new Map<number, string>();
+  for (const [i, s] of trip.stays.entries()) {
+    if (!at(s) || !s.city) continue;
+    const centre = await geo(short(s.city), countries, null, "town").catch(() => null);
+    const far = centre ? km(s, centre) : 0;
+    if (!centre || far < 2 || far > 60) continue;
+    const ns = s.lat - centre.lat, ew = (s.lng - centre.lng) * Math.cos(s.lat * Math.PI / 180);
+    const dir = [Math.abs(ns) > Math.abs(ew) / 2 ? (ns > 0 ? "north" : "south") : "", Math.abs(ew) > Math.abs(ns) / 2 ? (ew > 0 ? "east" : "west") : ""].filter(Boolean).join("-");
+    const mark = (trip.nearby || []).filter((n) => lc(n.city) === lc(s.city)).flatMap((n) => n.sights).filter((p) => km(p, s) <= 1.2).sort((a, b) => Number(!!b.known) - Number(!!a.known) || km(a, s) - km(b, s))[0];
+    // (With the real map only: the part of town the marker is in, "Seedorf", says more to a model than a compass point.)
+    const area = named && geo === geoCached ? (await reverseGeocode(s.lat, s.lng).catch(() => null))?.options.find((o) => o.level === "area")?.name || "" : "";
+    // What it is next to, by name: a compass point means nothing to a model ("8 km south-west of the middle of town"
+    // was read as the town's main station), a bus stop, a pier or a place they saved does ("by the Seedorf bus
+    // stop and Seedorf Pier, 600 m from the lake chapel").
+    const stops = named && geo === geoCached ? await stopsNear(s.lat, s.lng, 0.5).catch(() => []) : [];
+    const by = (["station", "pier", "bus stop"] as const).map((k) => stops.find((x) => x.kind === k)).filter((x): x is NonNullable<typeof x> => !!x).slice(0, 2)
+      .map((x) => (new RegExp(`\\b(${x.kind === "pier" ? "port|pier|terminal|harbou?r" : x.kind === "station" ? "station" : "bus"})\\b`, "i").test(x.name) ? x.name : `the ${x.name} ${x.kind}`));
+    const own = named ? places.flatMap((p) => (at(p) ? [{ title: p.title, far: km({ lat: p.lat, lng: p.lng }, s) }] : [])).filter((p) => p.far <= 1.5 && p.far > 0.05 && lc(short(p.title)) !== lc(short(s.city))).sort((a, b) => a.far - b.far)[0] : undefined;
+    const walk = own ? `${own.far < 1 ? `${Math.max(100, Math.round(own.far * 10) * 100)} m` : `${own.far.toFixed(1)} km`} from ${own.title}` : "";
+    out.set(i, `${area && lc(area) !== lc(short(s.city)) ? `in ${area}, ` : ""}${by.length ? `by ${by.join(" and ")}, ` : ""}${walk ? `${walk}, ` : ""}about ${Math.round(far)} km ${dir} of the middle of ${short(s.city)}${mark && !own ? `, by ${mark.name}` : ""}`);
+  }
+  return out;
+}
+
+/**
+ * A ride arrives where they go next. A local bus or lift written with a name the map files somewhere else ("→
+ * Lakeside-machi" found as the town hall, 12 km from the museum the ride is for) drew a line across the mountain and
+ * back: its arrival goes to the stop that follows it, when that one is certain and the ride's own pin is far from it.
+ * Not a train between towns (a station is where it is), and not the journey between two stays. Returns notes.
+ */
+export function ridesArrive(days: Day[], ctx: CheckContext): string[] {
+  const notes: string[] = [];
+  for (const d of days) {
+    const f = ctx.frames.find((x) => x.date === d.date);
+    if (f?.kind === "travel") continue;
+    d.items.forEach((x, i) => {
+      const next = d.items[i + 1], s = ctx.located?.get(spotKey(d.date, i)), n = ctx.located?.get(spotKey(d.date, i + 1));
+      // (A ride: a drive to a town with a lake 5 km on is a drive to the town.)
+      if (!isRide(x) || !next || isTransfer(next) || !s || !n || n.how === "near" || doers(x) !== doers(next)) return;
+      if (km(s, n) < 5 || km(s, n) > 40 || /\b(shinkansen|express|intercity|ice|tgv|flight|ferry)\b/i.test(`${x.place} ${x.transport || ""}`)) return;
+      notes.push(`${d.date}: "${x.place}" arrives at "${next.place}", the stop it is for (its own name was found ${Math.round(km(s, n))} km from there).`);
+      x.lat = n.lat; x.lng = n.lng; x.fixed = true;
+      ctx.located!.set(spotKey(d.date, i), { ...n, name: x.place, how: "fixed" });
+    });
+  }
+  return notes;
+}
+
+/**
+ * A meal that is a trip of its own: a restaurant kilometres off the way from the stop before it to the stop after it
+ * (after the last stop: to the hotel), down the mountain for lunch and up again. A meal is eaten where they are, so
+ * it becomes "Lunch"/"Dinner" by the stop before, and a real restaurant there is picked for it afterwards (nameMeals).
+ * Not a restaurant they saved or asked for themselves. Returns notes; the days changed need their stops found again.
+ */
+export function mealDetours(days: Day[], ctx: CheckContext, frames: Frame[], stays: Trip["stays"], close = false): { notes: string[]; changed: Day[]; soft: Map<ItineraryItem, ItineraryItem> } {
+  const notes: string[] = [], changed: Day[] = [];
+  // `close` (Settings → Meals → close to where you are): a restaurant a few kilometres off the way counts too, across
+  // a city as well as across a mountain. Those come back as they were when no real place to eat is found where they
+  // are (`soft`: the meal as it is now, and as the plan had it).
+  const soft = new Map<ItineraryItem, ItineraryItem>();
+  for (const d of days) {
+    const f = frames.find((x) => x.date === d.date), home = f?.sleep ? stays[f.sleep.idx] : null;
+    // (A travel day's rides are the journey, never a ride for a meal: there, only what follows the check-in.)
+    const from = f?.kind === "travel" ? d.items.findIndex((y) => isCheckIn(y.place)) : -1;
+    if (f?.kind === "travel" && from < 0) continue;
+    const rides = new Set<ItineraryItem>();
+    d.items.forEach((x, i) => {
+      if (i <= from) return;
+      const gone: ItineraryItem[] = [];
+      const s = ctx.located?.get(spotKey(d.date, i));
+      // (A meal with no restaurant named, or one the map only knows roughly, counts when a ride of its own leads to it.)
+      const ridden = i > 0 && isTransfer(d.items[i - 1]);
+      if (!s || !isMealStop(x) || isHotelStop(x) || (!namedMeal(x.place) && !ridden) || x.fromList || x.who?.length || x.group) return;
+      // (Asked for by name: "Café Central". Not by a town's name alone: a request that names Lakeside doesn't ask for
+      // every restaurant with Lakeside in its name.)
+      const town = (n: string) => stays.some((st) => lc(short(st.city)) === lc(n.trim()));
+      if ((ctx.asks || []).some((a) => a.names.some((n) => !town(n)) && !askMissing({ ...a, names: a.names.filter((n) => !town(n)), from: "", to: "" }, new Map([[d.date, x.place]])).missing.length)) return;
+      const spot = (k: number) => { const o = ctx.located?.get(spotKey(d.date, k)); return o && !isMealStop(d.items[k]) ? o : null; };
+      // (The rides right before the meal, and right after it, are part of going there: "Bus to the valley", dinner in
+      // the valley, back up the mountain. The meal is measured from where they were before those.)
+      let r0 = i, r1 = i;
+      while (r0 > 0 && isTransfer(d.items[r0 - 1])) r0--;
+      while (r1 + 1 < d.items.length && isTransfer(d.items[r1 + 1])) r1++;
+      const before = d.items.map((_, k) => k).filter((k) => k < r0 && spot(k)).at(-1), after = d.items.map((_, k) => k).find((k) => k > r1 && spot(k));
+      const a = before != null ? spot(before)! : null, b = after != null ? spot(after)! : home && at(home) ? home : null;
+      if (!a || !b) return;
+      gone.push(...d.items.slice(r0, i), ...d.items.slice(i + 1, r1 + 1));
+      const detour = km(a, s) + km(s, b) - km(a, b);
+      // (With a ride of its own in the plan just for it, less is enough: the plan itself says it is a trip.)
+      const hard = detour >= (ridden ? 5 : MEAL_DETOUR_KM) && km(a, s) >= MEAL_DETOUR_KM / 2;
+      if (!hard && !(close && namedMeal(x.place) && detour >= 2.5 && km(a, s) >= 1.5)) return;
+      if (!hard) soft.set(x, structuredClone(x));
+      const t = minutes(x.time), word = /\b(tea|coffee|cake|caf[ée]|snack|dessert)\b/i.test(x.place) ? "Coffee" : t >= 16 * 60 + 30 ? "Dinner" : t >= 11 * 60 ? "Lunch" : "Breakfast", was = x.place, near = (transferEnds(d.items[before!].place)?.[1] || d.items[before!].place).replace(/\s*\([^)]*\)/g, "").trim();
+      // (The evening meal, when nothing but the hotel follows: by the hotel. Otherwise by the stop before it.)
+      const evening = word === "Dinner" && after == null && !!home && at(home);
+      x.place = evening ? `Dinner in ${short(home!.city)}` : `${word} near ${near}`;
+      x.description = "";
+      x.transport = "Walk, 5 min";
+      delete x.lat; delete x.lng; delete x.fixed; delete x.where; delete x.website; delete x.cost;
+      if (evening) x.where = `near the hotel, ${short(home!.city)}`;
+      notes.push(`${d.date}: "${was}" is ${km(a, s) < 3 ? km(a, s).toFixed(1) : Math.round(km(a, s))} km from "${near}" and not on the way to what follows; made it "${x.place}"${evening ? " by the hotel" : ""} (a place to eat there is picked instead)${gone.length ? `, without ${gone.map((y) => `"${y.place}"`).join(", ")}` : ""}.`);
+      for (const y of gone) rides.add(y);
+      if (!changed.includes(d)) changed.push(d);
+    });
+    if (rides.size) d.items = d.items.filter((y) => !rides.has(y));
+  }
+  return { notes, changed, soft };
+}
+
+/**
+ * A day the travelers spend apart, written without the fields that say so: their names stand in the stops' names
+ * ("Lunch — Bern (Anna & Ben) / Thun (Cleo & Dan)") while no stop has a "who", so the page shows one
+ * line of stops instead of each subgroup's own. The model is asked only who does which stop; code sets "who", takes
+ * the names out of the stops' names and makes two stops of one that holds what each subgroup does. Nothing else of the
+ * day changes, and an answer that doesn't cover the day as it is, is dropped. Returns notes.
+ */
+async function labelSplits(trip: Trip, days: Day[], ask: Asker, onEvent: OnEvent): Promise<string[]> {
+  const people = (trip.people || []).map((p) => String(p).trim()).filter(Boolean), notes: string[] = [];
+  if (people.length < 2) return notes;
+  const named = (s: string) => people.filter((p) => new RegExp(`(^|[^\\p{L}])${p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^\\p{L}]|$)`, "iu").test(s));
+  for (const d of days) {
+    if (d.items.some((x) => x.who?.length || x.group)) continue;
+    // Some of them, not all, named in a stop (its name, or what it says about it): that stop is theirs, and the day
+    // is one they spend apart. So is a day that calls itself split, or has two rides leaving at the same time.
+    const some = (s: string) => { const n = named(s).length; return n > 0 && n < people.length; };
+    const twoRides = d.items.some((x, k) => isTransfer(x) && d.items.some((y, j) => j > k && isTransfer(y) && !!x.time && y.time === x.time && y.place !== x.place));
+    if (!d.items.some((x) => some(x.place) || some(x.description || "")) && !/\bsplit/i.test(d.title || "") && !twoRides) continue;
+    onEvent({ type: "status", text: `Checking the plan: ${d.date.slice(5)} is a day apart, but its stops don't say who does what; asking…` });
+    let got: any = null;
+    try { got = dropNulls(parseJsonLoose(await ask(`Who does what on ${d.date}`, splitPrompt(people, d, [trip.notes, trip.wishes].map((s) => String(s || "").trim()).filter(Boolean).join("\n").slice(0, 1500)), { name: "split", schema: SPLIT_SCHEMA }, "who does which stop"))); }
+    catch (e) { if (/Stopped/.test(errMsg(e)) || (e as any)?.name === "AbortError") throw e; continue; }
+    const stops: any[] = Array.isArray(got?.stops) ? got.stops : [];
+    const byN = new Map<number, { place: string; who: string[] }[]>();
+    for (const s of stops) {
+      const parts = (Array.isArray(s?.parts) ? s.parts : []).map((p: any) => ({ place: String(p?.place ?? "").trim(), who: [...new Set((Array.isArray(p?.who) ? p.who : []).map((w: any) => people.find((q) => lc(q) === lc(String(w).trim()))).filter((w: any): w is string => !!w))] as string[] })).filter((p: { place: string; who: string[] }) => p.place && p.who.length);
+      if (parts.length) byN.set(Number(s?.n), parts);
+    }
+    // Every stop answered, and somebody actually apart: otherwise the day stays as it is.
+    if (d.items.some((_, k) => !byN.has(k + 1)) || ![...byN.values()].some((ps) => ps.some((p) => p.who.length < people.length))) continue;
+    const out: ItineraryItem[] = [];
+    d.items.forEach((x, k) => {
+      const parts = byN.get(k + 1)!;
+      for (const p of parts) {
+        const all = p.who.length === people.length;
+        // (One part keeps the stop's own name unless it carried names; a stop made into two takes each part's.)
+        const place = parts.length > 1 || named(x.place).length ? p.place : x.place;
+        const y: ItineraryItem = { ...x, place };
+        delete y.group; delete y.people;
+        if (all) delete y.who; else y.who = p.who;
+        if (parts.length > 1) {
+          if (typeof x.cost === "number") y.cost = Math.round(x.cost * p.who.length / parts.reduce((n, q) => n + q.who.length, 0));
+          delete y.lat; delete y.lng; delete y.fixed; delete y.where; delete y.fromList; delete y.website;
+        }
+        out.push(y);
+      }
+    });
+    d.items = out;
+    notes.push(`${d.date}: the day is spent apart; set who does which stop (the plan had the names only in the stops' names).`);
+  }
+  return notes;
+}
+
+/** The model's usual planner (the whole trip in one request), as the checked planner calls it. */
+export type WriteFn = (trip: Trip, places: Place[], onEvent: OnEvent, abort: AbortSignal) => Promise<RunResult>;
+
+/** What the checks report about a plan, as the planning notes show it. */
+function reportOf(stats: PlanChecks, final: Issue[], ctx: CheckContext, days: Day[], how: string) {
+  const warnCount = final.filter((x) => x.severity === "warn" && !/cost-unknown|no-duration|needless-transfer/.test(x.code)).reduce<Record<string, number>>((m, x) => ({ ...m, [x.code]: (m[x.code] || 0) + 1 }), {});
+  const stops = days.flatMap((d) => d.items.map((_, i) => ctx.located!.get(spotKey(d.date, i))));
+  const fixedCount = stops.filter((s) => s && s.how !== "near").length, guessed = stops.filter((s) => s?.guess).length;
+  return [
+    `**How this plan was checked** (checked planner, ${CHECKED_VERSION})`,
+    `- ${how}`,
+    `- ${fixedCount} of ${stops.length} stops found on the map by their name in the town they're in (your saved places, OpenStreetMap, lookups)${guessed ? `; ${guessed} not found and shown roughly where they should be` : ""}.`,
+    ...(Object.entries(stats.found).some(([, n]) => n) ? [`- The first check found: ${Object.entries(stats.found).filter(([k]) => !/cost-unknown|no-duration|needless-transfer/.test(k)).map(([k, n]) => `${n}× ${k.replace(/-/g, " ")}`).join(", ") || "only notes"}.`] : []),
+    ...(stats.fixedInCode.length ? [`- Fixed in code: ${stats.fixedInCode.slice(0, 8).join(" ")}${stats.fixedInCode.length > 8 ? ` (and ${stats.fixedInCode.length - 8} more)` : ""}`] : []),
+    stats.open.length ? `- Still open:\n${stats.open.slice(0, 12).map((x) => `  - ${x.date || ""} ${x.message}`).join("\n")}` : "- No open problems in these checks.",
+    ...(Object.keys(warnCount).length ? [`- Notes: ${Object.entries(warnCount).map(([k, n]) => `${n}× ${k.replace(/-/g, " ")}`).join(", ")}.`] : []),
+  ].join("\n");
+}
+
+/**
+ * A plan the model's usual planner wrote in one go, checked: every stop found on the map by its name in the town it
+ * says, the certain checks run (CERTAIN_CHECKS), only the days with such a problem sent back, and what is still open
+ * reported. Nothing else of the plan is changed: no times shifted on estimates, no stops added.
+ */
+async function checkWritten(first: RunResult, input: Trip, places: Place[], io: { onEvent: OnEvent; abort: AbortSignal; route: RouteFn; geo: GeoFn; eat: EatFn; ask: Asker; stats: PlanChecks; tokens: () => number; t0: number; journey?: Pick<JourneyIo, "rail" | "nameAt"> }): Promise<RunResult> {
+  const { onEvent, abort, route, geo, eat, ask, stats } = io;
+  const trip: Trip = { ...input, research: false, stays: ownStays(input) };
+  const frames = buildFrames(trip, places);
+  await prepareFrames(frames, trip, route, geo);
+  const dates = new Set(frames.map((f) => f.date));
+  const days = (first.itinerary.days || []).map((d) => coerceDay(d, true)).filter((d): d is Day => !!d && dates.has(d.date));
+  const setup: Setup = { trip, places, frames, route, geo };
+  const split = await labelSplits(trip, days, ask, onEvent);
+  onEvent({ type: "status", text: "Checking the plan: finding every stop on the map…" });
+  const { ctx, notes: renamed } = await contextFor(setup, days);
+  ctx.trust = CERTAIN_CHECKS;
+  stats.fixedInCode.push(...split);
+  if ([trip.notes, trip.wishes].some((s) => String(s || "").trim().length > 15)) {
+    onEvent({ type: "status", text: "Checking the plan: reading your requests into a checklist…" });
+    try { ctx.asks = asksOf(dropNulls(parseJsonLoose(await ask("Your requests as a checklist", asksPrompt(trip, frames), { name: "asks", schema: ASKS_SCHEMA }, "what the plan has to contain"))), frames); } catch (e) { if (abort.aborted) throw e; }
+  }
+  // The journeys between stays by train, from the timetable (journey.ts): before the checks, which then see the day
+  // as it will be.
+  if (io.journey) {
+    onEvent({ type: "status", text: "Checking the plan: the train journeys between your stays, from the timetable…" });
+    const j = await settleJourneys(days, ctx, trip, { ...io.journey, road: route });
+    if (abort.aborted) throw new Error("Stopped");
+    if (j.changed.length) { stats.fixedInCode.push(...j.notes); await refresh(setup, ctx, j.changed); }
+  }
+  stats.fixedInCode.push(...renamed, ...mealsAtPlaces(days, ctx), ...quickFixMeals(days));
+  let issues = validatePlan(days, ctx);
+  for (const x of issues) if (x.severity !== "warn") stats.found[x.code] = (stats.found[x.code] || 0) + 1;
+  // In code first, what is certain (a place twice in the trip, a day without lunch); then one stop at a time. No day
+  // is rewritten: a model asked to fix one thing in a day rewrites the day, and a day the planner wrote with the
+  // whole trip in view is better than its rewrite. What is left (a must-see or a request of theirs on no day) is
+  // reported, for them to settle in the chat or with Re-plan.
+  onEvent({ type: "status", text: "Checking the plan: repeats, meals, places that aren't where the day is…" });
+  await settle(setup, ctx, days, issues, stats, { fold: false });
+  stats.fixedInCode.push(...await swapStops(setup, ctx, days, ask, onEvent));
+  // Meals that are a trip of their own, once the stops around them are where the day is (a meal is measured against
+  // the stops before and after it: not against one that is itself 60 km out of place).
+  const again = mealDetours(days, ctx, frames, trip.stays, trip.mealsWhere !== "ride");
+  if (again.changed.length) { stats.fixedInCode.push(...again.notes); await refresh(setup, ctx, again.changed); }
+  await settle(setup, ctx, days, validatePlan(days, ctx), stats, { fold: false });
+  stats.fixedInCode.push(...ridesArrive(days, ctx));
+  onEvent({ type: "status", text: "Checking the plan: real restaurants for the meals without one…" });
+  stats.fixedInCode.push(...await nameMeals(trip, ctx, days, eat));
+  // A restaurant a little off the way, with no real place found where they are instead: the plan's own stays.
+  for (const [x, was] of again.soft) {
+    if (namedMeal(x.place) || x.fixed) continue;
+    const now = x.place;
+    for (const k of Object.keys(x) as (keyof ItineraryItem)[]) delete x[k];
+    Object.assign(x, was);
+    const i = stats.fixedInCode.findIndex((n) => n.includes(`"${was.place}"`) && n.includes(`"${now}"`));
+    if (i >= 0) stats.fixedInCode.splice(i, 1);
+  }
+  days.sort((a, b) => a.date.localeCompare(b.date));
+  const itinerary = { ...first.itinerary, days };
+  addMissingMustSees(itinerary, ctx.mustSee);
+  for (const d of itinerary.days) d.estimatedCost = d.items.reduce((n, x) => n + (Number(x.cost) || 0), 0) || d.estimatedCost;
+  itinerary.totalEstimatedCost = itinerary.days.reduce((n, d) => n + (Number(d.estimatedCost) || 0), 0) || itinerary.totalEstimatedCost;
+  await refresh(setup, ctx, itinerary.days);
+  const final = validatePlan(itinerary.days, ctx);
+  stats.open = final.filter((x) => x.severity !== "warn").map(({ code, severity, date, message }) => ({ code, severity, date, message }));
+  stats.partial = final.some((x) => x.severity === "hard");
+  const report = reportOf(stats, final, ctx, itinerary.days, "Planned in one go, then checked in code; only single stops were changed, no day was rewritten.");
+  return { ...first, itinerary, reasoning: `${first.reasoning || ""}\n\n${report}`.trim(), durationMs: Date.now() - io.t0, tokens: (first.tokens || 0) + io.tokens(), engine: `${first.engine}, checked planner`, checks: stats };
+}
+
+/**
+ * The page's fix round for a plan that was written in one go: the usual planner fixes the days it is asked to (as it
+ * does without the checked planner), and the days it sends back get their stops found on the map again, by name in
+ * the town each says, instead of keeping the model's coordinates. Nothing else is changed.
+ */
+export async function fixWritten(write: WriteFn, input: Trip, allPlaces: Place[], onEvent: OnEvent, abort: AbortSignal, route: RouteFn = roadRoute, geo: GeoFn = geoCached): Promise<RunResult> {
+  const result = await write(input, allPlaces, onEvent, abort);
+  try {
+    const places = withoutStays(input, allPlaces);
+    const trip: Trip = { ...input, research: false, stays: ownStays(input) };
+    const frames = buildFrames(trip, places);
+    await prepareFrames(frames, trip, route, geo);
+    const dates = new Set(frames.map((f) => f.date));
+    const days = (result.itinerary.days || []).map((d) => coerceDay(d, true)).filter((d): d is Day => !!d && dates.has(d.date));
+    if (days.length === (result.itinerary.days || []).length) {
+      onEvent({ type: "status", text: "Finding the fixed days' stops on the map…" });
+      await resolveDays(days, { frames, stays: trip.stays, saved: places, nearby: trip.nearby || [], countries: countriesOf(trip), geo });
+      result.itinerary = { ...result.itinerary, days };
+    }
+  } catch (e) { if (abort.aborted) throw e; /* the fix stands as the usual planner wrote it */ }
+  return result;
+}
+
+/**
+ * `write`: the model's usual planner. With it the trip is planned in one go and then checked (checkWritten): a model
+ * that sees the whole trip at once plans it better than one fed an outline and a few days at a time, a small local
+ * model above all. Planning in steps (below) is what is left when that fails: an answer cut off, a model that can't
+ * hold the trip.
+ */
+export async function planChecked(input: Trip, allPlaces: Place[], onEvent: OnEvent, abort: AbortSignal, route: RouteFn = roadRoute, geo: GeoFn = geoCached, eat: EatFn = eateriesAround, write?: WriteFn, journey: Pick<JourneyIo, "rail" | "nameAt"> | undefined = route === roadRoute ? realJourney : undefined): Promise<RunResult> {
   const t0 = Date.now();
   const places = withoutStays(input, allPlaces);
   const { engine, billing, local } = engineOf(String(input.model || ""));
@@ -684,6 +1131,26 @@ export async function planChecked(input: Trip, allPlaces: Place[], onEvent: OnEv
       onRetry: (msg) => { start = tokens; onEvent({ type: "status", text: msg }); },
     });
   };
+
+  // --- In one go, then checked ---
+  if (write) {
+    let first: RunResult | null = null;
+    // (Where the hotels are, when that isn't the middle of town: the plan's evenings and meals depend on it.)
+    let hotelNotes: string[] = [];
+    let stays = input.stays;
+    try {
+      const where = await hotelPlaces(input, countriesOf(input), geo, true, places);
+      hotelNotes = [...where].map(([i, w]) => `${short(input.stays[i].city)}: the hotel is ${w}: NOT in the middle of ${short(input.stays[i].city)} and not by its main station. Check-in, breakfast, the evening and dinner there are ${/^in /.test(w) ? w.split(",")[0] : "by the hotel"}; a day there starts and ends at that spot, and what is next to the hotel is the first or the last stop of a day, on foot. For every stop at or next to this hotel (check-in, breakfast, a meal, a stroll or a bath there) write "where" as exactly "near the hotel, ${short(input.stays[i].city)}": never a name of your own for that part of town.`);
+      // (In the list of stays too, where a model looks first: the marker's address alone, a road number, says nothing.)
+      stays = input.stays.map((s, i) => (where.has(i) ? { ...s, hotel: `a hotel ${where.get(i)}${s.hotel ? ` (${s.hotel})` : ""}` } : s));
+    } catch (e) { if (abort.aborted) throw e; }
+    try { first = await write({ ...input, stays, whereAlways: true, hotelNotes }, allPlaces, onEvent, abort); }
+    catch (e) {
+      if (abort.aborted) throw e;
+      onEvent({ type: "status", text: `Planning the trip in one go didn't work (${errMsg(e).slice(0, 140)}); planning it step by step instead…` });
+    }
+    if (first?.itinerary?.days?.length) return checkWritten(first, input, places, { onEvent, abort, route, geo, eat, ask, stats, tokens: () => tokens, t0, journey });
+  }
 
   // --- Research (the route has already used a research model of its own, if one is set) ---
   let notes = input.researchNotes || "", urls: string[] = [];
@@ -719,15 +1186,23 @@ export async function planChecked(input: Trip, allPlaces: Place[], onEvent: OnEv
   const sightCount = local ? 10 : 18;
   const candidates = trip.stays.map((s, i) => ({ city: s.city, saved: perStay[i] || [], sights: Number(s.nights) > 0 ? nearbyOf(s.city).flatMap((n) => n.sights).slice(0, (perStay[i] || []).length >= 15 ? 6 : sightCount) : [], wished: Number(s.nights) > 0 ? nearbyOf(s.city).flatMap((n) => n.wished || []) : [] }))
     .filter((c) => c.saved.length || c.sights.length || c.wished.length);
+  // What they asked for themselves, as a checklist the outline and the finished days are checked against (a small
+  // model reads a paragraph of wishes and plans three of the five).
+  let asks: Ask[] = [];
+  if ([trip.notes, trip.wishes].some((s) => String(s || "").trim().length > 15)) {
+    onEvent({ type: "status", text: "Step 2: reading your requests into a checklist…" });
+    try { asks = asksOf(dropNulls(parseJsonLoose(await ask("Step 2: your requests as a checklist", asksPrompt(trip, frames), { name: "asks", schema: ASKS_SCHEMA }, "what the plan has to contain"))), frames); } catch (e) { if (abort.aborted) throw e; }
+  }
   onEvent({ type: "status", text: "Step 2: deciding which day gets what…" });
-  const oPrompt = outlinePrompt({ trip, frames, candidates, unplaced });
+  const oPrompt = outlinePrompt({ trip, frames, candidates, unplaced, asks });
   let outline: Outline | null = null;
   for (let attempt = 0; attempt < 2 && !outline; attempt++) {
     const reply = await ask(attempt ? "Outline (asked again)" : "Step 2: the outline", attempt ? `${oPrompt}\n\nYour last answer wasn't usable JSON. Answer with the JSON only.` : oPrompt, { name: "outline", schema: OUTLINE_SCHEMA }, "which day gets which places");
     try { const o = dropNulls(parseJsonLoose(reply)); if (o && Array.isArray(o.days)) outline = o as Outline; } catch { /* asked again */ }
   }
   if (!outline) throw new Error("The model didn't return a usable outline of the days. Try again, or switch Settings → Plan style → Planner back to Standard.");
-  const planOf = (o: Outline): Plans => new Map(o.days.filter((d) => d?.date).map((d) => [d.date, { title: String(d.title || ""), theme: String(d.theme || ""), places: [...new Set((d.places || []).concat((d as any).wayStops || []).map(String))] }]));
+  const savedTitles = new Set(places.map((p) => lc(p.title)));
+  const planOf = (o: Outline): Plans => new Map(o.days.filter((d) => d?.date).map((d) => [d.date, { title: String(d.title || ""), theme: String(d.theme || ""), places: [...new Set((d.places || []).concat((d as any).wayStops || []).map((n) => outlinePlace(String(n), savedTitles)).filter(Boolean))] }]));
   const outlineCheck = (o: Outline) => {
     const plans = planOf(o);
     const problems = outlineProblems(trip, { days: frames.map((f) => ({ date: f.date, city: f.sleep?.city || f.legs.at(-1)?.to || "", title: plans.get(f.date)?.title, places: plans.get(f.date)?.places || [] })) })
@@ -738,6 +1213,13 @@ export async function planChecked(input: Trip, allPlaces: Place[], onEvent: OnEv
       })).filter(Boolean);
     const missing = frames.filter((f) => !plans.has(f.date)).map((f) => f.date);
     if (missing.length) problems.push(`These dates have no entry: ${missing.join(", ")}.`);
+    // Their own requests: each on a day (and remembered there, for writing and checking the days).
+    const texts = new Map([...plans].map(([date, p]) => [date, [p.title, p.theme, ...p.places].join(" ")]));
+    for (const a of asks) {
+      const got = askMissing(a, texts);
+      a.date = got.date;
+      if (got.missing.length) problems.push(`The travelers asked for this themselves and no day has it: "${a.what}"${a.names.length ? ` (missing: ${got.missing.join(", ")})` : ""}. Put it on ${a.from ? (a.from === a.to ? a.from : `a day between ${a.from} and ${a.to}`) : "a day"} and name it in that day's title and places: a day trip from where they sleep is fine however far, and part of the group may go while the others do something else. Their requests are never left out or put in "unused".`);
+    }
     // Its own list of what each town is known for: every one on a day, or left out with a reason.
     const everything = [...plans.values()].flatMap((p) => p.places);
     const lost = essentialsOf(o, trip).filter((e) => !everything.some((x) => names(x, e.place) || names(e.place, x)) && !(o.unused || []).some((u) => names(u.place, e.place) || names(e.place, u.place)));
@@ -751,6 +1233,8 @@ export async function planChecked(input: Trip, allPlaces: Place[], onEvent: OnEv
     for (const f of frames) {
       const p = plans.get(f.date);
       if (f.kind === "full" && !(p?.places.length)) problems.push(`${f.date} is a full day in ${short(f.sleep?.city || "")} with no places; give it ${DAY_SIZE[paceOf(trip.pace)].full[0]}-${DAY_SIZE[paceOf(trip.pace)].full[1]}.`);
+      // (Not the day they arrive, and one big thing can fill a day: the theme says so then.)
+      else if (f.kind === "full" && !f.first && p!.places.length < Math.min(3, DAY_SIZE[paceOf(trip.pace)].full[0]) && !/\b(hike|hiking|trek|all day|whole day|full day|theme park|day trip)\b/i.test(`${p!.title} ${p!.theme}`)) problems.push(`${f.date} has only ${p!.places.length} place${p!.places.length === 1 ? "" : "s"} (${p!.places.join("; ")}): a full day has about ${DAY_SIZE[paceOf(trip.pace)].full[0]}-${DAY_SIZE[paceOf(trip.pace)].full[1]} real sights or activities near each other; add real ones from the lists or that you know, not used on other days.`);
       if (f.kind !== "travel") continue;
       const load = travelLoad(f);
       const wayKept = f.legs.flatMap((l) => l.stops).filter((s) => (p?.places || []).some((x) => names(x, s.name)));
@@ -773,6 +1257,9 @@ export async function planChecked(input: Trip, allPlaces: Place[], onEvent: OnEv
   if (outline.planningNotes) onEvent({ type: "notes", text: outline.planningNotes });
   const plans = planOf(outline);
   stats.fixedInCode.push(...dedupeOutline(plans, frames, trip));
+  outlineCheck(outline); // (the checklist's days as the outline kept has them)
+  const askedOn = new Map<string, string[]>();
+  for (const a of asks) if (a.date) askedOn.set(a.date, [...(askedOn.get(a.date) || []), a.what]);
   const outlineText = frames.map((f) => { const p = plans.get(f.date); return `- ${f.date} ${f.sleep ? short(f.sleep.city) : "end"}: ${p?.title || ""}${p?.places.length ? ` (${p.places.join("; ")})` : ""}`; }).join("\n");
 
   // --- 3. The days, a few at a time, with a shared ledger ---
@@ -794,7 +1281,7 @@ export async function planChecked(input: Trip, allPlaces: Place[], onEvent: OnEv
     const keys = [...named, ...[...cities].map((c) => c.split(",")[0])].map((n) => lc(n).replace(/\(.*$/, "").trim()).filter((n) => n.length > 3);
     const research = findings.filter((l) => keys.some((k) => lc(l).includes(k))).join("\n").slice(0, 3000);
     const before = [...written.values()].filter((d) => d.date < batch[0].date).sort((a, b) => a.date.localeCompare(b.date)).at(-1)?.items.at(-1)?.place;
-    const prompt = batchPrompt({ trip, frames: batch, outline: outlineText, plans, saved, sights, food, wished, used: used(), research, before });
+    const prompt = batchPrompt({ trip, frames: batch, outline: outlineText, plans, saved, sights, food, wished, used: used(), research, before, asks: askedOn });
     const dates = new Set(batch.map((f) => f.date));
     let got: Day[] | null = null;
     for (let attempt = 0; attempt < 2 && !got; attempt++) {
@@ -834,8 +1321,9 @@ export async function planChecked(input: Trip, allPlaces: Place[], onEvent: OnEv
   const { ctx, notes: renamed } = await contextFor(setup, days);
   ctx.essentials = essentialsOf(outline, trip);
   ctx.unused = (outline.unused || []).map((u) => String(u?.place || "")).filter(Boolean);
+  ctx.asks = asks;
   stats.fixedInCode.push(...renamed);
-  stats.fixedInCode.push(...dropSameDayRepeats(days), ...quickFixMeals(days), ...stayNotDrive(days, ctx), ...quickFixHours(days, ctx), ...shiftTimes(days, ctx));
+  stats.fixedInCode.push(...dropSameDayRepeats(days), ...mealsAtPlaces(days, ctx), ...quickFixMeals(days), ...stayNotDrive(days, ctx), ...quickFixHours(days, ctx), ...shiftTimes(days, ctx));
   let issues = validatePlan(days, ctx);
   for (const x of issues) stats.found[x.code] = (stats.found[x.code] || 0) + 1;
 

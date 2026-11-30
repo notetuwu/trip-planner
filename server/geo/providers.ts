@@ -49,9 +49,9 @@ export async function photon(params: URLSearchParams): Promise<any[]> {
 }
 
 /** Photon's places around a point, nearest first (asked by kind of place: osm_tag). */
-export async function photonNear(params: URLSearchParams): Promise<any[]> {
+export async function photonNear(params: URLSearchParams, timeoutMs = 8_000): Promise<any[]> {
   await photonSlot();
-  const res = await fetch(`https://photon.komoot.io/reverse?${params}`, { headers: { "User-Agent": USER_AGENT }, signal: AbortSignal.timeout(8_000) });
+  const res = await fetch(`https://photon.komoot.io/reverse?${params}`, { headers: { "User-Agent": USER_AGENT }, signal: AbortSignal.timeout(timeoutMs) });
   if (!res.ok) throw new Error(`Photon HTTP ${res.status}`);
   return ((await res.json()) as any).features || [];
 }

@@ -52,7 +52,13 @@ export const geoKey = (q: string, cc?: string, near?: LatLng | null, stop = fals
  * is found in the right village rather than anywhere in the country.
  */
 export async function geocodeOne(q: string, cc?: string, near?: LatLng | null, stop = false): Promise<GeoHit | null> {
-  return (await byNominatim(q, cc, near, stop)) || (await byPhoton(q, cc, near)) || (geoapifyKey() ? byGeoapify(q, cc, near) : null);
+  // A service that fails (refusing requests, down) hands over to the next one. Found by none while one of them
+  // failed, the place is unknown rather than not there: that is thrown, so nobody keeps it as "not found".
+  let failed: unknown = null;
+  const or = (e: unknown) => { failed = failed || e; return null; };
+  const hit = (await byNominatim(q, cc, near, stop).catch(or)) || (await byPhoton(q, cc, near).catch(or)) || (geoapifyKey() ? await byGeoapify(q, cc, near).catch(or) : null);
+  if (!hit && failed) throw failed;
+  return hit;
 }
 
 /** Nominatim: exact towns (the place, not the middle of its municipality), and for stops their website and names. */

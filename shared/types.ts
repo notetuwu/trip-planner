@@ -17,6 +17,10 @@ export interface Place {
   picked?: boolean;
   /** In the page: the list it came from (shown in Places). */
   from?: string;
+  /** For the planner: its coordinates were looked up by its title (the list gave none), so they may be another place of the name. */
+  guessed?: boolean;
+  /** With `guessed`: the name of what the lookup found. The same as the title, it is the place itself (or a branch of it). */
+  foundAs?: string;
 }
 
 export type ListSource = { type: "google"; url: string } | { type: "csv"; file: string } | { type: "upload" };
@@ -40,19 +44,28 @@ export interface ListSummary {
 /** How the travelers get between stays or on a day trip; "" lets the planner choose. */
 export type TravelMode = "" | "car" | "train" | "bus" | "flight" | "ferry" | "bike";
 
-/** Something already booked (a concert, an expo, timed tickets): planned around, always on its day. */
+/** Something already booked (a concert, an expo, timed tickets; or a ride: a train, a flight): planned around, always
+ *  on its day. */
 export interface Booking {
   name: string;
+  /** A ride (a train, a flight, a ferry), with where it leaves (`where`) and where it arrives (`toWhere`); unset: told
+   *  from the name (shared/bookings.ts). */
+  ride?: boolean;
   /** YYYY-MM-DD: the day it's for, or the first day a ticket is valid. */
   date: string;
   /** YYYY-MM-DD: the last day a ticket is valid (an exhibition ticket for the 9th to the 13th), so the planner picks
    *  the best day in between. Unset: only `date`. */
   until?: string;
-  /** Where it is: an address or place name, and its spot (picked on the map or from the suggestions). */
+  /** Where it is (a ride: where it leaves): an address or place name, and its spot (picked on the map or from the
+   *  suggestions). */
   where?: string;
   lat?: number;
   lng?: number;
-  /** "HH:MM": when it starts, and optionally until when; without from, any time that day. */
+  /** A ride: where it arrives, and that spot. */
+  toWhere?: string;
+  toLat?: number;
+  toLng?: number;
+  /** "HH:MM": when it starts (a ride: leaves), and optionally until when (arrives); without from, any time that day. */
   from?: string;
   to?: string;
   /** For the whole group, in the trip's currency. */
@@ -198,6 +211,8 @@ export interface TripRequest {
   getAround?: "" | "transit" | "car" | "mixed";
   /** The places to pick: the famous sights, a mix, or lesser-known places ("" or unset: a mix, unless their wishes say). */
   placeMix?: "" | "popular" | "mixed" | "hidden";
+  /** Meals close to where they are at that hour ("" or unset), or at a restaurant worth a ride across town (checked planner). */
+  mealsWhere?: "" | "ride";
   model: string;
   interests: string;
   /** What they want to see, in their words. */
@@ -307,8 +322,9 @@ export interface CloudModel {
 
 export interface KeyStatus {
   set: boolean;
-  /** "env" when it comes from an environment variable (or .env), "file" when saved from the page. */
-  source: "env" | "file" | "";
+  /** "env" when it comes from an environment variable (or .env), "file" when saved from the page, "portal" when the
+   *  planner is shown inside a portal and uses its keys (server/portal.ts). */
+  source: "env" | "file" | "portal" | "";
   /** The key's last characters, to tell keys apart. */
   hint: string;
 }

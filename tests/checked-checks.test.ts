@@ -5,11 +5,11 @@ import { describe, expect, it } from "vitest";
 import type { Day, Itinerary } from "../shared/types";
 import { annotateResearch, buildFrames, datesIn, legHours, localCurrency, routeFrames, travelLoad } from "../server/ai/checked/frames";
 import { daysSchema, itemSchema, OUTLINE_SCHEMA, dropNulls } from "../server/ai/checked/schema";
-import { type CheckContext, dropSameDayRepeats, dropStandIns, filterEvents, foldTransfers, needMinutes, quickFixHours, quickFixMeals, score, shiftTimes, stripFrameDrives, tidyDays, unverifiedTimes, validatePlan } from "../server/ai/checked/validate";
-import { resolveDays, sameName, spotKey } from "../server/ai/checked/resolve";
+import { askMissing, CERTAIN_CHECKS, mealsAtPlaces, type CheckContext, dropSameDayRepeats, dropStandIns, filterEvents, foldTransfers, needMinutes, quickFixHours, quickFixMeals, score, shiftTimes, stripFrameDrives, tidyDays, unverifiedTimes, validatePlan } from "../server/ai/checked/validate";
+import { resolveDays, sameName, sameSaved, spotKey, whereParts } from "../server/ai/checked/resolve";
 import { evaluatePlan } from "../server/ai/checked/evaluate";
-import { batchFrames, coerceDay, dedupeOutline, finishDay, travelNeeds, wakeStay } from "../server/ai/checked/planner";
-import { namedMeal, mealSpot, placeOf, isRide, isDriveTransfer } from "../server/ai/checked/text";
+import { asksOf, batchFrames, coerceDay, dedupeOutline, finishDay, outlinePlace, travelNeeds, wakeStay } from "../server/ai/checked/planner";
+import { namedMeal, mealSpot, placeOf, isHotelStop, isRide, isDriveTransfer } from "../server/ai/checked/text";
 import { usesChecked } from "../server/routes/itinerary";
 import { planGaps } from "../web/src/itinerary/gaps";
 import { ANNECY, CHAMONIX, GENOA, LYON, TURIN, fakeGeo, fakeRoute, fixturePlaces, fixtureTrip, fullDay, goodPlan, locate, stop } from "./fixtures/checked-trip";
@@ -44,10 +44,11 @@ describe("the output contract", () => {
     };
     expect([...walk(daysSchema({ splits: true, named: false }), "days"), ...walk(OUTLINE_SCHEMA, "outline")]).toEqual([]);
     const plain = itemSchema({ splits: false, named: true }).required;
-    expect(plain).toEqual(expect.arrayContaining(["time", "durationMinutes", "place", "kind", "cost", "transport"]));
-    // Nothing the model would have to invent: no coordinates, no addresses, no websites; the group only when it can split.
+    // (The town and district a stop is in is something a model knows: asked for, and looked up there.)
+    expect(plain).toEqual(expect.arrayContaining(["time", "durationMinutes", "place", "where", "kind", "cost", "transport"]));
+    // Nothing the model would have to invent: no coordinates, no websites; the group only when it can split.
     expect(plain).not.toEqual(expect.arrayContaining(["lat"]));
-    expect(plain.some((k) => ["lng", "where", "website", "who", "group"].includes(k))).toBe(false);
+    expect(plain.some((k) => ["lng", "website", "who", "group"].includes(k))).toBe(false);
     expect(itemSchema({ splits: true, named: true }).required).toContain("who");
     expect(itemSchema({ splits: true, named: false }).required).toEqual(expect.arrayContaining(["group", "people"]));
   });
@@ -58,7 +59,8 @@ describe("the output contract", () => {
     ] })!;
     expect(d.items).toHaveLength(1);
     expect(d.items[0]).toMatchObject({ kind: "other", place: "Museum" });
-    expect("cost" in d.items[0] || "lat" in d.items[0] || "where" in d.items[0] || "booking" in d.items[0]).toBe(false);
+    expect("cost" in d.items[0] || "lat" in d.items[0] || "booking" in d.items[0]).toBe(false);
+    expect(d.items[0].where).toBe("Somewhere 9"); // where it says it is stays: the stop is looked up there
     expect(coerceDay({ date: "June 10", items: [] })).toBeNull();
     expect(dropNulls({ a: null, b: [{ c: null, d: 1 }] })).toEqual({ b: [{ d: 1 }] });
   });
@@ -165,6 +167,235 @@ describe("meals named wrongly", () => {
     // A lunch at 13:00 and a dinner later stay as they are.
     const fine = goodPlan();
     expect(quickFixMeals(fine)).toEqual([]);
+  });
+});
+
+describe("what the travelers asked for themselves", () => {
+  it("is read into a checklist, checked off against the days, and reported when a day lacks it", async () => {
+    const frames = buildFrames(fixtureTrip(), fixturePlaces);
+    const asks = asksOf({ asks: [
+      { what: "day trip: two to Thun, two to Bern", names: ["Thun", "Bern"], words: [], when: "2030-06-10..2030-06-13" },
+      { what: "a hike", names: [], words: ["hike"], when: "" },
+      { what: "fondue on Monday", names: [], words: ["fondue"], when: "2030-06-10" },
+      { what: "nothing to check it by", names: [], words: [], when: "" },
+      { what: "outside the trip", names: ["Paris"], words: [], when: "2031-01-01" },
+    ] }, frames);
+    expect(asks.map((a) => [a.names.join("+") || a.words.join("+"), a.from, a.to])).toEqual([["Thun+Bern", "2030-06-10", "2030-06-13"], ["hike", "", ""], ["fondue", "2030-06-10", "2030-06-10"], ["Paris", "", ""]]);
+    const texts = new Map([["2030-06-10", "Arrival, dinner with fondue"], ["2030-06-12", "Split day: Thun lakeside"], ["2030-06-15", "Bern and a hike up the hill"]]);
+    // Each name it gives has to be on a day in its dates; a request that names nothing goes by its words.
+    expect(askMissing(asks[0], texts)).toEqual({ missing: ["Bern"], date: "2030-06-12" });
+    expect(askMissing(asks[1], texts)).toEqual({ missing: [], date: "2030-06-15" });
+    expect(askMissing(asks[2], texts)).toEqual({ missing: [], date: "2030-06-10" });
+    // In the finished plan: a repair for the day the outline gave it.
+    const days = goodPlan();
+    const ctx = await context(days);
+    ctx.asks = [{ ...asks[1], date: "2030-06-15" }];
+    const found = validatePlan(days, ctx).filter((x) => x.code === "request-missing");
+    // (A request that names no place or date is a note: the plan may answer it in other words. One that does sends its day back.)
+    expect(found).toEqual([expect.objectContaining({ severity: "warn", date: "2030-06-15", message: expect.stringMatching(/asked for this themselves.*"a hike"/) })]);
+    ctx.asks = [{ ...asks[0], date: "2030-06-12" }];
+    expect(validatePlan(days, ctx).filter((x) => x.code === "request-missing")).toEqual([expect.objectContaining({ severity: "repair", date: "2030-06-12", message: expect.stringMatching(/missing: Thun, Bern/) })]);
+    ctx.asks = [{ ...asks[1], date: "2030-06-15" }];
+    days[5].items[1].description = "A short hike up to the viewpoint.";
+    expect(validatePlan(days, ctx).filter((x) => x.code === "request-missing")).toEqual([]);
+  });
+  it("takes the outline's places by their names alone, and a meal 'at' a district as a meal near it", async () => {
+    const saved = new Set(["shop (main store)"]);
+    expect(["Old Castle (Historic Site)", "Alfama (Lunch & Shopping)", "Toy Store Harbour II (MUST SEE)", "Lucerne Museum of Art (Kunstmuseum Luzern)", "Shop (Main Store)", "Return to Lisbon", "Lisbon Grand Park Hotel (Check-in)", "Airport/Station", "Alfama District - Walk"].map((n) => outlinePlace(n, saved)))
+      .toEqual(["Old Castle", "Alfama", "Toy Store Harbour II", "Lucerne Museum of Art (Kunstmuseum Luzern)", "Shop (Main Store)", "", "", "", "Alfama District"]);
+    const days = goodPlan();
+    days[5].items[2] = stop("12:30", "Quadrilatero", "meal", TURIN);
+    days[5].items[4] = stop("19:00", "Da Michele", "meal", TURIN);
+    const ctx = await context(days);
+    ctx.located!.set(spotKey("2030-06-15", 2), { lat: TURIN.lat, lng: TURIN.lng, how: "geocoded", name: "Quadrilatero", kind: "quarter" });
+    ctx.located!.set(spotKey("2030-06-15", 4), { lat: TURIN.lat, lng: TURIN.lng, how: "geocoded", name: "Da Michele", kind: "restaurant" });
+    expect(mealsAtPlaces(days, ctx)).toEqual([expect.stringMatching(/"Quadrilatero" at 12:30 is a place, not somewhere to eat; made it "Lunch near Quadrilatero"/)]);
+    expect(days[5].items[2]).toMatchObject({ place: "Lunch near Quadrilatero", kind: "meal" });
+    expect(ctx.located!.get(spotKey("2030-06-15", 2))!.how).toBe("near");
+    expect(days[5].items[4].place).toBe("Da Michele");
+  });
+});
+
+describe("a way that can't be done in the time the plan gives it", () => {
+  it("is a certain problem between two stops whose places are known; other checks can be left as notes", async () => {
+    const days = goodPlan();
+    const FAR = { lat: TURIN.lat + 0.3, lng: TURIN.lng }; // some 33 km north
+    days[5].items[1] = stop("11:00", "Far Pagoda", "sight", FAR, { transport: "Bus, 15 min" });
+    days[5].items[3] = stop("14:30", "Hill Fort", "sight", { lat: TURIN.lat + 0.05, lng: TURIN.lng }, { transport: "Walk, 10 min" });
+    days[5].items[2].transport = "Bus, 45 min"; days[5].items[4].transport = "Bus, 20 min"; // the ways back are given their time
+    const ctx = await context(days);
+    const found = validatePlan(days, ctx).filter((x) => x.date === "2030-06-15");
+    expect(found.filter((x) => x.code === "impossible-way").map((x) => x.item)).toEqual([1, 3]);
+    expect(found.find((x) => x.code === "impossible-way")!.message).toMatch(/"Far Pagoda" is about 33 km from .* given as "Bus, 15 min": that can't be done/);
+    // A way said to start somewhere else isn't measured from the stop before.
+    days[5].items[3].transport = "Walk 10 min from the hotel";
+    expect(validatePlan(days, await context(days)).filter((x) => x.code === "impossible-way").map((x) => x.item)).toEqual([1]);
+    // A train that fast exists; so does a 40-minute bus.
+    days[5].items[1].transport = "Shinkansen, 15 min";
+    days[5].items[3].transport = "Walk, 70 min";
+    expect(validatePlan(days, await context(days)).filter((x) => x.code === "impossible-way")).toEqual([]);
+    // Only the certain checks send a day back when the plan was written in one go.
+    days[5].items[1].transport = "Bus, 15 min";
+    const trusted = await context(days);
+    trusted.trust = CERTAIN_CHECKS;
+    const kinds = validatePlan(days, trusted).filter((x) => x.date === "2030-06-15" && x.severity === "repair").map((x) => x.code);
+    expect([...new Set(kinds)]).toEqual(["impossible-way"]);
+  });
+});
+
+describe("a day's meals", () => {
+  it("wants no lunch after a brunch, nor on a day that starts in the afternoon", async () => {
+    const days = goodPlan();
+    days[5].items[2] = stop("10:30", "Caffè Mattino", "meal", TURIN);
+    const ctx = await context(days);
+    const lunch = (c: typeof ctx) => validatePlan(days, c).filter((x) => x.date === "2030-06-15" && /No lunch/.test(x.message)).length;
+    expect(lunch(ctx)).toBe(1);
+    expect(lunch({ ...ctx, breakfast: "brunch" })).toBe(0);
+    days[5].items[2].place = "Brunch at Caffè Mattino";
+    expect(lunch(ctx)).toBe(0);
+    // They arrive at four: no lunch is missing.
+    days[5].items = [stop("16:00", "Hotel check-in Turin", "other", TURIN), stop("17:00", "Evening stroll", "sight", TURIN), stop("19:00", "Bistro tardi", "meal", TURIN)];
+    expect(lunch(await context(days))).toBe(0);
+  });
+});
+
+describe("a must-see near the line of a train", () => {
+  it("is a stop on the way only when they chose so", () => {
+    const byTrain = fixtureTrip();
+    byTrain.stays[2].travel = "train";
+    byTrain.mustSeeRoute = { "Chamonix, France": { leg: { from: "Annecy, France", to: "Turin, Italy", date: "2030-06-14", detourKm: 40, legKm: 160 }, onWay: true } };
+    expect(buildFrames(byTrain, fixturePlaces)[4].legs[0].stops).toEqual([]);
+    byTrain.mustSeeRoute["Chamonix, France"].how = "way";
+    expect(buildFrames(byTrain, fixturePlaces)[4].legs[0].stops.map((s) => s.name)).toEqual(["Chamonix, France"]);
+    // By car, right on the road is on the way without being asked.
+    const byCar = fixtureTrip();
+    byCar.mustSeeRoute = { "Chamonix, France": { leg: { from: "Annecy, France", to: "Turin, Italy", date: "2030-06-14", detourKm: 40, legKm: 160 }, onWay: true } };
+    expect(buildFrames(byCar, fixturePlaces)[4].legs[0].stops.map((s) => s.name)).toEqual(["Chamonix, France"]);
+  });
+});
+
+describe("where a stop says it is", () => {
+  const PORTOFINO = { lat: 44.3036, lng: 9.2097 };
+  it("is looked up in the town it names, not where they sleep; what isn't found is a guess in that town", async () => {
+    const { frames } = await context();
+    const day: Day = { date: "2030-06-15", city: "", title: "", estimatedCost: 0, items: [
+      { time: "09:00", place: "Castello Brown", where: "Portofino", kind: "sight", description: "" },
+      { time: "11:00", place: "Unknown Chapel", where: "Portofino, Italy", kind: "sight", description: "" },
+      { time: "12:30", place: "Lunch near the harbour", where: "Portofino", kind: "meal", description: "" },
+      { time: "18:00", place: "Museo Egizio", where: "Centro, Turin", kind: "sight", description: "" },
+      { time: "20:00", place: "Unknown Bar", kind: "activity", description: "" },
+    ] };
+    const { located } = await resolveDays([day], resolveInput(frames));
+    const spot = (i: number) => located.get(spotKey("2030-06-15", i));
+    expect(spot(0)).toMatchObject({ how: "geocoded" });
+    expect(spot(0)!.lat).toBeCloseTo(PORTOFINO.lat + 0.004, 3);
+    expect(day.items[0]).toMatchObject({ fixed: true, where: "Portofino" });
+    // Not found: the town's middle, marked as a guess and not as certain (the checks still ask for its real name).
+    expect(spot(1)).toMatchObject({ how: "near", guess: true, lat: PORTOFINO.lat, lng: PORTOFINO.lng });
+    expect(day.items[1].fixed).toBeUndefined();
+    expect(day.items[1].lat).toBe(PORTOFINO.lat);
+    expect(spot(2)!.lat).toBeCloseTo(PORTOFINO.lat, 1);
+    // Back in the town they sleep in when a stop says so.
+    expect(spot(3)).toMatchObject({ how: "poi", name: "Museo Egizio" });
+    // A stop that says nothing and isn't found has no place at all.
+    expect(spot(4)).toBeUndefined();
+  });
+  it("prefers the place in the district it names to one of the same name elsewhere in town", async () => {
+    const { frames } = await context();
+    const LINGOTTO = { lat: TURIN.lat - 0.06, lng: TURIN.lng };
+    const geo: typeof fakeGeo = async (q, cc, near, kind) => {
+      if (/^lingotto, turin/i.test(q)) return { ...LINGOTTO, name: "Lingotto", label: "Lingotto, Turin", country: "", cc: "it", kind: "suburb" };
+      if (/^toy tower, lingotto/i.test(q)) return { lat: LINGOTTO.lat + 0.002, lng: LINGOTTO.lng, name: "Toy Tower", label: "Toy Tower, Lingotto", country: "", cc: "it", kind: "shop" };
+      if (/^toy tower/i.test(q) && near) return { lat: TURIN.lat + 0.05, lng: TURIN.lng, name: "Toy Tower", label: "Toy Tower, Turin", country: "", cc: "it", kind: "shop" };
+      return fakeGeo(q, cc, near, kind);
+    };
+    const day: Day = { date: "2030-06-15", city: "", title: "", estimatedCost: 0, items: [
+      { time: "09:00", place: "Toy Tower", where: "Lingotto, Turin", kind: "activity", description: "" },
+      { time: "11:00", place: "Toy Tower", where: "Turin", kind: "activity", description: "" },
+    ] };
+    const { located } = await resolveDays([day], { ...resolveInput(frames), geo });
+    expect(located.get(spotKey("2030-06-15", 0))!.lat).toBeCloseTo(LINGOTTO.lat + 0.002, 4);
+    expect(located.get(spotKey("2030-06-15", 1))!.lat).toBeCloseTo(TURIN.lat + 0.05, 4);
+  });
+  it("reads the parts of a 'where', and tells saved places apart by their whole names", () => {
+    expect(whereParts("Trastevere, Rome")).toEqual(["Trastevere", "Rome"]);
+    expect(whereParts("Matsumoto (Nagano)")).toEqual(["Matsumoto"]);
+    expect(whereParts(undefined)).toEqual([]);
+    expect(sameSaved("Chamonix", "Chamonix, France")).toBe(true);
+    expect(sameSaved("Café Müller Harbour II", "Cafe Muller Harbour II")).toBe(true);
+    expect(sameSaved("Light Museum", "Light Museum: TOWER Building DIGITAL ART HALL")).toBe(true);
+    expect(sameSaved("Linden Chapel", "Rose Chapel")).toBe(false);
+    expect(sameSaved("Lakeside accommodation", "Lakeside Chapel")).toBe(false);
+    expect(sameSaved("Lakeside", "Lakeside Chapel")).toBe(false);
+    expect(sameSaved("BIG TOY STORE NORTH", "BIG TOY STORE SOUTH")).toBe(false);
+    expect(sameSaved("Chain Bridge", "Pelješac Bridge")).toBe(false);
+    expect(sameSaved("Hilltop Temple", "Hilltop Temple Mountain Ropeway")).toBe(false);
+    expect(sameSaved("Old Castle", "Old Castle Park")).toBe(true);
+  });
+  it("takes a train to the town's station, and leaves it there however near the first sight is", async () => {
+    const { frames } = await context();
+    const STATION = { lat: PORTOFINO.lat - 0.01, lng: PORTOFINO.lng };
+    const geo: typeof fakeGeo = async (q, cc, near, kind) => (/^portofino station/i.test(q) ? { ...STATION, name: "Portofino", label: "Portofino station", country: "", cc: "it", kind: "station" } : fakeGeo(q, cc, near, kind));
+    const day: Day = { date: "2030-06-15", city: "", title: "", estimatedCost: 0, items: [
+      { time: "08:00", place: "Turin → Portofino (train)", where: "Portofino", kind: "transfer", description: "" },
+      { time: "10:00", place: "Castello Brown", where: "Portofino", kind: "sight", description: "" },
+    ] };
+    const { located } = await resolveDays([day], { ...resolveInput(frames), geo });
+    expect(located.get(spotKey("2030-06-15", 0))).toMatchObject({ lat: STATION.lat, name: "Portofino Station" });
+    expect(located.get(spotKey("2030-06-15", 1))!.lat).toBeCloseTo(PORTOFINO.lat + 0.004, 3);
+  });
+  it("doesn't trust a saved place's looked-up coordinates over the district the stop says it's in", async () => {
+    const { frames } = await context();
+    const LINGOTTO = { lat: TURIN.lat - 0.06, lng: TURIN.lng };
+    const input = resolveInput(frames);
+    const saved = [...input.saved, { title: "Toy Tower", lat: TURIN.lat + 0.05, lng: TURIN.lng, guessed: true }, { title: "Card Cave", lat: TURIN.lat + 0.05, lng: TURIN.lng, guessed: true }, { title: "Kite Shop", lat: TURIN.lat + 0.05, lng: TURIN.lng }];
+    const geo: typeof fakeGeo = async (q, cc, near, kind) => {
+      if (/^lingotto, turin/i.test(q)) return { ...LINGOTTO, name: "Lingotto", label: "Lingotto, Turin", country: "", cc: "it", kind: "suburb" };
+      if (/^toy tower, lingotto/i.test(q)) return { lat: LINGOTTO.lat + 0.002, lng: LINGOTTO.lng, name: "Toy Tower", label: "Toy Tower, Lingotto", country: "", cc: "it", kind: "shop" };
+      if (/^(card cave|kite shop), lingotto/i.test(q)) return null;
+      return fakeGeo(q, cc, near, kind);
+    };
+    const day: Day = { date: "2030-06-15", city: "", title: "", estimatedCost: 0, items: [
+      { time: "09:00", place: "Toy Tower", where: "Lingotto, Turin", kind: "activity", description: "" },
+      { time: "11:00", place: "Card Cave", where: "Lingotto, Turin", kind: "activity", description: "" },
+      { time: "13:00", place: "Kite Shop", where: "Lingotto, Turin", kind: "activity", description: "" },
+    ] };
+    const { located } = await resolveDays([day], { ...input, saved, geo });
+    // Found in the district: there. Not found there: the looked-up spot stands (the district may be the wrong one).
+    expect(located.get(spotKey("2030-06-15", 0))).toMatchObject({ how: "geocoded", lat: LINGOTTO.lat + 0.002 });
+    expect(located.get(spotKey("2030-06-15", 1))).toMatchObject({ how: "saved", lat: TURIN.lat + 0.05 });
+    // Coordinates the list itself gave are the place's own.
+    expect(located.get(spotKey("2030-06-15", 2))).toMatchObject({ how: "saved", lat: TURIN.lat + 0.05 });
+    // Looked-up coordinates kilometres from a stop the plan says is a five-minute walk away: by that stop instead
+    // (found there, or shown roughly there); and a building the stop names beats a namesake across town.
+    const mall: Day = { date: "2030-06-15", city: "", title: "", estimatedCost: 0, items: [
+      { time: "09:00", place: "Museo Egizio", kind: "sight", description: "" },
+      { time: "11:00", place: "Card Cave", kind: "activity", description: "", transport: "Walk, 5 min" },
+      { time: "13:00", place: "Toy Tower", where: "Lingotto Mall, Turin", kind: "activity", description: "", transport: "Metro, 15 min" },
+    ] };
+    const geo2: typeof fakeGeo = async (q, cc, near, kind) => {
+      if (/^card cave/i.test(q)) return null;
+      if (/^lingotto mall, turin/i.test(q)) return { ...LINGOTTO, name: "Lingotto Mall", label: "Lingotto Mall, Turin", country: "", cc: "it", kind: "mall" };
+      if (/^toy tower/i.test(q)) return null;
+      return fakeGeo(q, cc, near, kind);
+    };
+    const r2 = await resolveDays([mall], { ...input, saved, geo: geo2 });
+    const egizio = r2.located.get(spotKey("2030-06-15", 0))!;
+    expect(r2.located.get(spotKey("2030-06-15", 1))).toMatchObject({ how: "near", guess: true, lat: egizio.lat, lng: egizio.lng });
+    expect(r2.located.get(spotKey("2030-06-15", 2))).toMatchObject({ how: "near", guess: true, lat: LINGOTTO.lat });
+    // A lookup that found a place called exactly that, and none by the stop before: it is the place, where it is
+    // (the plan has it in the wrong part of town), not a guess beside the stop before.
+    const exact = saved.map((p) => (p.title === "Card Cave" || p.title === "Toy Tower" ? { ...p, foundAs: p.title === "Card Cave" ? "Card Cave" : "Toy Tower Annex" } : p));
+    const r3 = await resolveDays([structuredClone(mall)], { ...input, saved: exact, geo: geo2 });
+    expect(r3.located.get(spotKey("2030-06-15", 1))).toMatchObject({ how: "saved", lat: TURIN.lat + 0.05 });
+    expect(r3.located.get(spotKey("2030-06-15", 2))).toMatchObject({ how: "near", guess: true, lat: LINGOTTO.lat });
+  });
+  it("knows the hotel under other words, and says where it is when that's out of town", async () => {
+    const { frameLine } = await import("../server/ai/checked/prompts");
+    for (const name of ["Lakeside accommodation", "Accommodation", "Your ryokan", "Check-in at the guesthouse"]) expect(isHotelStop({ place: name })).toBe(true);
+    for (const name of ["Lakeside Chapel", "Accommodation Museum Tour"]) expect(isHotelStop({ place: name })).toBe(false);
+    const f = buildFrames(fixtureTrip(), fixturePlaces)[5];
+    expect(frameLine({ ...f, sleep: { ...f.sleep!, where: "about 9 km south-west of the middle of Turin, by the Lake Shrine" } })).toMatch(/sleep in Turin \(the hotel is about 9 km south-west of the middle of Turin, by the Lake Shrine\)/);
   });
 });
 
@@ -482,7 +713,12 @@ describe("the time between stops", () => {
   it("is estimated from the distance and how they go, or taken from the routing service", () => {
     expect(needMinutes(0.8, "Walk, 10 min")).toBe(10);
     expect(needMinutes(3, "Walk")).toBe(36);
-    expect(needMinutes(4, "Metro M2, 12 min")).toBe(26);
+    // By public transport the plan's own minutes count, unless nothing runs that fast; a long ride without any is unknown.
+    expect(needMinutes(4, "Metro M2, 12 min")).toBe(12);
+    expect(needMinutes(4, "Metro M2")).toBe(26);
+    expect(needMinutes(73, "Walk to Como Station, 10 min; Train to Milano Centrale, 30 min; Metro, 10 min")).toBe(50);
+    expect(needMinutes(73, "Bus, 20 min")).toBe(73);
+    expect(needMinutes(280, "Fast train to Bern")).toBeNull();
     expect(needMinutes(4, "10 min drive, park at the garage")).toBe(18);
     expect(needMinutes(40, "Ferry")).toBeNull();
     expect(needMinutes(120, "Drive", 95)).toBe(115);

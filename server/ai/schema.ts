@@ -84,3 +84,24 @@ export const LOCAL_SCHEMA = {
     ...ITINERARY_SCHEMA.properties,
   },
 };
+
+let withWhere: typeof LOCAL_SCHEMA | null = null;
+/**
+ * The schema a local model's plan has to follow. For the checked planner (`whereAlways`) every stop has to say where it
+ * is and how they get there: a field the schema leaves optional is one a small model leaves out on every stop in one
+ * run and fills in the next, and the checked planner finds its stops on the map by what "where" says.
+ */
+export function localSchema(whereAlways = false): typeof LOCAL_SCHEMA {
+  if (!whereAlways) return LOCAL_SCHEMA;
+  if (!withWhere) {
+    const copy = structuredClone(LOCAL_SCHEMA) as any, stop = copy.properties.days.items.properties.items.items;
+    // (And what it costs: left optional, most runs came back without a cost on any stop, and the day's own figure
+    // was a number with nothing behind it.)
+    stop.required = [...stop.required, "where", "transport", "cost", "kind"];
+    stop.properties.cost.description = "What it costs for the whole group in the trip's currency, on every stop: tickets, the meal, the fare; 0 when it is free";
+    stop.properties.where.description = "Where the stop is, on every stop: the venue or building if it is inside one, the district in a big city, the town. On a transfer: the station, port or airport it arrives at, and its town.";
+    stop.properties.transport.description = "How to get here from the previous stop: mode and minutes; \"\" for the first stop at the hotel";
+    withWhere = copy;
+  }
+  return withWhere!;
+}

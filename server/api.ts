@@ -33,6 +33,8 @@ import { handleOllama } from "./routes/ollama";
 import { handleSearxng, searxngInfo, startSearxngIfChosen } from "./routes/searxng";
 import { readSettings } from "./settings";
 import { handleCurrent } from "./routes/current";
+import { handleMoney } from "./routes/money";
+import { handleTripInfo } from "./routes/trip-info";
 import { handleDocs } from "./routes/docs";
 import { mailView } from "./sync/gmail";
 import { handleSync } from "./routes/sync";
@@ -50,6 +52,8 @@ import { forgetTaste, rate, readTaste, setProfile, writeProfile } from "./taste"
 import { streamProgress } from "./util/progress-stream";
 import { busyWhile, goodbye, openWindows, ping, touch } from "./util/activity";
 import { refuse } from "./util/guard";
+import { portal, withPortal } from "./portal";
+import { handlePortalApp } from "./portal-app";
 import { type Req, type Res, readJson, sendJson } from "./util/http";
 
 /** Runs once when the server starts. */
@@ -65,8 +69,14 @@ export function startup() {
   startSyncTimer();
 }
 
-/** Handles an /api request; returns false for anything else. */
+/** Handles an /api request; returns false for anything else. A request that came through a portal is handled with
+ *  the portal's API keys and local model servers (portal.ts). */
 export async function handleApi(req: Req, res: Res): Promise<boolean> {
+  if (!(req.url || "").startsWith("/api/")) return false;
+  return withPortal(req, () => handle(req, res));
+}
+
+async function handle(req: Req, res: Res): Promise<boolean> {
   const url = new URL(req.url || "/", `http://${req.headers.host}`);
   if (!url.pathname.startsWith("/api/")) return false;
   const { method } = req, path = url.pathname;
@@ -89,6 +99,8 @@ export async function handleApi(req: Req, res: Res): Promise<boolean> {
       openFolder(SAVES_DIR);
       sendJson(res, 200, { ok: true }); return true;
     }
+    // The planner as an app of a portal: its manifest, its tools for the portal's chat (portal-app.ts).
+    if (path.startsWith("/api/portal/")) { await handlePortalApp(req, res, path, url.searchParams); return true; }
     if (path === "/api/settings") { await handleSettings(req, res); return true; }
     if (path === "/api/lan" || path.startsWith("/api/lan/")) { await handleLan(req, res, path); return true; }
     if (path === "/api/ollama" || path.startsWith("/api/ollama/")) { await handleOllama(req, res, path); return true; }
@@ -108,6 +120,12 @@ export async function handleApi(req: Req, res: Res): Promise<boolean> {
     const histMatch = path.match(/^\/api\/saves\/([^/]+)\/history(?:\/(\d+|before))?$/), rescueMatch = path.match(/^\/api\/rescue(?:\/(\d+))?$/);
     if (histMatch) { await handleHistory(req, res, decodeURIComponent(histMatch[1]), histMatch[2], url.searchParams); return true; }
     if (rescueMatch) { await handleRescue(req, res, rescueMatch[1]); return true; }
+    // A saved trip's money (the summary, a change to an expense, the expenses as CSV): routes/money.ts.
+    const moneyMatch = path.match(/^\/api\/saves\/([^/]+)\/(money|expenses|expenses\.csv)$/);
+    if (moneyMatch) { await handleMoney(req, res, decodeURIComponent(moneyMatch[1]), moneyMatch[2]); return true; }
+    // A saved trip to answer questions from, and one of its kept files as text: routes/trip-info.ts.
+    const infoMatch = path.match(/^\/api\/saves\/([^/]+)\/(info|doc)$/);
+    if (infoMatch) { await handleTripInfo(req, res, decodeURIComponent(infoMatch[1]), infoMatch[2], url.searchParams); return true; }
     const saveMatch = path.match(/^\/api\/saves(?:\/(.+))?$/);
     const listMatch = path.match(/^\/api\/lists(?:\/([^/]+))?(?:\/(sync))?$/);
     if (saveMatch) await handleSaves(req, res, saveMatch[1] && decodeURIComponent(saveMatch[1]));
@@ -259,6 +277,8 @@ export async function handleApi(req: Req, res: Res): Promise<boolean> {
     else if (method === "PUT" && path.startsWith("/api/keys/")) {
       const provider = path.slice("/api/keys/".length), body = await readJson(req);
       if (!isProvider(provider)) sendJson(res, 404, { error: "Unknown provider" });
+      // Inside a portal the keys are the portal's: they're changed there, and the planner's own are left alone.
+      else if (portal()?.models) sendJson(res, 409, { error: `API keys are set in ${portal()!.name} while the planner is open inside it.` });
       else {
         setKey(provider, String(body?.key || ""));
         if (provider === "gemini") geminiKeyChanged();

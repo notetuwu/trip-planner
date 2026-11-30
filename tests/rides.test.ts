@@ -37,6 +37,10 @@ describe("the rides of a leg against the plan", () => {
     expect(kindsAgree("Tram 2 to the lake", [bus5])).toBe(false);
     expect(kindsAgree("Metro to Morinomiya", [osaka], "transit")).toBe(true);
     expect(kindsAgree("20 min", [bus5])).toBe(true);
+    // A walk is the plan's way: the timetable's rides between the two pins don't replace it.
+    expect(kindsAgree("Walk, 5 min", [bus5])).toBe(false);
+    expect(kindsAgree("Walk east to the department store, 15 min", [osaka], "transit")).toBe(false);
+    expect(kindsAgree("Walk to the stop, then bus 5", [bus5])).toBe(true);
   });
 
   it("says the rides in words", () => {

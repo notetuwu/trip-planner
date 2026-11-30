@@ -1,6 +1,8 @@
 // Things already booked (a concert, an expo, a theme park, a timed entry): name, date (or the days a ticket is valid
-// for), an optional time or time window, where it is (an address with suggestions, or picked on the map) and cost. The
-// planner plans around them, and they always end up on their day (see server/ai/output.ts).
+// for), an optional time or time window, where it is (an address with suggestions, or picked on the map) and cost. A
+// booked ride (a train, a flight, a ferry) has two places: where it leaves and where it arrives. The planner plans
+// around them, and they always end up on their day (see server/ai/output.ts).
+import { bookingIsRide } from "../../../shared/bookings";
 import type { Booking, GeoHit } from "../../../shared/types";
 import { $, api, esc } from "../core/dom";
 import { fmtShort, fmtTime, money } from "../core/format";
@@ -37,7 +39,25 @@ function exampleBooking() {
   return cc ? EXAMPLES[cc] : "a concert, a museum slot or a guided tour";
 }
 
+/** The two places a booking can have: where it is (a ride: where it leaves), and where a ride arrives. */
+type WhereField = "where" | "toWhere";
+const FIELDS: Record<WhereField, { lat: "lat" | "toLat"; lng: "lng" | "toLng" }> = { where: { lat: "lat", lng: "lng" }, toWhere: { lat: "toLat", lng: "toLng" } };
+
+/** One place of a booking: its text field with suggestions, the map button, and the spot when it has one. */
+function whereHtml(b: Booking, f: WhereField, placeholder: string, title: string) {
+  const lat = b[FIELDS[f].lat], lng = b[FIELDS[f].lng];
+  return `<div class="bk-where" data-f="${f}">
+        <div class="bk-opts">
+          <input data-bk="${f}" value="${esc(b[f] || "")}" placeholder="${esc(placeholder)}" autocomplete="off" title="${esc(title)}">
+          <button type="button" class="icon-btn" data-bk-pick title="Pick the spot on the map" aria-label="Pick the spot on the map">${icon("crosshair")}</button>
+        </div>
+        <ul class="bk-suggest" hidden></ul>
+        ${typeof lat === "number" && typeof lng === "number" ? `<div class="bk-at hint">${icon("pin")} ${lat.toFixed(5)}, ${lng.toFixed(5)} <button type="button" class="link-btn" data-bk-unpin>clear</button></div>` : ""}
+      </div>`;
+}
+
 function rowHtml(b: Booking, i: number) {
+  const ride = bookingIsRide(b);
   return `
     <details class="booking" data-bi="${i}"${i === openRow ? " open" : ""}>
       <summary>${renderLine(b)}</summary>
@@ -51,18 +71,15 @@ function rowHtml(b: Booking, i: number) {
         <input type="date" data-bk="until" value="${esc(b.until || "")}" min="${esc(b.date)}" title="Valid until (optional): for a ticket valid on several days, the planner picks the best one">
       </div>
       <div class="bk-opts">
-        <input type="time" data-bk="from" value="${esc(b.from || "")}" title="From (leave empty if any time that day)">
+        <input type="time" data-bk="from" value="${esc(b.from || "")}" title="${ride ? "When it leaves" : "From (leave empty if any time that day)"}">
         <span class="muted">–</span>
-        <input type="time" data-bk="to" value="${esc(b.to || "")}" title="Until (optional)">
+        <input type="time" data-bk="to" value="${esc(b.to || "")}" title="${ride ? "When it arrives (optional)" : "Until (optional)"}">
+        <label class="inline-check" title="A train, flight, ferry or bus you have a ticket for: it has a place it leaves from and one it arrives at, and becomes that day's journey in the plan"><input type="checkbox" data-bk="ride"${ride ? " checked" : ""}> a ride</label>
       </div>
-      <div class="bk-where">
-        <div class="bk-opts">
-          <input data-bk="where" value="${esc(b.where || "")}" placeholder="Where (address or place)" autocomplete="off" title="Where it is: type an address and pick a suggestion, or pick the spot on the map">
-          <button type="button" class="icon-btn" data-bk-pick title="Pick the spot on the map" aria-label="Pick the spot on the map">${icon("crosshair")}</button>
-        </div>
-        <ul class="bk-suggest" hidden></ul>
-        ${typeof b.lat === "number" && typeof b.lng === "number" ? `<div class="bk-at hint">${icon("pin")} ${b.lat.toFixed(5)}, ${b.lng.toFixed(5)} <button type="button" class="link-btn" data-bk-unpin>clear</button></div>` : ""}
-      </div>
+      ${ride
+    ? whereHtml(b, "where", "From (station, airport or town)", "Where it leaves: type a station or town and pick a suggestion, or pick the spot on the map")
+      + whereHtml(b, "toWhere", "To (station, airport or town)", "Where it arrives: type a station or town and pick a suggestion, or pick the spot on the map")
+    : whereHtml(b, "where", "Where (address or place)", "Where it is: type an address and pick a suggestion, or pick the spot on the map")}
       <div class="bk-opts">
         <input type="number" min="0" step="any" data-bk="cost" value="${b.cost ?? ""}" placeholder="Cost (${esc(state.currency)}, whole group)" title="What it costs the whole group">
         <label class="inline-check" title="Count the cost in that day's budget (off: already paid, shown as 0)"><input type="checkbox" data-bk="countCost"${b.countCost ? " checked" : ""}> in the day's cost</label>
@@ -98,11 +115,12 @@ function suggest(input: HTMLInputElement) {
   }, 400);
 }
 
-/** Where a booking is: kept with it and sent to the planner (its stop in the plan goes on that spot). */
-function setWhere(i: number, where: string, at: { lat: number; lng: number } | null) {
-  const b = state.bookings![i];
-  b.where = where;
-  if (at) { b.lat = +at.lat.toFixed(6); b.lng = +at.lng.toFixed(6); } else { delete b.lat; delete b.lng; }
+/** Where a booking is (or where a ride leaves, or arrives): kept with it and sent to the planner (its stop in the plan
+ *  goes on that spot; a ride's, on where it arrives). */
+function setWhere(i: number, where: string, at: { lat: number; lng: number } | null, f: WhereField = "where") {
+  const b = state.bookings![i], { lat, lng } = FIELDS[f];
+  b[f] = where;
+  if (at) { b[lat] = +at.lat.toFixed(6); b[lng] = +at.lng.toFixed(6); } else { delete b[lat]; delete b[lng]; }
   openRow = i;
   save(); renderBookings(); renderItinerary(); drawMap();
 }
@@ -111,25 +129,29 @@ export function initBookings() {
   const box = $("#bookings");
   box.addEventListener("input", (e) => {
     const el = e.target as HTMLInputElement;
-    if (el.dataset.bk === "where") suggest(el);
+    if (el.dataset.bk === "where" || el.dataset.bk === "toWhere") suggest(el);
   });
   box.addEventListener("keydown", (e) => {
     const el = e.target as HTMLInputElement;
-    if (el.dataset.bk === "where" && e.key === "Escape") el.closest(".bk-where")!.querySelector<HTMLElement>(".bk-suggest")!.hidden = true;
+    if ((el.dataset.bk === "where" || el.dataset.bk === "toWhere") && e.key === "Escape") el.closest(".bk-where")!.querySelector<HTMLElement>(".bk-suggest")!.hidden = true;
   });
   box.addEventListener("change", (e) => {
     const el = e.target as HTMLInputElement, k = el.dataset.bk as keyof Booking | undefined;
     const row = el.closest<HTMLElement>(".booking");
     if (!k || !row) return;
-    const b = state.bookings![+row.dataset.bi!];
+    const b = state.bookings![+row.dataset.bi!], wasRide = bookingIsRide(b);
     if (k === "countCost") b.countCost = el.checked;
     else if (k === "cost") b.cost = el.value === "" ? undefined : Math.max(0, Number(el.value));
     // Typed by hand: the spot no longer matches (a suggestion or the map sets it again).
-    else if (k === "where") { b.where = el.value.trim(); delete b.lat; delete b.lng; }
+    else if (k === "where" || k === "toWhere") { b[k] = el.value.trim(); delete b[FIELDS[k].lat]; delete b[FIELDS[k].lng]; }
+    // A ride or a place: the form shows two places or one (what a ride's second place held is kept, in case).
+    else if (k === "ride") { b.ride = el.checked; openRow = +row.dataset.bi!; save(); renderBookings(); renderItinerary(); return; }
     else if (k === "until") { if (el.value && el.value > b.date) b.until = el.value; else delete b.until; }
     else (b as unknown as Record<string, string>)[k] = el.value.trim();
     openRow = +row.dataset.bi!;
     save(); renderItinerary();
+    // Named like a ride now ("Train to Milano"), or no longer: the form shows its two places, or one.
+    if (bookingIsRide(b) !== wasRide) { renderBookings(); return; }
     // The summary line shows the new values (without closing the editor).
     const line = renderLine(b);
     row.querySelector("summary")!.innerHTML = line;
@@ -146,19 +168,20 @@ export function initBookings() {
     const sug = t.closest<HTMLElement>("[data-sug]");
     if (sug) {
       const r = suggestions[+sug.dataset.sug!], i = +sug.closest<HTMLElement>(".booking")!.dataset.bi!;
-      if (r) setWhere(i, r.label || r.name, r);
+      if (r) setWhere(i, r.label || r.name, r, sug.closest<HTMLElement>(".bk-where")!.dataset.f as WhereField);
       return;
     }
     const pick = t.closest<HTMLElement>("[data-bk-pick]");
     if (pick) {
-      const i = +pick.closest<HTMLElement>(".booking")!.dataset.bi!, b = state.bookings![i];
-      pickOnMap(b.name || "the booking", async (at) => {
+      const i = +pick.closest<HTMLElement>(".booking")!.dataset.bi!, b = state.bookings![i], f = pick.closest<HTMLElement>(".bk-where")!.dataset.f as WhereField;
+      pickOnMap(f === "toWhere" ? `where ${b.name || "the ride"} arrives` : b.name || "the booking", async (at) => {
         const r = await api<{ label?: string; short?: string }>(`/api/reverse?lat=${at.lat}&lng=${at.lng}`).catch(() => null);
-        setWhere(i, b.where && b.lat == null ? b.where : r?.short || r?.label || `${at.lat.toFixed(5)}, ${at.lng.toFixed(5)}`, at);
+        setWhere(i, b[f] && b[FIELDS[f].lat] == null ? b[f]! : r?.short || r?.label || `${at.lat.toFixed(5)}, ${at.lng.toFixed(5)}`, at, f);
       });
       return;
     }
-    if (t.closest("[data-bk-unpin]")) { const i = +t.closest<HTMLElement>(".booking")!.dataset.bi!; setWhere(i, state.bookings![i].where || "", null); return; }
+    const unpin = t.closest<HTMLElement>("[data-bk-unpin]");
+    if (unpin) { const i = +unpin.closest<HTMLElement>(".booking")!.dataset.bi!, f = unpin.closest<HTMLElement>(".bk-where")!.dataset.f as WhereField; setWhere(i, state.bookings![i][f] || "", null, f); return; }
     const del = t.closest<HTMLElement>("[data-bk-del]");
     if (del) { state.bookings!.splice(+del.closest<HTMLElement>(".booking")!.dataset.bi!, 1); openRow = -1; save(); renderBookings(); }
   });

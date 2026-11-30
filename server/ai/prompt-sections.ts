@@ -1,4 +1,5 @@
 // The data sections of the planning prompt: saved places, stays, holidays and nearby real places.
+import { bookingIsRide } from "../../shared/bookings";
 import { tune } from "../settings";
 import type { Booking, Place } from "../../shared/types";
 import { routeNote } from "../../shared/route";
@@ -45,17 +46,33 @@ export function bookingsSection(trip: { bookings?: Booking[]; currency?: string 
   const day = (b: Booking) => b.until && b.until > b.date
     ? `any one day from ${withDay(b.date)} to ${withDay(b.until)} (a ticket valid for those days: you pick the best day)${time(b) ? `, ${time(b)}` : ""}`
     : `${withDay(b.date)}, ${time(b) || "any time that day"}`;
-  const where = (b: Booking) => [b.where, typeof b.lat === "number" && typeof b.lng === "number" ? `{location ${b.lat.toFixed(4)},${b.lng.toFixed(4)}}` : ""].filter(Boolean).join(" ");
+  const spot = (name?: string, lat?: number, lng?: number) => [name, typeof lat === "number" && typeof lng === "number" ? `{location ${lat.toFixed(4)},${lng.toFixed(4)}}` : ""].filter(Boolean).join(" ");
+  // A ride: "a ride from Milano Centrale {…} to Como {…}"; its times are when it leaves and arrives.
+  const ends = (b: Booking) => [spot(b.where, b.lat, b.lng) && `from ${spot(b.where, b.lat, b.lng)}`, spot(b.toWhere, b.toLat, b.toLng) && `to ${spot(b.toWhere, b.toLat, b.toLng)}`].filter(Boolean).join(" ");
+  const where = (b: Booking) => (bookingIsRide(b) ? "" : spot(b.where, b.lat, b.lng));
+  const rideTime = (b: Booking) => (b.from ? `leaves ${b.from}${b.to ? `, arrives ${b.to}` : ""}` : "any time that day");
+  const rides = list.some((b) => bookingIsRide(b));
   const ranged = list.some((b) => b.until && b.until > b.date);
   return `## Already booked (fixed: plan everything else around these)
-${list.map((b) => `- ${day(b)}: ${b.name}${where(b) ? ` at ${where(b)}` : ""}${b.cost != null ? `; cost ${b.cost} ${trip.currency || ""}${b.countCost ? "" : " (already paid: put 0 as its cost)"}` : ""}`).join("\n")}
+${list.map((b) => `- ${bookingIsRide(b) && !(b.until && b.until > b.date) ? `${withDay(b.date)}, ${rideTime(b)}` : day(b)}: ${b.name}${bookingIsRide(b) ? ` (a booked ride${ends(b) ? ` ${ends(b)}` : ""})` : ""}${where(b) ? ` at ${where(b)}` : ""}${b.cost != null ? `; cost ${b.cost} ${trip.currency || ""}${b.countCost ? "" : " (already paid: put 0 as its cost)"}` : ""}`).join("\n")}
 
-Each booking is a stop on exactly its day${list.some((b) => b.from) ? " and time" : ""} (where only the day is given, pick a sensible time), under its name, with "already booked" in the description and no "booking"/"bookAhead".${ranged ? " A ticket valid for several days goes on exactly one of them: the day that fits best (near the other stops that day, open then, not a travel day if possible)." : ""} Where a booking has a location, that's where it is (use it for "lat"/"lng"). Plan the rest of that day around it: getting there in time, things nearby before and after, meals that fit. Nothing else may overlap it.`;
+Each booking is a stop on exactly its day${list.some((b) => b.from) ? " and time" : ""} (where only the day is given, pick a sensible time), under its name, with "already booked" in the description and no "booking"/"bookAhead".${ranged ? " A ticket valid for several days goes on exactly one of them: the day that fits best (near the other stops that day, open then, not a travel day if possible)." : ""} Where a booking has a location, that's where it is (use it for "lat"/"lng"). Plan the rest of that day around it: getting there in time, things nearby before and after, meals that fit. Nothing else may overlap it.${rides ? ` A booked ride is that day's transfer itself: write it once, as the transfer item "<from> → <to> (<kind of ride>)" at the time it leaves, with "already booked" in the description; plan getting to where it leaves in good time and the way on from where it arrives, and no other ride for the same journey.` : ""}`;
 }
 
 /** "only 2 of the 4 travelers go" for a day trip part of the group takes. */
 const tripWho = (trip: Trip, people?: number) =>
   people && people < (Number(trip.travelers) || 1) ? `only ${people} of the ${trip.travelers} travelers go` : "";
+
+/** Where a saved place is, in words (for the checked planner's plan: a small model can't tell from coordinates that
+ *  a pagoda is 60 km from the town they sleep in): the stay it is at, or how far from the nearest one it is. */
+function nearStay(trip: Trip, p: Place) {
+  if (!trip.whereAlways || typeof p.lat !== "number" || typeof p.lng !== "number") return "";
+  const stays = trip.stays.filter((s) => typeof s.lat === "number" && typeof s.lng === "number" && s.city);
+  if (!stays.length) return "";
+  const far = (s: { lat?: number; lng?: number }) => Math.hypot((s.lat! - p.lat!) * 111, (s.lng! - p.lng!) * 111 * Math.cos(p.lat! * Math.PI / 180));
+  const s = stays.reduce((a, b) => (far(b) < far(a) ? b : a)), d = Math.round(far(s)), town = s.city.split(",")[0].trim();
+  return d <= 12 ? ` {in ${town}}` : d <= 25 ? ` {${d} km from ${town}: on its outskirts, a ride away}` : ` {${d} km from ${town}, the nearest stay: NOT in ${town}; only as a day trip of its own from there}`;
+}
 
 export function placeLines(trip: Trip, places: Place[]) {
   return places.map((p) => {
@@ -69,7 +86,7 @@ export function placeLines(trip: Trip, places: Place[]) {
     const at = typeof p.lat === "number" && typeof p.lng === "number" ? ` {location ${p.lat.toFixed(4)},${p.lng.toFixed(4)}}` : "";
     // Places picked on the map get their address so the model knows where they are, even if the name is just a shop.
     const picked = p.picked ? " {picked on the map}" : "";
-    return `- ${p.title}${extra ? ` (${extra})` : ""}${at}${picked}${flag}`;
+    return `- ${p.title}${extra ? ` (${extra})` : ""}${at}${nearStay(trip, p)}${picked}${flag}`;
   }).join("\n");
 }
 

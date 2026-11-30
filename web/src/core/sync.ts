@@ -87,6 +87,9 @@ async function pull(quiet = false) {
   } catch { /* the server is away (or an older one): carry on with this copy */ }
 }
 
+/** Looks for a newer copy now (inside a portal: after its chat changed the trip, see core/portal.ts). */
+export const pullNow = () => pull();
+
 export function initSync() {
   onSave(pushSoon);
   pull(true);

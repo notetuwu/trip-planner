@@ -14,8 +14,9 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <script>
-  // Light or dark before the first paint (no flash): the saved choice, else the system setting.
-  (function () { var t = localStorage.getItem("trip-planner-theme"); if (t !== "light" && t !== "dark") t = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"; document.documentElement.dataset.theme = t; })();
+  // Light or dark before the first paint (no flash): the saved choice, else the system setting. Inside a portal
+  // (core/portal.ts), as the portal is.
+  (function () { var t = window.__PORTAL__ && parent !== window ? (window.__PORTAL__.scheme === "light" ? "light" : "dark") : localStorage.getItem("trip-planner-theme"); if (t !== "light" && t !== "dark") t = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"; document.documentElement.dataset.theme = t; })();
 </script>
 </head>
 <body class="app">
@@ -92,6 +93,11 @@
           <option value="popular">The famous sights</option>
           <option value="mixed">Famous sights and hidden gems</option>
           <option value="hidden">Hidden gems, few crowds</option>
+        </select></div>
+      <div><label for="mealsWhere" title="Where the plan puts lunch and dinner: close to where you are at that hour (by the sight before or after, in the evening by the hotel), or at a restaurant picked for itself, also when that means a ride across town. Checked planner only">Meals</label>
+        <select id="mealsWhere">
+          <option value="">Close to where you are then</option>
+          <option value="ride">Worth a ride across town</option>
         </select></div>
     </div>
     <div class="row" style="--cols:2">

@@ -326,6 +326,11 @@ describe("a real restaurant for a meal without one", () => {
     // Dinner: Verde is used; the café isn't a place for dinner; the osteria is, and the stop says it isn't tagged.
     expect(days[5].items[4].place).toBe("Osteria Vicina");
     expect(days[5].items[4].description).toMatch(/Not tagged as catering for their diet: ask before sitting down\.$/);
+    // Vegan (or gluten-free, halal, kosher) takes only a place tagged for it: with none near, the meal stays as written.
+    const strict = plan(), strictCtx = ctxOf(strict);
+    await nameMeals({ ...fixtureTrip(), nearby: [], prefs: { ...NO_PREFS, diet: ["vegan" as const] } }, strictCtx, strict, around);
+    expect(strict[5].items[2].place).toBe("Lunch near Museo Egizio");
+    expect(strict[5].items[4].place).toBe("Dinner near the hotel");
     // A picnic stays a picnic; named restaurants stay as they are.
     expect(days[6].items[2].place).toBe("Picnic lunch by the river");
     expect(days[0].items[2].place).toBe("Trattoria 2030-06-10");
