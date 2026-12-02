@@ -4,8 +4,6 @@ An AI travel planner that runs on your own computer. Enter your stays and the pl
 
 **[Download for Windows, macOS or Linux](https://github.com/notetuwu/trip-planner/releases/latest)**
 
-<a href="https://www.buymeacoffee.com/notetwo" target="_blank"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me a Coffee" height="40"></a>
-
 ![A trip to Kyoto and Osaka: stays, the plan for one day, the map and the trip chat](docs/screenshot.png)
 
 ## Features
@@ -79,6 +77,12 @@ Map data © OpenStreetMap contributors. The Google Maps list import uses the sam
 ## Privacy
 
 Trips stay on your computer unless you sync them. Cloud models get what they need to plan, and the services above get things like place names and dates. Details in [PRIVACY.md](PRIVACY.md).
+
+## Support
+
+If you like it, you can buy me a coffee.
+
+<a href="https://www.buymeacoffee.com/notetwo" target="_blank"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me a Coffee" height="32"></a>
 
 ## License
 
