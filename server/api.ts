@@ -269,6 +269,8 @@ async function handle(req: Req, res: Res): Promise<boolean> {
         claude: !!findClaude(), keys: keyStatus(),
         ollama: { installed: ollamaInstalled(), running: ollamaUp }, localModels: local.length,
         search: s.tune.search, braveKey: !!(s.braveKey || process.env.BRAVE_API_KEY), searxngUrl: s.searxngUrl, searxng,
+        // (Inside a portal with SearXNG set up, research searches through the portal's.)
+        portalSearxng: portal()?.searxngUrl ? portal()!.name : "",
       });
     }
     else if (method === "GET" && path === "/api/gpu") {

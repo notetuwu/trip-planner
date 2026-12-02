@@ -1,4 +1,4 @@
-import type { Place, RunResult, StreamEvent, TripRequest } from "../../shared/types";
+import type { Booking, Place, RunResult, StreamEvent, TripRequest } from "../../shared/types";
 import type { Holiday } from "../trip/holidays";
 import type { NearbyList } from "../trip/nearby";
 import type { Prefs } from "../trip/prefs";
@@ -12,6 +12,11 @@ export interface Trip extends TripRequest {
   /** Their interests, wishes and notes read into diets, allergies, kinds of place asked for (prefs.ts). */
   prefs?: Prefs;
   researchNotes?: string;
+  /** A re-plan of some days: the bookings of the same stays that are on other days (context, see scopeTrip). */
+  otherBookings?: Booking[];
+  /** Ollama: plain JSON instead of the schema as the answer's format (a re-plan's retry after the day collapsed under
+   *  the schema; the schema is in the prompt either way). */
+  plainJson?: boolean;
   /** Road routes between consecutive stays travelled by road, by the arriving stay's index (null: no road route). */
   drives?: Record<number, { km: number; hours: number } | null>;
   /** Real train connections (between stays, from stops on the way, to day trips) as prompt lines; see trains.ts. */

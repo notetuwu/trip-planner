@@ -3,11 +3,13 @@
 // work but only know articles.
 import { BROWSER_UA, USER_AGENT, errMsg, sleep } from "../config";
 import { readSettings } from "../settings";
+import { portal, startPortalSearxng } from "../portal";
 import { SEARXNG_LOCAL, ensureSearxng } from "../routes/searxng";
 
 /** The Brave key and SearXNG address: from Settings → Search & places, or the environment variables. */
 const braveKey = () => readSettings().braveKey || process.env.BRAVE_API_KEY || "";
-const searxngUrl = () => readSettings().searxngUrl || process.env.SEARXNG_URL || "";
+/** Open inside a portal that has SearXNG set up: research searches through the portal's, not the planner's own. */
+const searxngUrl = () => portal()?.searxngUrl || readSettings().searxngUrl || process.env.SEARXNG_URL || "";
 
 interface SearchResult { title: string; url: string; snippet: string; official?: string }
 interface Backend { name: string; enabled(): boolean; search(q: string): Promise<SearchResult[]> }
@@ -31,10 +33,11 @@ const brave: Backend = {
 const searxng: Backend = {
   name: "SearXNG", enabled: () => !!searxngUrl(),
   async search(q) {
-    const base = searxngUrl().replace(/\/+$/, "");
+    const shared = portal()?.searxngUrl ? portal() : null, base = searxngUrl().replace(/\/+$/, "");
     const get = () => fetch(`${base}/search?${new URLSearchParams({ q, format: "json" })}`, { signal: AbortSignal.timeout(15000) });
-    // The one set up from Settings isn't running (Docker closed, after a restart): start it, then try again.
-    let res = await get().catch(async (e) => { if (base === SEARXNG_LOCAL && (await ensureSearxng())) return get(); throw e; });
+    // The one set up from Settings (or the portal's) isn't running (Docker closed, after a restart): start it (or have
+    // the portal start its own), then try again.
+    const res = await get().catch(async (e) => { if (shared ? await startPortalSearxng(shared) : base === SEARXNG_LOCAL && (await ensureSearxng())) return get(); throw e; });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return (((await res.json()) as any).results || []).slice(0, 6).map((r: any) => ({ title: r.title, url: r.url, snippet: r.content || "" }));
   },

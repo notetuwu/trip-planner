@@ -39,7 +39,7 @@ import { markNewSince, setRollback, updateLog } from "./update-log";
 
 interface Tune { language: string; detail: string; places: string; lookups: number; fixRounds: number; thinking: string; temperature: number; keepAlive: string; pages: string; search: string; localPlan: string; planner: string; researchModel: string }
 export type ServiceKey = "brave" | "geoapify" | "google";
-interface Settings { window: "app" | "browser"; numCtx: number; checkUpdates: boolean; serviceKeys?: Record<ServiceKey, KeyStatus>; braveKeySet: boolean; geoapifyKeySet: boolean; googleKeySet: boolean; searxngUrl: string; lan: boolean; packaged: boolean; appWindow: boolean; dataDir: string; version: string; tune: Tune; app?: AppPrefs }
+interface Settings { window: "app" | "browser"; numCtx: number; checkUpdates: boolean; serviceKeys?: Record<ServiceKey, KeyStatus>; braveKeySet: boolean; geoapifyKeySet: boolean; googleKeySet: boolean; searxngUrl: string; /** Open inside a portal that has SearXNG set up: research searches through that one. */ portalSearxng?: { name: string; url: string } | null; lan: boolean; packaged: boolean; appWindow: boolean; dataDir: string; version: string; tune: Tune; app?: AppPrefs }
 interface Pull { name: string; status: string; total: number; completed: number; error?: string; done: boolean; started: number }
 interface OllamaModel { name: string; size: number; params: string; quant: string; loaded: boolean }
 interface OllamaInfo { installed: boolean; running: boolean; version: string; gpu: GpuInfo | null; models: OllamaModel[]; pulls: Pull[] }
@@ -574,7 +574,7 @@ function planningHtml() {
 
 /** Search & places: how plans are researched online, and finding places. `all`: every row (for the search). */
 function searchHtml(all = false) {
-  const t = settings!.tune, seg = tuneSeg(t), opt = tuneOpt, k = settings?.serviceKeys;
+  const t = settings!.tune, seg = tuneSeg(t), opt = tuneOpt, k = settings?.serviceKeys, shared = settings?.portalSearxng;
   return `
     <h3>Search &amp; places</h3>
     <p class="hint set-intro">Used when the planner searches the web itself: for a research model chosen here, for local models, and for Gemini where Google Search isn't included. Otherwise Claude and the other cloud models use their own search. Keys here stay on this computer.</p>
@@ -585,7 +585,9 @@ function searchHtml(all = false) {
       <div class="set-row"><div><b>Search engine</b><div class="hint">Automatic uses Brave or SearXNG when set up, otherwise DuckDuckGo (which often shows a bot check after a few searches), then Wikipedia and Wikivoyage.</div></div>
         <div class="segs">${seg("search", "auto", "Automatic")}${seg("search", "brave", "Brave")}${seg("search", "searxng", "SearXNG")}</div></div>
       ${t.search !== "searxng" || all ? `<div class="kf-list kf-svc">${serviceKeyField("brave", k?.brave)}</div>` : ""}
-      ${t.search === "searxng" || all ? `<div class="set-row sx-row"><div><b>${icon("container")} SearXNG on this computer</b><div class="hint">A free search engine that asks Google, Bing, DuckDuckGo and others at once and combines their results, with no account or key. It runs in Docker, only reachable from this computer; with SearXNG chosen here, the planner starts Docker and it whenever they're needed.</div>
+      ${shared && (t.search !== "brave" || all) ? `<div class="set-row sx-row"><div><b>${icon("container")} SearXNG in ${esc(shared.name)}</b><div class="hint">${esc(shared.name)} has SearXNG set up on this computer. While the planner is open inside it, research searches through that one (<code>${esc(shared.url)}</code>), and ${esc(shared.name)} starts Docker and it whenever they're needed. Opened on its own, the planner uses what's set up in its own settings.</div>
+          <div class="set-inline"><button type="button" class="btn" id="sxPortal">${icon("settings")} Open ${esc(shared.name)}'s settings</button></div></div></div>`
+      : t.search === "searxng" || all ? `<div class="set-row sx-row"><div><b>${icon("container")} SearXNG on this computer</b><div class="hint">A free search engine that asks Google, Bing, DuckDuckGo and others at once and combines their results, with no account or key. It runs in Docker, only reachable from this computer; with SearXNG chosen here, the planner starts Docker and it whenever they're needed.</div>
           <div id="sxPanel"></div>
           <details class="sx-own"${settings?.searxngUrl && settings.searxngUrl !== SEARXNG_LOCAL ? " open" : ""}><summary>Use your own SearXNG server instead</summary>
             <div class="hint">On a home server, say: turn on its JSON format, then enter its address, e.g. http://192.168.1.20:8080.</div>
@@ -672,6 +674,7 @@ function renderSearch() {
     settings = await api<Settings>("/api/settings", { method: "POST", body: JSON.stringify({ searxngUrl: $<HTMLInputElement>("#searxngUrl").value.trim() }) });
     toast("Saved the SearXNG address"); renderSearch();
   });
+  document.querySelector<HTMLButtonElement>("#sxPortal")?.addEventListener("click", () => { dialog().close(); openPortalSettings(); });
   // SearXNG chosen: its steps, and Docker and it started if they're set up but stopped (unless research goes to
   // another SearXNG server).
   const sx = document.querySelector<HTMLElement>("#sxPanel");

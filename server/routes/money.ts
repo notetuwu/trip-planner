@@ -4,6 +4,7 @@
 // (shared/expenses.ts).
 //   GET  /api/saves/<name>/money          the summary
 //   POST /api/saves/<name>/expenses       { op: "add" | "update" | "remove", id?, expense? }: changes one, answers with the summary
+//                                         { op: "add", expenses: [...] }: adds many in one save, answers { ids, skipped, money }
 //   GET  /api/saves/<name>/expenses.csv   every expense, one a row
 //
 // A change is written the way the page's own Save writes (through PUT /api/saves, so who changed what, the history,
@@ -77,6 +78,25 @@ export async function handleMoney(req: Req, res: Res, name: string, what: string
     if (trip.sync?.role === "view") return sendJson(res, 403, { error: "This trip is shared with you to look at, not to change." });
     const body = await readJson(req), op = String(body?.op || ""), all: Expenses = { ...(trip.expenses || {}) };
     let id = String(body?.id || "");
+    // Many at once (another app handing over what was paid on the trip): all of them in one save, so the trip gets
+    // one new version and syncs once, not once per line. Lines that aren't an expense are left out and counted.
+    if (op === "add" && Array.isArray(body?.expenses)) {
+      const added: Record<string, Expense> = {};
+      let skipped = 0;
+      for (const [i, raw] of (body.expenses as unknown[]).slice(0, 2000).entries()) {
+        const e = cleanExpense({ ...(raw as object), at: Date.now() + i });
+        if (e) added[expenseId(Date.now() + i)] = e; else skipped++;
+      }
+      const ids = Object.keys(added);
+      if (!ids.length) return sendJson(res, 400, { error: "None of those is an expense: each needs what it was, an amount above 0, a currency (like EUR) and a date (YYYY-MM-DD)." });
+      const change = (t: any) => { t.expenses = { ...(t.expenses || {}), ...added }; };
+      const next = { ...trip };
+      change(next);
+      const put = await fetch(`http://127.0.0.1:${PORT}/api/saves/${encodeURIComponent(clean)}`, { method: "PUT", headers: { "Content-Type": "application/json", "x-keep-version": "1" }, body: JSON.stringify(next) });
+      if (!put.ok) return sendJson(res, put.status, await put.json().catch(() => ({ error: "The trip couldn't be saved." })));
+      changeCurrent(clean, change);
+      return sendJson(res, 200, { ids, skipped, money: await summary(clean, readTrip(clean)?.trip || next) });
+    }
     if (op === "add") {
       const e = cleanExpense({ ...body?.expense, at: Date.now() });
       if (!e) return sendJson(res, 400, { error: "An expense needs what it was, an amount above 0, a currency (like EUR) and a date (YYYY-MM-DD)." });

@@ -5,7 +5,7 @@ import { ensureBookings, stripMustSee } from "../server/ai/output";
 import { parseLookups, withoutLookups } from "../server/trip/chat-lookups";
 import { parseChange, stopOps } from "../server/trip/companion";
 import { hoursLines } from "../server/trip/hours-online";
-import { partialScope, scopeTrip } from "../server/routes/itinerary";
+import { gutDay, oneDay, partialScope, scopeTrip } from "../server/routes/itinerary";
 import { activityTown, genericMeal } from "../web/src/geo/stop-text";
 
 describe("must-see markers", () => {
@@ -123,6 +123,55 @@ describe("re-planning some days", () => {
     expect(trip.nearby.map((n: any) => n.city)).toEqual(["Luzern"]);
     expect(trip.holidays.map((h: any) => h.name)).toEqual(["y"]);
     expect(trip.bookings).toEqual([]);
+  });
+  it("keeps a ticket for several days off a day it isn't for, and shows the stay's other bookings", () => {
+    const days = [0, 1, 2, 3, 4].map((i) => ({ date: `2027-09-${14 + i}`, items: [] as any[] }));
+    days[1].items.push({ place: "Castello Sforzesco", lat: 45.4705, lng: 9.1793 });
+    const t: any = {
+      stays: trip.stays, mustSee: [], redoDay: { day: 2, itinerary: { days } },
+      bookings: [
+        { name: "Castello Sforzesco", date: "2027-09-01", until: "2027-09-30", lat: 45.4705, lng: 9.1793 }, // planned on the 15th
+        { name: "Pilatus cogwheel", date: "2027-09-01", until: "2027-09-30", lat: 46.98, lng: 8.25 }, // far from Milan
+        { name: "Brera pass", date: "2027-09-14", until: "2027-09-20", lat: 45.472, lng: 9.188 }, // not planned yet: still for this day
+        { name: "Last Supper", date: "2027-09-15", from: "11:00", lat: 45.466, lng: 9.171 },
+      ],
+    };
+    scopeTrip(t, [], partialScope(t)!);
+    expect(t.bookings.map((b: any) => b.name)).toEqual(["Brera pass"]);
+    expect(t.otherBookings.map((b: any) => b.name)).toEqual(["Castello Sforzesco", "Last Supper"]);
+  });
+});
+
+describe("a re-planned day that comes back gutted", () => {
+  const old = { days: [{ date: "2027-09-15", items: ["a", "b", "c", "d", "e", "f"].map((place) => ({ place, time: "", description: "" })) }] } as any;
+  const day = (...kinds: string[]) => ({ days: [{ items: kinds.map((kind) => ({ kind })) }] });
+  it("is caught: only breakfast, or under half the stops", () => {
+    expect(gutDay({ itinerary: old, day: 0, request: "" }, day("meal"))).toBe(true);
+    expect(gutDay({ itinerary: old, day: 0, request: "" }, day("meal", "sight"))).toBe(true);
+    expect(gutDay({ itinerary: old, day: 0, request: "" }, day("meal", "transfer", "meal", "meal"))).toBe(true);
+  });
+  it("written twice: the copy with the most stops", () => {
+    const fresh: any = { days: [{ date: "2027-09-15", items: [1, 2, 3, 4, 5, 6, 7] }, { date: "2027-09-15", items: [] }, { date: "2027-09-15", items: [1] }] };
+    oneDay({ itinerary: old, day: 0, request: "" }, fresh);
+    expect(fresh.days.map((d: any) => d.items.length)).toEqual([7]);
+  });
+  it("isn't, for a full day or a quiet day they asked for", () => {
+    expect(gutDay({ itinerary: old, day: 0, request: "" }, day("meal", "transfer", "sight", "meal", "activity"))).toBe(false);
+    expect(gutDay({ itinerary: old, day: 0, request: "a rest day please" }, day("meal"))).toBe(false);
+  });
+});
+
+describe("a booking of another day in a re-planned day", () => {
+  it("comes out, and the day says when it's booked; meals near it stay", async () => {
+    const { dropOtherDaysBookings } = await import("../server/ai/output");
+    const it = { days: [{ date: "2027-09-16", notes: "The Last Supper is a must: book a slot. Brera is quiet.", items: [
+      { time: "11:00", place: "Last Supper (Cenacolo Vinciano)", kind: "sight", lat: 45.466, lng: 9.171 },
+      { time: "13:00", place: "Lunch near the Last Supper", kind: "meal", lat: 45.4662, lng: 9.1712 },
+      { time: "15:00", place: "Brera", kind: "sight", lat: 45.472, lng: 9.188 },
+    ] }] };
+    dropOtherDaysBookings(it, [{ name: "Last Supper", date: "2027-09-15", from: "11:00", lat: 45.466, lng: 9.171 }]);
+    expect(it.days[0].items.map((x) => x.place)).toEqual(["Lunch near the Last Supper", "Brera"]);
+    expect(it.days[0].notes).toBe("Brera is quiet. Last Supper is booked for 2027-09-15 at 11:00, so it isn't on this day.");
   });
 });
 

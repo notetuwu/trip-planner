@@ -52,14 +52,15 @@ function renderPicker() {
   $$<HTMLInputElement>("[data-list]", el).forEach((b) => {
     b.onchange = () => {
       const names = session.lists.map((l) => l.name).filter((x) => (x === b.dataset.list ? b.checked : on.has(x)));
-      setTickedLists(names); save(); renderPicker(); loadList();
+      // (The map stays where it is: a list switched on or off isn't a reason to show the whole trip again.)
+      setTickedLists(names); save(); renderPicker(); loadList({ fit: false });
     };
   });
   $$<HTMLButtonElement>("[data-suggest]", el).forEach((b) => {
     b.onclick = () => {
       const name = b.dataset.suggest!;
       state.listSuggest = { ...state.listSuggest, [name]: !listSuggest(name) };
-      save(); renderPicker(); loadList({ autoSync: false });
+      save(); renderPicker(); loadList({ autoSync: false, fit: false });
       toast(listSuggest(name) ? `The planner may pick from "${name}" as suggestions` : `From "${name}", only the places you star go to the planner`);
     };
   });
@@ -118,7 +119,7 @@ async function removeList(name: string) {
   if (!m || !await askConfirm({ title: `Remove the place list “${name}”?`, ...(m.source?.type === "csv" ? { text: "The CSV file stays; it's added again the next time the planner starts." } : {}), ok: "Remove", danger: true })) return;
   await api("/api/lists/" + encodeURIComponent(name), { method: "DELETE" });
   setTickedLists(tickedLists().filter((n) => n !== name)); save();
-  await refreshLists(); loadList();
+  await refreshLists(); loadList({ fit: false });
 }
 
 /** A newly imported list is ticked, next to the ones already ticked, suggested to the planner as chosen in the dialog. */

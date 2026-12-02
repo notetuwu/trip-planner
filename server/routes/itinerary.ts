@@ -2,7 +2,7 @@
 // progress as newline-delimited JSON (one "done" or "error" line at the end).
 import { researchWith } from "../research/research-model";
 import { tune } from "../settings";
-import type { Place, StreamEvent } from "../../shared/types";
+import type { Booking, Place, StreamEvent } from "../../shared/types";
 import { runAnthropic } from "../ai/anthropic";
 import { runClaude } from "../ai/claude";
 import { runLocal } from "../ai/local";
@@ -17,7 +17,7 @@ import { reverseGeocode } from "../geo/search";
 import { geoCache, geoKey, locateTown } from "../geo/geocode";
 import { getList } from "../lists/store";
 import { tripHolidays } from "../trip/holidays";
-import { dropBookedAgain, ensureBookings } from "../ai/output";
+import { bookingPlanned, dropBookedAgain, dropOtherDaysBookings, ensureBookings } from "../ai/output";
 import { stayDaylight } from "../trip/daylight";
 import { roadRoutes } from "../trip/drives";
 import { trainConnections } from "../trip/trains";
@@ -97,7 +97,21 @@ export function scopeTrip(trip: Trip, places: Place[], scope: { dates: Set<strin
   const cities = new Set(trip.stays.filter((_, i) => scope.stays.has(i)).map((s) => s.city.trim().toLowerCase()));
   if (trip.nearby) trip.nearby = trip.nearby.filter((n) => cities.has(n.city.trim().toLowerCase()));
   if (trip.holidays) trip.holidays = trip.holidays.filter((h) => scope.dates.has(h.date));
-  if (trip.bookings) trip.bookings = trip.bookings.filter((b) => [...scope.dates].some((d) => d >= b.date && d <= (b.until || b.date)));
+  if (trip.bookings) {
+    const it = trip.redoDay?.itinerary || trip.edit?.itinerary || trip.fix?.itinerary;
+    const outside = (it?.days || []).filter((d) => !scope.dates.has(d.date));
+    const stays = trip.stays.filter((_, i) => scope.stays.has(i));
+    const during = (b: { date: string; until?: string }) => stays.some((s) => s.start && b.date <= addDays(s.start, Number(s.nights) || 0) && (b.until || b.date) >= s.start);
+    const far = (b: { lat?: number; lng?: number }) => at.length > 0 && typeof b.lat === "number" && typeof b.lng === "number" && !near(b);
+    // A ticket valid for several days isn't for these days when it's already planned on another one (Osaka Castle
+    // on the Osaka day, not on the Tokyo day being re-planned) or is far from where they are on these days.
+    const mine = (b: Booking) => [...scope.dates].some((d) => d >= b.date && d <= (b.until || b.date))
+      && !(b.until && b.until > b.date && (far(b) || bookingPlanned(b, outside)));
+    // The other bookings of the same stays, so the planner knows what's booked on the days around these (a stop on
+    // these days that's booked for another day goes, instead of being researched as if it weren't booked).
+    trip.otherBookings = trip.bookings.filter((b) => !mine(b) && during(b) && !far(b));
+    trip.bookings = trip.bookings.filter(mine);
+  }
   if (trip.trains) trip.trains = trip.trains.filter((line) => [...cities].some((c) => line.toLowerCase().includes(c.split(",")[0])));
   return kept;
 }
@@ -162,6 +176,24 @@ export async function prepareTrip(trip: Trip, places: Place[], scope: ReturnType
  *  them (so one set of rules applies); re-planning a day, changes and revisions stay with the usual planner of the model. */
 export const usesChecked = (trip: Trip, planner = tune().planner) => planner === "checked" && !trip.redoDay && !trip.edit && !trip.revise;
 
+/** A re-planned day the model wrote more than once (a small model repeats it until stopped): the copy with the most
+ *  stops. */
+export function oneDay({ itinerary, day }: NonNullable<Trip["redoDay"]>, fresh: { days?: { date?: string; items?: unknown[] }[] }) {
+  const days = fresh.days || [];
+  if (days.length < 2) return;
+  const date = itinerary.days[day]?.date, same = days.filter((d) => d.date === date);
+  const pool = same.length ? same : days;
+  fresh.days = [pool.reduce((a, b) => ((b.items?.length || 0) > (a.items?.length || 0) ? b : a))];
+}
+
+/** A re-planned day that lost most of the day: under half the stops of a day of four or more, or nothing but meals
+ *  and rides; unless they asked for a quiet day. */
+export function gutDay({ itinerary, day, request }: NonNullable<Trip["redoDay"]>, fresh: { days?: { items?: { kind?: string }[] }[] }) {
+  const was = itinerary.days[day]?.items.length || 0, items = fresh.days?.[0]?.items || [];
+  if (was < 4 || /\b(rest|relax\w*|quiet|lazy|free|fewer|less|easy)\b/i.test(request || "")) return false;
+  return items.length < was / 2 || !items.some((x) => x.kind !== "meal" && x.kind !== "transfer");
+}
+
 export async function handleItinerary(req: Req, res: Res) {
   const trip: Trip | null = await readJson(req);
   if (!trip) return sendJson(res, 400, { error: "Invalid JSON" });
@@ -201,7 +233,21 @@ export async function handleItinerary(req: Req, res: Res) {
     const usual = runnerFor(String(trip.model || ""));
     // The page's fix round stays with the usual planner too; the days it sends back are found on the map again.
     const run: Runner = checked ? (trip.fix ? (t, p, s, a) => fixWritten(usual, t, p, s, a) : (t, p, s, a) => planChecked(t, p, s, a, undefined, undefined, undefined, usual)) : usual;
-    const result = await run(trip, places, send, abort.signal);
+    let result = await run(trip, places, send, abort.signal);
+    if (trip.redoDay) oneDay(trip.redoDay, result.itinerary);
+    // Bookings of other days don't come back on these days, whatever the model did.
+    if (scope) dropOtherDaysBookings(result.itinerary, trip.otherBookings);
+    // A re-planned day that came back gutted (a small model copies the old breakfast, closes the day and starts it
+    // again, mostly under Ollama's schema): once more as plain JSON, with what it found online already in the prompt;
+    // never handed to the page as the new day.
+    if (trip.redoDay && gutDay(trip.redoDay, result.itinerary)) {
+      send({ type: "status", text: `The new plan for the day came back with only ${result.itinerary.days?.[0]?.items?.length || 0} stop(s); planning it again…` });
+      const found = /\*\*Research findings\*\*\s*([\s\S]*)$/.exec(result.reasoning || "")?.[1];
+      result = await run({ ...trip, research: false, researchNotes: trip.researchNotes || found, plainJson: true }, places, send, abort.signal);
+      oneDay(trip.redoDay, result.itinerary);
+      dropOtherDaysBookings(result.itinerary, trip.otherBookings);
+      if (gutDay(trip.redoDay, result.itinerary)) throw new Error(`The model came back with only ${result.itinerary.days?.[0]?.items?.length || 0} stop(s) for the day, twice, so the day is left as it was. Try the re-plan again, or another model.`);
+    }
     if (researched) {
       result.reasoning = [`${researched.model} researched online first.`, result.reasoning].filter(Boolean).join("\n\n");
       result.searches = (result.searches || 0) + researched.searches;

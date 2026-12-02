@@ -23,6 +23,16 @@ export function tellPortal(type: string) {
   if (portal) parent.postMessage({ type, app: "trip" }, "*");
 }
 
+/** What the planner is busy with, for the portal to show (a filling ring by its name, a pill at the top while
+ *  another page is open). `doing` is kept, to say what finished. Nothing happens outside a portal. */
+let doingNow = "";
+export function portalActivity(a: { label?: string; doing?: string; detail?: string; progress?: number | null; state?: "running" | "done" | "error" | "clear" }) {
+  if (!portal) return;
+  if (a.doing) doingNow = a.doing;
+  const { doing: _doing, ...rest } = a;
+  parent.postMessage({ type: "portal-activity", app: "trip", id: "generate", ...rest }, "*");
+}
+
 /** Where the planner's own model and key settings would open: the portal's settings instead. */
 export function openPortalSettings() { tellPortal("portal-open-settings"); }
 
@@ -70,6 +80,14 @@ export function initPortal(act: Actions) {
     history.replaceState(null, "", location.pathname + location.search);
     try { show(JSON.parse(decodeURIComponent(open[1]))); } catch { /* not a target: the page as it is */ }
   }
+
+  // A plan that's done (or cancelled, or failed): the portal shows it's ready for a moment, or takes it away.
+  addEventListener("generation-state", (e) => {
+    const d = (e as CustomEvent<{ busy?: boolean; ok?: boolean }>).detail;
+    if (d?.busy) return;
+    const what = doingNow.replace(/^\w/, (c) => c.toUpperCase());
+    portalActivity(d?.ok ? { label: /planning your trip|revising/.test(doingNow) ? "Your plan is ready" : `Done: ${what || "the change"}`, state: "done" } : { state: "clear" });
+  });
 
   tellPortal("portal-app-ready");
 }

@@ -4,6 +4,7 @@ import type { KeyStatus } from "../../shared/types";
 import { PACKAGED, PORT, ROOT, VERSION } from "../config";
 import { lanStatus, startLan, stopLan } from "../lan";
 import { hasAppWindow, openWindow } from "../launcher";
+import { portal } from "../portal";
 import { hasOwnWindow } from "../window-host";
 import { newToken, readSettings, writeSettings } from "../settings";
 import { type Req, type Res, readJson, sendJson } from "../util/http";
@@ -18,7 +19,9 @@ const keyView = (saved: string | undefined, envName: string): KeyStatus => {
 const view = () => {
   const { lanToken: _secret, braveKey, geoapifyKey, googleKey, ...s } = readSettings();
   const serviceKeys = { brave: keyView(braveKey, "BRAVE_API_KEY"), geoapify: keyView(geoapifyKey, "GEOAPIFY_API_KEY"), google: keyView(googleKey, "GOOGLE_API_KEY") };
-  return { ...s, serviceKeys, braveKeySet: serviceKeys.brave.set, geoapifyKeySet: serviceKeys.geoapify.set, googleKeySet: serviceKeys.google.set, packaged: PACKAGED, appWindow: hasAppWindow(), ownWindow: hasOwnWindow(), dataDir: ROOT, version: VERSION };
+  return { ...s, serviceKeys, braveKeySet: serviceKeys.brave.set, geoapifyKeySet: serviceKeys.geoapify.set, googleKeySet: serviceKeys.google.set, packaged: PACKAGED, appWindow: hasAppWindow(), ownWindow: hasOwnWindow(), dataDir: ROOT, version: VERSION,
+    // Open inside a portal that has SearXNG set up: research searches through that one (research/search.ts).
+    portalSearxng: portal()?.searxngUrl ? { name: portal()!.name, url: portal()!.searxngUrl } : null };
 };
 
 export async function handleSettings(req: Req, res: Res) {

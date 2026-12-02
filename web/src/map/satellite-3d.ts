@@ -14,6 +14,7 @@ import { Map as GlMap, LngLat, MercatorCoordinate, Popup, addProtocol } from "ma
 import { session } from "../core/state";
 import { SAT_CLOSE, closeTile, esriNames, esriTile } from "./satellite";
 import { FLAT_STYLE, restyle } from "./english-map";
+import { BORDER_LAYERS, BORDER_SOURCE, borderLayers } from "./borders";
 import { blankOn, elevationOn, englishOn, onBlankChange, onElevationChange, onEnglishChange, onPoisChange, poisOn } from "./poi-setting";
 import type { MapPoi } from "./poi-layer";
 
@@ -100,6 +101,7 @@ const STYLE = {
   sources: {
     sat: { type: "raster", tiles: ["sat3d://{z}/{x}/{y}"], tileSize: 256, maxzoom: 20 },
     names: { type: "raster", tiles: [esriNames(0, 0, 0).replace("/0/0/0", "/{z}/{y}/{x}")], tileSize: 256, maxzoom: 16 },
+    borders: BORDER_SOURCE,
     ...OURS.sources,
   },
   terrain: TERRAIN,
@@ -109,6 +111,8 @@ const STYLE = {
     { id: "sat", type: "raster", source: "sat" },
     // (Names lie on the ground here: close up, where they would be smeared over the slopes, they are left out.)
     { id: "names", type: "raster", source: "names", maxzoom: 14, layout: { visibility: "none" } },
+    // (The countries' borders on the blank map, which has none of the pictures' own: borders.ts.)
+    ...borderLayers("borders", false),
     ...OURS.layers,
   ],
 };
@@ -599,6 +603,7 @@ function open3d(lmap: L.Map, kind: Base3d, moved: () => void, turned: (bearing: 
     // The pictures' own names: none on the blank map (Layers → Blank). (With the markers the towns are named by the
     // markers' layer: the pictures' own names only far out then, not both.)
     gl.setLayoutProperty("names", "visibility", blankOn() ? "none" : "visible");
+    for (const id of BORDER_LAYERS) if (gl.getLayer(id)) gl.setLayoutProperty(id, "visibility", blankOn() ? "visible" : "none");
     gl.setLayerZoomRange("names", 0, on && poiLayers.length ? 8 : 14);
   };
   /** From which zoom each of the markers' layers shows, as it comes; and how much later they show now (see `thin`). */

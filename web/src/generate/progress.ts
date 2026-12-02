@@ -1,6 +1,7 @@
 // The live view while a plan is generated: status line, timer, token speed, progress bar, reasoning and prompt panels.
 import type { Poi, StreamEvent } from "../../../shared/types";
 import { $, esc } from "../core/dom";
+import { portalActivity } from "../core/portal";
 import type { Lookup, PromptPart } from "../core/state";
 import { promptBody, promptHtml, promptSummary, thoughtsBody, thoughtsHtml } from "../itinerary/panels";
 
@@ -32,7 +33,12 @@ export function showProgress(o: { who: string; doing: string; local: boolean; ex
   // An element of the view, or a stand-in if it's gone (replaced meanwhile): an update must never break the planning.
   const el = (k: string) => out.querySelector<HTMLElement>(`[data-${k}]`) || document.createElement("div");
   el("gen-cancel").onclick = o.onCancel;
-  const status = (s: string) => { el("gen-status").textContent = s; };
+  // Inside the portal it's shown there too (core/portal.ts), a few times a second at most.
+  let detail = "", share: number | null = null, telling = 0;
+  const label = `${o.who} is ${o.doing}`;
+  const tell = () => { telling ||= window.setTimeout(() => { telling = 0; portalActivity({ label, doing: o.doing, detail, progress: share }); }, 250); };
+  tell();
+  const status = (s: string) => { el("gen-status").textContent = s; detail = s; tell(); };
 
   let notes = "", thinking = "", notesFrame = 0;
   const collected = { lookups: [] as Lookup[], prompt: [] as PromptPart[], pois: [] as Poi[] };
@@ -93,9 +99,10 @@ export function showProgress(o: { who: string; doing: string; local: boolean; ex
       case "progress":
         status(`Writing day ${ev.days} of ${o.expectedDays}…`);
         el("gen-bar").style.width = `${Math.min(100, (ev.days / o.expectedDays) * 100)}%`;
+        share = Math.min(1, ev.days / o.expectedDays); tell();
         break;
     }
   }
 
-  return { onEvent, collected, stop: () => { clearInterval(timer); if (!o.into) delete out.dataset.generating; } };
+  return { onEvent, collected, stop: () => { clearInterval(timer); clearTimeout(telling); telling = 0; if (!o.into) delete out.dataset.generating; } };
 }

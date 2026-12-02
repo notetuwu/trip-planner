@@ -44,7 +44,7 @@ export async function planWithOllama({ base, model, prompt, trip, abort, onEvent
     const chat = (withThink: boolean) => fetch(`${base}/api/chat`, {
       method: "POST", signal,
       body: JSON.stringify({
-        model, stream: true, format: localSchema(trip.whereAlways), ...(withThink ? { think: true } : canThink ? { think: false } : {}),
+        model, stream: true, format: trip.plainJson ? "json" : localSchema(trip.whereAlways), ...(withThink ? { think: true } : canThink ? { think: false } : {}),
         messages: [{ role: "user", content: text }], options: { num_ctx: numCtx, temperature: t.temperature }, keep_alive: keepAlive(t.keepAlive),
       }),
     });
@@ -79,8 +79,9 @@ export async function planWithOllama({ base, model, prompt, trip, abort, onEvent
   // Days already written: keep them, and have it write only the rest (the same prompt with that added at the end, so
   // Ollama can reuse what it read of the prompt), then join the two.
   const done = partialDays(output.out.content);
-  // Every day written (only the tips and such were cut off): that's the plan.
-  if (done && done.days.length >= tripDays && !trip.redoDay && !trip.edit && !trip.fix) {
+  // Every day written (only the tips and such were cut off, or a re-planned day written again and again): that's
+  // the plan. (A re-planned day that collapsed is caught after; see gutDay in routes/itinerary.ts.)
+  if (done && done.days.length >= tripDays && !trip.edit && !trip.fix) {
     output.out.content = JSON.stringify({ ...done.head, days: done.days, totalEstimatedCost: done.days.reduce((n: number, d: any) => n + (Number(d.estimatedCost) || 0), 0) });
     return;
   }

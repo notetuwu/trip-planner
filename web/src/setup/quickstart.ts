@@ -23,6 +23,8 @@ interface Setup {
   braveKey: boolean;
   searxngUrl: string;
   searxng: SearxngInfo;
+  /** The portal the planner is open inside, when it has SearXNG set up: research searches through that one. */
+  portalSearxng?: string;
 }
 
 type Mark = "ok" | "warn" | "off" | "wait";
@@ -36,7 +38,7 @@ const dialog = () => $<HTMLDialogElement>("#quickstartDialog");
 const anyKey = (s: Setup) => Object.values(s.keys || {}).some((k) => k?.set);
 const canPlan = (s: Setup) => s.claude || anyKey(s) || s.localModels > 0;
 /** Research for local models is good: Brave with a key, or SearXNG answering (here, or their own server). */
-const researchReady = (s: Setup) => (s.search === "brave" && s.braveKey)
+const researchReady = (s: Setup) => (s.search === "brave" && s.braveKey) || (s.search !== "brave" && !!s.portalSearxng)
   || (s.search !== "brave" && !!s.searxngUrl && (s.searxngUrl !== SEARXNG_LOCAL || (s.searxng.running && s.searxng.linked)));
 
 const chip = (m: Mark, text: string) => `<span class="qs-chip ${m}">${m === "wait" ? `<span class="sx-spin small"></span>` : m === "ok"
@@ -116,6 +118,7 @@ function modelSection(s: Setup) {
 function researchSection(s: Setup) {
   const seg = (v: Setup["search"], label: string) => `<button type="button" class="seg${s.search === v ? " on" : ""}" data-search="${v}">${label}</button>`;
   const detail = s.search === "brave" ? `<div class="qs-brave qs-keys kf-svc">${serviceKeyField("brave", serviceKeys.brave, true)}</div>`
+    : s.portalSearxng ? `<p class="hint">${chip("ok", `${s.portalSearxng}'s SearXNG`)} While the planner is open inside ${esc(s.portalSearxng)}, research searches through the SearXNG set up there; ${esc(s.portalSearxng)} starts Docker and it when they're needed.</p>`
     : s.search === "searxng" ? (s.searxngUrl && s.searxngUrl !== SEARXNG_LOCAL
       ? `<p class="hint">${chip("ok", "Your own server")} Research goes to <code>${esc(s.searxngUrl)}</code>. To run one on this computer instead, change it in Settings → Search &amp; places.</p>`
       : `<div id="qsSearxng"></div>`)

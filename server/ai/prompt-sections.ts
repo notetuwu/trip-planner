@@ -59,6 +59,18 @@ ${list.map((b) => `- ${bookingIsRide(b) && !(b.until && b.until > b.date) ? `${w
 Each booking is a stop on exactly its day${list.some((b) => b.from) ? " and time" : ""} (where only the day is given, pick a sensible time), under its name, with "already booked" in the description and no "booking"/"bookAhead".${ranged ? " A ticket valid for several days goes on exactly one of them: the day that fits best (near the other stops that day, open then, not a travel day if possible)." : ""} Where a booking has a location, that's where it is (use it for "lat"/"lng"). Plan the rest of that day around it: getting there in time, things nearby before and after, meals that fit. Nothing else may overlap it.${rides ? ` A booked ride is that day's transfer itself: write it once, as the transfer item "<from> → <to> (<kind of ride>)" at the time it leaves, with "already booked" in the description; plan getting to where it leaves in good time and the way on from where it arrives, and no other ride for the same journey.` : ""}`;
 }
 
+/** A re-plan of some days: what's booked on the other days of the same stays. They stay where they are; a stop on
+ *  these days that is one of them comes out (it isn't researched as if nobody had booked it). */
+export function otherBookingsSection(trip: { otherBookings?: Booking[] }) {
+  const list = (trip.otherBookings || []).filter((b) => b.name && b.date).sort((a, b) => (a.date + (a.from || "")).localeCompare(b.date + (b.from || "")));
+  if (!list.length) return "";
+  const when = (b: Booking) => (b.until && b.until > b.date ? `${withDay(b.date)} to ${withDay(b.until)}` : withDay(b.date)) + (b.from ? `, ${b.to ? `${b.from}-${b.to}` : `from ${b.from}`}` : "");
+  return `## Booked on other days (not the days you plan here)
+${list.map((b) => `- ${when(b)}: ${b.name}${b.where ? ` at ${b.where}` : ""}`).join("\n")}
+
+These happen on their own days, as booked; you don't plan them. If a stop of the day you plan is one of these, it doesn't belong on this day: leave it out and plan something else in its place, and say in the day's notes that it's booked on its own day. Never call one of these unconfirmed or tell them to look it up: its day, time and place are known.`;
+}
+
 /** "only 2 of the 4 travelers go" for a day trip part of the group takes. */
 const tripWho = (trip: Trip, people?: number) =>
   people && people < (Number(trip.travelers) || 1) ? `only ${people} of the ${trip.travelers} travelers go` : "";

@@ -103,35 +103,69 @@ export function tidyStops(d: { items: any[] }) {
   d.items = out;
 }
 
+type BookingFields = Pick<Booking, "name" | "date" | "until" | "from" | "to" | "cost" | "countCost" | "lat" | "lng" | "ride" | "where" | "toWhere" | "toLat" | "toLng">;
+
+/** The tests that tell a booking's stop, best first (see ensureBookings). */
+function bookingTests(b: BookingFields): ((y: any) => boolean)[] {
+  const words = b.name.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 4);
+  // The stop that is the booking: one that carries its name; else one at its very spot (the castle under its local
+  // name); else one with its words: all of them for a short name ("Lisbon castle" isn't every stop with "Lisbon" in
+  // it, the hotel's included), most of them for a long one.
+  const need = words.length <= 2 ? words.length : Math.ceil(words.length * 2 / 3);
+  const spot = typeof b.lat === "number" && typeof b.lng === "number" ? { lat: b.lat, lng: b.lng } : null;
+  const metres = (y: any) => (spot && typeof y.lat === "number" && typeof y.lng === "number" ? Math.hypot((y.lat - spot.lat) * 111_000, (y.lng - spot.lng) * 111_000 * Math.cos(spot.lat * Math.PI / 180)) : Infinity);
+  // A booked ride ("train from Milano Centrale to Como", "Flight to Vienna") is the day's transfer to that
+  // town ("Milan → Como (train)"), whatever the two are called.
+  // Where it goes: as given with the booking, else as its name says.
+  const ride = bookingIsRide(b), rideTo = ride ? shortWhere(b.toWhere).toLowerCase() || rideDestination(b.name) : "";
+  const end = ride && typeof b.toLat === "number" && typeof b.toLng === "number" ? { lat: b.toLat, lng: b.toLng } : null;
+  const arrives = (y: any) => { const m = /(?:→|->)\s*([^()]+?)\s*(?:\(|$)/.exec(String(y.place || "")); return m ? m[1].trim().toLowerCase() : ""; };
+  const kmTo = (y: any, p: { lat: number; lng: number }) => (typeof y.lat === "number" && typeof y.lng === "number" ? Math.hypot((y.lat - p.lat) * 111, (y.lng - p.lng) * 111 * Math.cos(p.lat * Math.PI / 180)) : Infinity);
+  return [
+    (y) => String(y.place || "").toLowerCase().includes(b.name.toLowerCase()),
+    // (A ride: the transfer that arrives where it does, by the spot or by the name: "… Station" or not.)
+    (y) => ride && !!arrives(y) && ((!!end && kmTo(y, end) < 3) || (!!rideTo && (arrives(y).includes(rideTo) || rideTo.includes(arrives(y))))),
+    (y) => !ride && y.kind !== "transfer" && y.kind !== "meal" && metres(y) < 300,
+    (y) => { const p = String(y.place || "").toLowerCase(); return words.length > 0 && words.filter((w) => p.includes(w)).length >= need; },
+  ];
+}
+
+/** Whether one of these days has a stop that is the booking (by the same tests as ensureBookings). */
+export const bookingPlanned = (b: BookingFields, days: { items: any[] }[]) =>
+  bookingTests(b).some((t) => days.some((d) => (d.items || []).some(t)));
+
+/** A re-plan of some days: stops that are a booking of another day (the exhibition booked for Wednesday, planned
+ *  again on the Thursday being re-planned) come out, and the day's notes say when it's booked. Rides stay: a
+ *  transfer to the same town can happen on two days. */
+export function dropOtherDaysBookings(it: any, others: BookingFields[] | undefined) {
+  for (const b of (others || []).filter((x) => x?.name && x.date && !bookingIsRide(x))) {
+    const tests = bookingTests(b).filter((_, i) => i !== 1);
+    for (const d of it.days || []) {
+      const before = (d.items || []).length;
+      // (Not a meal or ride: "Lunch near the exhibition" stays.)
+      d.items = (d.items || []).filter((y: any) => y.kind === "meal" || y.kind === "transfer" || !tests.some((t) => t(y)));
+      if (d.items.length === before) continue;
+      const when = b.until && b.until > b.date ? `between ${b.date} and ${b.until}, on another day of the plan` : `${b.date}${b.from ? ` at ${b.from}` : ""}`;
+      // (The model's own sentences about it go: "book a timed slot" for something they booked for another day.)
+      const words = b.name.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 4);
+      const kept = String(d.notes || "").split(/(?<=[.!?])\s+/).filter((s) => !words.length || !words.every((w) => s.toLowerCase().includes(w))).join(" ");
+      d.notes = `${kept ? `${kept} ` : ""}${b.name} is booked for ${when}, so it isn't on this day.`.trim();
+      d.estimatedCost = d.items.reduce((n: number, y: any) => n + (Number(y.cost) || 0), 0);
+    }
+  }
+}
+
 /** Makes sure every booking is in the plan on its day: the stop for it gets its time (if given), "already booked"
  *  and its cost (or 0 when it's already paid); one that's missing is added at its time. */
-export function ensureBookings(it: any, bookings: Pick<Booking, "name" | "date" | "until" | "from" | "to" | "cost" | "countCost" | "lat" | "lng" | "ride" | "where" | "toWhere" | "toLat" | "toLng">[] | undefined) {
+export function ensureBookings(it: any, bookings: BookingFields[] | undefined) {
   for (const b of (bookings || []).filter((x) => x?.name && x.date)) {
     // A ticket valid for several days: the day the model put it on, else the first of them.
     const last = b.until && b.until > b.date ? b.until : b.date;
     const inRange = (it.days || []).filter((d: any) => d.date >= b.date && d.date <= last);
     if (!inRange.length) continue;
-    const words = b.name.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 4);
-    // The stop that is the booking: one that carries its name; else one at its very spot (the castle under its local
-    // name); else one with its words: all of them for a short name ("Lisbon castle" isn't every stop with "Lisbon" in
-    // it, the hotel's included), most of them for a long one.
-    const need = words.length <= 2 ? words.length : Math.ceil(words.length * 2 / 3);
-    const spot = typeof b.lat === "number" && typeof b.lng === "number" ? { lat: b.lat, lng: b.lng } : null;
-    const metres = (y: any) => (spot && typeof y.lat === "number" && typeof y.lng === "number" ? Math.hypot((y.lat - spot.lat) * 111_000, (y.lng - spot.lng) * 111_000 * Math.cos(spot.lat * Math.PI / 180)) : Infinity);
-    // A booked ride ("train from Milano Centrale to Como", "Flight to Vienna") is the day's transfer to that
-    // town ("Milan → Como (train)"), whatever the two are called.
-    // Where it goes: as given with the booking, else as its name says.
-    const ride = bookingIsRide(b), rideTo = ride ? shortWhere(b.toWhere).toLowerCase() || rideDestination(b.name) : "";
+    const tests = bookingTests(b);
+    const ride = bookingIsRide(b);
     const end = ride && typeof b.toLat === "number" && typeof b.toLng === "number" ? { lat: b.toLat, lng: b.toLng } : null;
-    const arrives = (y: any) => { const m = /(?:→|->)\s*([^()]+?)\s*(?:\(|$)/.exec(String(y.place || "")); return m ? m[1].trim().toLowerCase() : ""; };
-    const kmTo = (y: any, p: { lat: number; lng: number }) => (typeof y.lat === "number" && typeof y.lng === "number" ? Math.hypot((y.lat - p.lat) * 111, (y.lng - p.lng) * 111 * Math.cos(p.lat * Math.PI / 180)) : Infinity);
-    const tests: ((y: any) => boolean)[] = [
-      (y) => String(y.place || "").toLowerCase().includes(b.name.toLowerCase()),
-      // (A ride: the transfer that arrives where it does, by the spot or by the name: "… Station" or not.)
-      (y) => ride && !!arrives(y) && ((!!end && kmTo(y, end) < 3) || (!!rideTo && (arrives(y).includes(rideTo) || rideTo.includes(arrives(y))))),
-      (y) => !ride && y.kind !== "transfer" && y.kind !== "meal" && metres(y) < 300,
-      (y) => { const p = String(y.place || "").toLowerCase(); return words.length > 0 && words.filter((w) => p.includes(w)).length >= need; },
-    ];
     const matches = tests.find((t) => inRange.some((d: any) => d.items.some(t))) || (() => false);
     const day = inRange.find((d: any) => d.items.some(matches)) || inRange[0];
     let x = day.items.find(matches);

@@ -7,6 +7,7 @@ import * as L from "leaflet";
 import { prefs } from "../core/prefs";
 import { blankOn, onBlankChange } from "./poi-setting";
 
+
 const SIZE = 256;
 interface Source {
   key: string; /** "Japan" */ country: string; /** Who made the photos. */ by: string; link: string;
@@ -245,9 +246,33 @@ export function satelliteLayer(map: L.Map): L.Layer {
   const group = L.layerGroup(blankOn() ? pictures : [...pictures, names]);
   /** The flat map's pictures: taken off while the 3D view covers them (they'd be loaded and drawn for nothing). */
   let flatShown = true, unlisten: (() => void) | null = null;
+  // The countries' borders on the blank map, where the pictures' own (drawn with their names) are left out: lines
+  // from the map's data (borders.ts), loaded when first wanted. Credited while they're wanted, in 2D and in 3D, in
+  // the data's own words (the place markers' layer credits it the same way: one line for both).
+  let borders: L.Layer | null = null, bordersAsked = false, bordersBy = "", bordersCredited = false;
+  const creditBorders = () => {
+    const want = on && blankOn() && !!bordersBy;
+    if (want === bordersCredited) return;
+    bordersCredited = want;
+    if (want) map.attributionControl?.addAttribution(bordersBy); else map.attributionControl?.removeAttribution(bordersBy);
+  };
+  const wantBorders = () => {
+    creditBorders();
+    if (!on || !blankOn() || bordersAsked) return;
+    bordersAsked = true;
+    import("./borders").then((m) => {
+      borders = m.bordersLayer(map, (by) => { if (!bordersBy) { bordersBy = by; creditBorders(); } });
+      if (on) flat(flatShown);
+    }).catch(() => { /* can't be drawn here: the pictures without them */ });
+  };
   const flat = (shown: boolean) => {
     flatShown = shown;
-    const put = () => { for (const l of [...pictures, names]) if (flatShown && (l !== names || !blankOn())) group.addLayer(l); else group.removeLayer(l); };
+    wantBorders();
+    const put = () => {
+      for (const l of [...pictures, names]) if (flatShown && (l !== names || !blankOn())) group.addLayer(l); else group.removeLayer(l);
+      if (!borders) return;
+      try { if (flatShown && on && blankOn()) group.addLayer(borders); else group.removeLayer(borders); } catch { group.removeLayer(borders); borders = null; /* no WebGL after all */ }
+    };
     // (Put back while the satellite map is being taken off, as the 3D view closes with it: only once it's off. Until
     // then the group still counts as on the map, and the pictures would be left lying under the next map.)
     if (shown && !on) queueMicrotask(put); else put();
@@ -298,6 +323,7 @@ export function satelliteLayer(map: L.Map): L.Layer {
     note.addTo(map); say(""); map.on("moveend", later); close.on("load", later); update();
     on = true;
     unlisten = onBlankChange(() => flat(flatShown));
+    flat(flatShown);
     import("./satellite-3d").then((m) => { if (on) view3d = m.attach3d(map, "satellite", later, flat); }).catch(() => { /* no WebGL here: the flat pictures */ });
   });
   group.on("remove", () => {

@@ -24,6 +24,12 @@ export interface PortalAi {
   /** The Google account whose Drive the portal lends (granted, and one is connected there with Drive): used for
    *  syncing when nobody is signed in to Google in the planner itself, with a token the portal hands out (`driveToken`). */
   drive: { email: string } | null;
+  /** The Google account whose Cloud projects the portal lets the planner read (granted, and one is connected there with
+   *  that): Gemini's exact limits are read with it when the planner's own sign-in doesn't allow it (`cloudToken`). */
+  cloud: { email: string } | null;
+  /** The SearXNG the portal has set up on this computer ("" when it has none): research searches through it while the
+   *  planner is open inside the portal, in place of the planner's own (`startPortalSearxng` has the portal start it). */
+  searxngUrl: string;
   /** Where the portal is, and what it sent along to be asked with. */
   url: string;
   token: string;
@@ -53,6 +59,8 @@ async function load(url: string, token: string): Promise<PortalAi | null> {
       name: text(d?.name, 40) || "the portal", keys, url, token, models: d?.grants?.models === true, gmailShared: d?.grants?.gmail === true,
       drive: d?.grants?.drive === true && /^[^\s@]+@[^\s@]+$/.test(text(d?.drive?.email)) ? { email: text(d.drive.email) } : null,
       gmail: (Array.isArray(d?.gmail) ? d.gmail : []).filter((a: any) => /^[^\s@]+@[^\s@]+$/.test(text(a?.email))).slice(0, 20).map((a: any) => ({ email: text(a.email), ...(a.expired ? { expired: true } : {}) })),
+      cloud: d?.grants?.cloud === true && /^[^\s@]+@[^\s@]+$/.test(text(d?.cloud?.email)) ? { email: text(d.cloud.email) } : null,
+      searxngUrl: LOCAL.test(text(d?.searxng?.url)) ? text(d.searxng.url) : "",
       ollamaUrl: LOCAL.test(text(d?.ollamaUrl)) || /^https?:\/\/[^\s]+$/.test(text(d?.ollamaUrl)) ? text(d.ollamaUrl).replace(/\/+$/, "") : "",
       localServers: (Array.isArray(d?.localServers) ? d.localServers : [])
         .filter((s: any) => Array.isArray(s) && /^https?:\/\/[^\s]+$/.test(text(s[1]))).slice(0, 30)
@@ -63,17 +71,37 @@ async function load(url: string, token: string): Promise<PortalAi | null> {
     seen = true;
     // (Remembered for the syncing that runs by itself, outside any request: see `lender`.)
     if (ai.drive) lastLender = ai; else if (lastLender?.url === url) lastLender = null;
+    if (ai.cloud) lastCloud = ai; else if (lastCloud?.url === url) lastCloud = null;
     return ai;
   } catch { return null; }
 }
 
-let seen = false, lastLender: PortalAi | null = null;
+let seen = false, lastLender: PortalAi | null = null, lastCloud: PortalAi | null = null;
 /** A portal has asked this planner for something since it started. Its Google sign-ins are usually made with the same
  *  sign-in ID as the planner's, so nothing is withdrawn at Google then (that would end the portal's sign-ins too). */
 export const portalSeen = () => seen;
 /** The portal whose Google account stands in for Drive: the one this request came through, else (for the syncing that
  *  runs by itself) the one last seen lending it. Only asked when nobody is signed in to Google in the planner. */
 export const lender = (): PortalAi | null => (portal()?.drive ? portal() : null) || lastLender;
+
+/** The same for reading Google Cloud projects (Gemini's exact limits, which are also looked at outside any request). */
+export const cloudLender = (): PortalAi | null => (portal()?.cloud ? portal() : null) || lastCloud;
+
+const cloudTokens = new Map<string, { token: string; until: number }>();
+/** A token that reads the Google Cloud projects of the account a portal lends for that, for the next while. */
+export async function cloudToken(p: PortalAi): Promise<string> {
+  const have = cloudTokens.get(p.url);
+  if (have && have.until > Date.now() + 60_000) return have.token;
+  const res = await fetch(`${p.url}/api/share/cloud-token`, { headers: { Authorization: `Bearer ${p.token}` }, signal: AbortSignal.timeout(30000) }).catch(() => null);
+  const d: any = res ? await res.json().catch(() => ({})) : {};
+  if (!res?.ok || !text(d?.token, 4000)) {
+    if (lastCloud?.url === p.url && (!res || res.status === 403)) lastCloud = null;
+    throw new Error(text(d?.error) || `${p.name} isn't answering, and the planner's own Google sign-in doesn't allow reading your project's limits.`);
+  }
+  cloudTokens.set(p.url, { token: text(d.token, 4000), until: Number(d.until) || Date.now() + 10 * 60_000 });
+  return text(d.token, 4000);
+}
+export function forgetCloudToken() { cloudTokens.clear(); }
 
 const driveTokens = new Map<string, { token: string; until: number }>();
 /** A token for the Google Drive of the account a portal lends, for the next while. */
@@ -91,6 +119,13 @@ export async function driveToken(p: PortalAi): Promise<string> {
   return text(d.token, 4000);
 }
 export function forgetDriveToken() { driveTokens.clear(); }
+
+/** The portal's SearXNG doesn't answer (Docker closed, after a restart of the computer): the portal is asked to start
+ *  Docker and it, and waited for. True when it answers again. */
+export async function startPortalSearxng(p: PortalAi): Promise<boolean> {
+  const res = await fetch(`${p.url}/api/share/searxng/start`, { method: "POST", headers: { Authorization: `Bearer ${p.token}` }, signal: AbortSignal.timeout(4 * 60_000) }).catch(() => null);
+  return !!res?.ok;
+}
 
 const mailTokens = new Map<string, { token: string; until: number }>();
 /** A token that reads one of the portal's Gmail accounts for the next while (kept until shortly before it runs out). */

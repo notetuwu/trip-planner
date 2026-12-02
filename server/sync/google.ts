@@ -19,7 +19,7 @@ import http from "node:http";
 import path from "node:path";
 import { ROOT, USER_AGENT, errMsg } from "../config";
 import { openInBrowser } from "../launcher";
-import { driveToken, forgetDriveToken, forgetGmailToken, gmailToken, lender, portal, portalSeen } from "../portal";
+import { driveToken, forgetDriveToken, forgetGmailToken, gmailToken, lender, portal, portalSeen, cloudLender, cloudToken, forgetCloudToken } from "../portal";
 import { readSettings } from "../settings";
 
 export const SYNC_DIR = path.join(ROOT, "sync");
@@ -102,7 +102,11 @@ export async function setClient(next: Client | null) {
 interface Auth { refresh: string; email: string; name: string; at: number; expired?: boolean; scopes?: string[] }
 
 /** Signed in with read-only Cloud access (for Gemini's exact limits). */
-export const hasCloudAccess = () => { const a = readAuth(); return !!a && !a.expired && CLOUD_SCOPES.every((s) => a.scopes?.includes(s)); };
+const ownCloudAccess = () => { const a = readAuth(); return !!a && !a.expired && CLOUD_SCOPES.every((s) => a.scopes?.includes(s)); };
+/** The portal whose Google account stands in for reading the Cloud project: when the planner's own sign-in doesn't
+ *  allow it (or there is none), and a portal the planner is open in lends an account connected there with that. */
+const lentCloud = () => (ownCloudAccess() ? null : cloudLender());
+export const hasCloudAccess = () => ownCloudAccess() || !!lentCloud();
 /** Signed in with Drive access (older sign-ins asked only for Drive). */
 const hasDrive = (a: Auth | null) => !!a && (!a.scopes || a.scopes.includes(SCOPE));
 
@@ -333,16 +337,16 @@ async function accessToken(): Promise<string> {
 /** Who is signed in ("" when nobody), and what the sign-in allows: Drive (sync, photos), Cloud (Gemini's limits). */
 export function account() {
   const a = readAuth(), from = lent();
-  // (A portal's account standing in: signed in as far as Drive goes; Gemini's limits need a sign-in made here.)
-  if (from?.drive) return { signedIn: true, expired: false, email: from.drive.email, name: `${from.name}'s Google account`, drive: true, cloud: false };
+  // (A portal's account standing in: signed in as far as Drive goes; Gemini's limits when the portal lends that too.)
+  if (from?.drive) return { signedIn: true, expired: false, email: from.drive.email, name: `${from.name}'s Google account`, drive: true, cloud: hasCloudAccess(), lent: true };
   return { signedIn: !!a && !a.expired, expired: !!a?.expired, email: a?.email || "", name: a?.name || "", drive: hasDrive(a), cloud: hasCloudAccess() };
 }
 
 /** A read-only Google Cloud API (Cloud Quotas, Cloud Billing), with the sign-in's token. Returns status and JSON. */
 export async function cloudGet(url: string, again = true): Promise<{ status: number; json: any }> {
-  const t = await accessToken();
+  const from = lentCloud(), t = from ? await cloudToken(from) : await accessToken();
   const res = await fetch(url, { headers: { Authorization: `Bearer ${t}`, "User-Agent": USER_AGENT }, signal: AbortSignal.timeout(30000) });
-  if (res.status === 401 && again) { access = null; forgetDriveToken(); return cloudGet(url, false); }
+  if (res.status === 401 && again) { access = null; forgetDriveToken(); forgetCloudToken(); return cloudGet(url, false); }
   return { status: res.status, json: await res.json().catch(() => ({})) };
 }
 

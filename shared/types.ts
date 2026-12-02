@@ -523,6 +523,8 @@ export interface SyncStatus {
   /** What the sign-in allows: Drive (sync and photos), and read-only Cloud access (Gemini's exact limits). */
   drive?: boolean;
   cloud?: boolean;
+  /** The Google account is one a portal lends (the planner is open inside it, and nobody is signed in here). */
+  lent?: boolean;
   /** The Gmail accounts connected for booking emails in the trip chat (each its own read-only sign-in). */
   gmail?: { email: string; expired?: boolean }[];
   signingIn: boolean;

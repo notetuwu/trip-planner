@@ -548,10 +548,16 @@ test("the map can show satellite pictures, picked in the Layers panel and kept f
   // Blank: the pictures without their own names; with Blank off they're written over them.
   const named = `[...document.querySelectorAll("#map .leaflet-tile-pane img")].some((i) => /World_Boundaries_and_Places/.test(i.src))`;
   assert.equal(await page.eval(named), false, "no names on the blank satellite map");
+  // The countries' borders are drawn there as lines of their own (where the browser can draw them), and credited.
+  const webgl = await page.eval(`(() => { const c = document.createElement("canvas"); return !!(c.getContext("webgl2") || c.getContext("webgl")); })()`);
+  const borders = `!!document.querySelector("#map .leaflet-borders-pane canvas")`;
+  if (webgl) await page.waitFor(`${borders} && /OpenFreeMap/.test(document.querySelector("#map .leaflet-control-attribution").textContent)`, 8000, "the borders on the blank satellite map");
   await page.eval(`document.querySelector('[data-pick="blank"]').click()`);
   await page.waitFor(named, 5000, "the pictures' names without Blank");
+  assert.equal(await page.eval(borders), false, "the pictures' own borders then, not these");
   await page.eval(`document.querySelector('[data-pick="blank"]').click()`);
   await page.waitFor(`!(${named})`, 5000, "the names gone again");
+  if (webgl) await page.waitFor(borders, 5000, "the borders back");
   assert.equal(await page.eval(`document.querySelector('[data-pick="satellite"]').getAttribute("aria-pressed")`), "true");
   assert.match(await page.eval(`document.querySelector(".lp-live img").src`), /World_Imagery/, "the button shows it too");
   // Its 3D button (flat until asked): a tilting map over the flat one, with a compass; the button goes back to the
@@ -571,6 +577,8 @@ test("the map can show satellite pictures, picked in the Layers panel and kept f
     assert.deepEqual(await page.eval(`[+${gl}.getZoom().toFixed(2), Math.round(${gl}.getCenterElevation()), +${gl}.getCenter().lat.toFixed(4)]`), [13, 1000, 46.5], "as large as the flat map, around the same point");
     // Blank: none of the pictures' own names here either.
     assert.equal(await page.eval(`${gl}.getLayoutProperty("names", "visibility")`), "none");
+    // (The countries' borders instead, as lines.)
+    assert.equal(await page.eval(`${gl}.getLayoutProperty("borders", "visibility")`), "visible");
     // The compass's arrow points the way the view looks; a click on it turns the map north up.
     assert.equal(await page.eval(`document.querySelector(".sat3d-compass").dataset.way`), "0");
     // (Once the tilting has come to rest: turned while it still runs, its last step turns the view back.)
@@ -1043,8 +1051,13 @@ test("place lists: ticked ones show on the map; suggested ones go to the planner
   await trip({ stays: [{ city: "Padua", start: "2027-09-14", nights: 2, hotel: "" }], lists: ["Italy"], listChosen: true, autoFix: false });
   await page.waitFor(`document.querySelectorAll("#listPicker .list-row").length === 2`, 5000, "the lists");
   await page.waitFor(`document.querySelectorAll("#chips .place-row").length === 2`, 5000, "one list's places");
+  // (The map moved by hand, close up: a list switched on leaves it there.)
+  await page.sleep(900);
+  await page.eval(`document.querySelector("#map").dispatchEvent(new Event("pointerdown")); planner.map().setView([45.405, 11.878], 16, { animate: false }); 0`);
   await page.eval(`(() => { const b = document.querySelector('[data-list="Food"]'); b.checked = true; b.dispatchEvent(new Event("change")); })()`);
   await page.waitFor(`document.querySelectorAll("#chips .place-row").length === 3`, 5000, "both lists' places (Caffe Pedrocchi once)");
+  await page.sleep(900);
+  assert.deepEqual(await page.eval(`[planner.map().getZoom(), +planner.map().getCenter().lat.toFixed(3)]`), [16, 45.405], "the map where it was");
   assert.deepEqual(await page.eval(`planner.state().lists`), ["Italy", "Food"]);
   assert.equal(await page.eval(`document.querySelector("#listMeta").textContent`), "2 lists on the map · 2 suggested to the planner");
   await page.eval(`window.__e2e.answer = () => ({ summary: "Plan", totalEstimatedCost: 0, days: [day("2027-09-14", "Padua", [stop("10:00", "Basilica")])] })`);

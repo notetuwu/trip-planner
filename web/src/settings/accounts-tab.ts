@@ -3,6 +3,7 @@
 import type { SyncStatus } from "../../../shared/types";
 import { api, esc, toast } from "../core/dom";
 import { icon } from "../core/icons";
+import { openPortalSettings, portal } from "../core/portal";
 import { loadSyncStatus, setSyncStatus, syncStatus } from "../saves/sync-client";
 import { askConfirm } from "../core/ask";
 import { type Purpose, addGmail, openConnect } from "./connect-wizard";
@@ -59,7 +60,15 @@ export function renderAccounts(main: HTMLElement, again: () => void) {
   for (const id of open) { const el = main.querySelector<HTMLDetailsElement>(`[data-account="${id}"] details`); if (el) el.open = true; }
   const on = (sel: string, f: (b: HTMLButtonElement) => void) => main.querySelectorAll<HTMLButtonElement>(sel).forEach((b) => { b.onclick = () => f(b); });
   const post = (url: string, body?: object) => api<SyncStatus>(url, { method: "POST", ...(body ? { body: JSON.stringify(body) } : {}) });
-  on("[data-connect]", (b) => { openConnect(b.dataset.connect as Purpose, again); });
+  on("[data-connect]", (b) => {
+    // The Google account is the portal's: what it may be used for is decided there, not with a sign-in made here.
+    if (b.dataset.connect === "quotas" && s.lent && !s.cloud && portal) {
+      toast(`In ${portal.name}: let the planner read your Google Cloud projects (Settings → Apps), then sign in again with that ticked (Settings → Accounts).`);
+      openPortalSettings();
+      return;
+    }
+    openConnect(b.dataset.connect as Purpose, again);
+  });
   on("[data-setup]", (b) => { openConnect(b.dataset.setup as Purpose, again, b.dataset.at); });
   on("[data-copy-client]", async () => {
     const c = await api<{ id: string; secret: string }>("/api/sync/client");

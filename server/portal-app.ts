@@ -11,7 +11,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { PORT, SAVES_DIR, VERSION, cleanName, errMsg } from "./config";
+import { PACKAGED, PORT, SAVES_DIR, VERSION, cleanName, errMsg } from "./config";
 import { geocodeBatch } from "./geo/geocode";
 import { portal } from "./portal";
 import { restart } from "./restart";
@@ -76,6 +76,8 @@ const tidy = () => { for (const m of [routes, imports]) for (const [k, v] of m) 
 /** The planner's own id for the model the portal's chat uses: it asks it itself, with the portal's keys. */
 function modelId(m: Context["model"]): string {
   if (m?.kind === "ollama") return `local|ollama|${m.baseUrl}|${m.name}`;
+  // (Claude Code on this computer: the planner runs it itself, under the CLI's own name for the model.)
+  if ((m?.kind as string) === "claude-code") return m!.name || "default";
   if (m && ["gemini", "anthropic", "openai", "openrouter"].includes(m.kind)) return `api|${m.kind}|${m.name}`;
   // (Any other server that speaks the OpenAI API: reached by its address, when it's on this computer.)
   if (m?.kind === "openai-compatible" && m.local) return `local|openai|${m.baseUrl.replace(/\/v1$/, "")}|${m.name}`;
@@ -451,17 +453,27 @@ const exportTool: Tool = {
 
 const TOOLS: Tool[] = [planTool, acceptTool, listTool, fetchTool, detailsTool, documentTool, moneyTool, changeTool, applyTool, dismissTool, exportTool];
 
+/** How this copy was started, so a portal can offer to start the planner when it isn't running: the command and its
+ *  folder. Not with hot reload (npm run dev), nor with a port or data folder of its own, which a plain command wouldn't
+ *  carry. Never told to a phone. */
+function launch(): { cwd: string; command: string } | undefined {
+  if (process.env.TRIP_PLANNER_DATA || PORT !== (PACKAGED ? 47615 : 5173)) return undefined;
+  if (PACKAGED) return { cwd: path.dirname(process.execPath), command: `"${process.execPath}" --no-window` };
+  const entry = path.resolve(process.argv[1] || "");
+  return /[\\/]dist[\\/]server[\\/]main\.js$/.test(entry) ? { cwd: process.cwd(), command: `"${process.execPath}" "${entry}"` } : undefined;
+}
+
 const MANIFEST = {
   protocol: 1, id: "trip", name: "Trip planner", version: VERSION, icon: "map", page: "/", restart: true,
   description: "Plans trips day by day on a map: routes, stays, costs and bookings.",
   guide: "For anything about travel. trip_plan_route plans a route. trip_list_trips lists their saved trips and lets them open one. trip_details reads one trip to answer questions about it (stays, a day's plan, bookings, what to book ahead, notes); trip_read_document reads a booking confirmation kept with it. trip_money answers anything about a trip's costs, spending, budget and who owes whom. trip_change_expense offers to add, change or remove an expense. trip_export offers a trip's files to download.",
   examples: ["Plan a 7-day road trip through the Alps from Munich: lakes and old towns, not too much driving.", "Which trips do I have saved, and what's the next one?"],
-  wants: ["models", "gmail", "drive"],
+  wants: ["models", "gmail", "drive", "cloud"],
   tools: TOOLS.map(({ name, label, description, parameters, hidden }) => ({ name, label, description, parameters, ...(hidden ? { hidden: true } : {}) })),
 };
 
 export async function handlePortalApp(req: Req, res: Res, pathname: string, query: URLSearchParams) {
-  if (req.method === "GET" && pathname === "/api/portal/manifest") return sendJson(res, 200, MANIFEST);
+  if (req.method === "GET" && pathname === "/api/portal/manifest") return sendJson(res, 200, (req as Req & { lan?: boolean }).lan ? MANIFEST : { ...MANIFEST, launch: launch() });
 
   // The portal's Restart button (restart.ts). Only for a portal that was recognised (it answered with this app's
   // token): another page on this computer can't restart the planner.

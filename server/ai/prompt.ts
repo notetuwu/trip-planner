@@ -2,7 +2,7 @@
 import { tune } from "../settings";
 import { addDays } from "../config";
 import type { Day, Place } from "../../shared/types";
-import { bookingsSection, trainsSection, holidayLines, hasChosenModes, nearbySection, placeLines, requestsSection, stayLines, withDay } from "./prompt-sections";
+import { bookingsSection, otherBookingsSection, trainsSection, holidayLines, hasChosenModes, nearbySection, placeLines, requestsSection, stayLines, withDay } from "./prompt-sections";
 import { placeMixOf, prefsLines } from "../trip/prefs";
 import { tasteLines } from "../taste";
 import { localSchema } from "./schema";
@@ -136,6 +136,8 @@ ${requestsSection(trip)}
 ${tasteLines(trip)}
 ` : ""}${bookingsSection(trip) ? `
 ${bookingsSection(trip)}
+` : ""}${partial && otherBookingsSection(trip) ? `
+${otherBookingsSection(trip)}
 ` : ""}${trainsSection(trip) ? `
 ${trainsSection(trip)}
 ` : ""}
