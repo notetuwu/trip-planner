@@ -71,7 +71,7 @@ const STUBS = `(() => {
     if (url.includes("World_Imagery/MapServer/tile/")) return tilePic("esri", "#334455");
     if (url.includes("cyberjapandata.gsi.go.jp")) return tilePic("gsi", "#445533");
     // The heights of the land for the satellite map in 3D: 1000 m everywhere (as its tiles write that).
-    if (url.includes("elevation-tiles-prod")) return new Promise((r) => {
+    if (url.includes("tiles.mapterhorn.com")) return new Promise((r) => {
       const c = document.createElement("canvas"); c.width = c.height = 256;
       const x = c.getContext("2d"); x.fillStyle = "rgb(131,232,0)"; x.fillRect(0, 0, 256, 256);
       c.toBlob((b) => r(new Response(b, { status: 200 })), "image/png");

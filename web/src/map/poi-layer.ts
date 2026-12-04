@@ -98,48 +98,22 @@ const TIERS: { id: string; from: string; minzoom: number; maxzoom?: number; filt
 const TOWN_SIZE: Record<string, number> = { country: 16, state: 11.5, city: 14.5, "town-a": 13.5, "town-b": 12.5, "town-c": 11.5 };
 
 const image = (kind: string) => `place-${kind}`;
-/** The map data's layers whose markers grow while pointed at. */
-const HOT = ["poi", "mountain_peak"], NOTHING = { type: "FeatureCollection", features: [] };
-/** A marker and its name, seen unless it's the one pointed at: that one is drawn by the layer over it, bigger. */
-const unlessHot = ["case", ["boolean", ["feature-state", "hot"], false], 0, 1];
-/** The marker pointed at on each map that draws them: whose usual self is hidden, and which one was asked for last. */
-const hotOn = new WeakMap<GlMap, { from: string; id: string | number }>(), hotAsked = new WeakMap<GlMap, object>();
-/** Makes a place's marker and its name a little bigger on a map that draws the markers (null: none). The map can't
- *  change the size of one marker of a layer, so the marker is drawn once more, bigger, from a source of its own that
- *  holds just that one place; its usual self is hidden only once the bigger one is drawn (hidden at the same
- *  moment, the marker was gone for an instant: the bigger one takes a few frames to come). The maps that draw the
- *  markers show them at once, not faded in: fading in, the bigger one would be faint while the usual one is gone. One the map data gives no
- *  id (rare) can't be hidden: it gets the bigger marker over its usual one, without a second name. */
-export function hotPoi(gl: GlMap, poi: MapPoi | null, lifted = false) {
-  const source = gl.getSource("places-hot") as { setData(d: unknown): void } | undefined;
-  if (!source) return;
-  const was = hotOn.get(gl), asked = {};
-  hotAsked.set(gl, asked);
-  // (Its usual self back first, then the bigger one off: never neither.)
+/** The map data's layers whose markers are marked while pointed at. */
+const HOT = ["poi", "mountain_peak"];
+/** The colour of the name of the place pointed at: a link's, as in a maps app; lighter over a dark map. */
+const LINK = (dark: boolean) => (dark ? "#8ab4f8" : "#1a73e8");
+/** A marker's name's colour: its own (`base`), or the link colour while pointed at (see hotPoi). */
+const nameColour = (base: unknown, dark: boolean) => ["case", ["boolean", ["feature-state", "hot"], false], LINK(dark), base];
+/** The marker pointed at on each map that draws them. */
+const hotOn = new WeakMap<GlMap, { from: string; id: string | number }>();
+/** Marks the place pointed at on a map that draws the markers (null: none): its name in the link colour, as a maps
+ *  app does, the marker itself as it was (made bigger, it had to be drawn a second time over itself, which stuttered
+ *  and showed both for an instant). One the map data gives no id (rare) can't be marked. */
+export function hotPoi(gl: GlMap, poi: MapPoi | null) {
+  const was = hotOn.get(gl);
   if (was) { try { gl.removeFeatureState({ source: "places", sourceLayer: was.from, id: was.id }, "hot"); } catch { /* its tile is gone */ } hotOn.delete(gl); }
-  const from = poi?.from;
-  if (!poi || !from || !HOT.includes(from) || !poi.props) { source.setData(NOTHING); return; }
-  // `lifted`: the bigger one is drawn by the page itself, over everything else on the map (the flat map, addPoiLayer):
-  // only its usual self is hidden here, at once.
-  if (lifted && poi.fid != null) {
-    source.setData(NOTHING);
-    try { gl.setFeatureState({ source: "places", sourceLayer: from, id: poi.fid }, { hot: true }); hotOn.set(gl, { from, id: poi.fid }); } catch { /* the map is being drawn anew */ }
-    return;
-  }
-  const fid = poi.fid, props = fid != null ? poi.props : Object.fromEntries(Object.entries(poi.props).filter(([k]) => !/^name/.test(k)));
-  source.setData({ type: "FeatureCollection", features: [{ type: "Feature", geometry: { type: "Point", coordinates: [poi.lng, poi.lat] }, properties: { ...props, hot_from: from } }] });
-  if (fid == null) return;
-  // (Looked for at each frame drawn, until it's there or something else is pointed at.)
-  const drawn = () => {
-    if (hotAsked.get(gl) !== asked) { gl.off("render", drawn); return; }
-    try {
-      if (!gl.queryRenderedFeatures({ layers: ["places-hot"] }).length) return;
-      gl.off("render", drawn);
-      gl.setFeatureState({ source: "places", sourceLayer: from, id: fid }, { hot: true });
-      hotOn.set(gl, { from, id: fid });
-    } catch { gl.off("render", drawn); /* the map is being drawn anew */ }
-  };
-  gl.on("render", drawn);
+  if (!poi?.from || !HOT.includes(poi.from) || poi.fid == null) return;
+  try { gl.setFeatureState({ source: "places", sourceLayer: poi.from, id: poi.fid }, { hot: true }); hotOn.set(gl, { from: poi.from, id: poi.fid }); } catch { /* the map is being drawn anew */ }
 }
 /** Which marker a place gets: a viewpoint its own, else by its class. */
 const markerOf = ["case", ["in", ["get", "subclass"], ["literal", ["viewpoint", "picnic_site"]]], image("view"),
@@ -161,7 +135,7 @@ const townColour = (dark: boolean) => (dark ? "#ffffff" : "#1f2328");
 function style(dark: boolean) {
   return {
     version: 8, glyphs: "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf",
-    sources: { places: { type: "vector", url: "https://tiles.openfreemap.org/planet" }, "places-hot": { type: "geojson", data: NOTHING } },
+    sources: { places: { type: "vector", url: "https://tiles.openfreemap.org/planet" } },
     layers: [...TIERS.map(({ id, from, minzoom, maxzoom, filter }) => (from === "place" ? {
       id: `places-${id}`, type: "symbol", source: "places", "source-layer": from, minzoom, ...(maxzoom ? { maxzoom } : {}), filter,
       layout: {
@@ -171,25 +145,17 @@ function style(dark: boolean) {
       paint: { "text-color": townColour(dark), "text-halo-color": halo(dark), "text-halo-width": 1.8 },
     } : {
       id: `places-${id}`, type: "symbol", source: "places", "source-layer": from, minzoom, filter,
-      // A marker with its name beside it (where there's room: right, left, under or over), in the marker's colour. One
-      // that has no room for its name isn't drawn: that's what keeps the map from filling up with markers.
+      // A marker with its name to its left, in the marker's colour (always there: a name hopping from side to side
+      // reads as a jumble). One that has no room for its name isn't drawn: that's what keeps the map from filling up
+      // with markers.
       layout: {
         "icon-image": from === "mountain_peak" ? image("peak") : markerOf, "symbol-sort-key": importance, "icon-padding": id === "parking" ? 26 : 6,
         "text-field": poiNameField(englishNow), "text-font": ["Noto Sans Bold"], "text-size": 11.5, "text-max-width": 8, "text-padding": 6,
-        "text-variable-anchor": ["left", "right", "top", "bottom"], "text-radial-offset": 1.05, "text-justify": "auto",
+        // ("right": the name's right end at the marker.)
+        "text-variable-anchor": ["right"], "text-radial-offset": 1.05, "text-justify": "right",
       },
-      paint: { "text-color": from === "mountain_peak" ? PEAK : colourOf, "text-halo-color": halo(dark), "text-halo-width": 1.6, "icon-opacity": unlessHot, "text-opacity": unlessHot },
-    })),
-      // The marker pointed at, drawn once more over itself, a little bigger, with its name (see hotPoi).
-      {
-        id: "places-hot", type: "symbol", source: "places-hot",
-        layout: {
-          "icon-image": ["case", ["==", ["get", "hot_from"], "mountain_peak"], image("peak"), markerOf], "icon-size": 1.35, "icon-allow-overlap": true, "icon-ignore-placement": true,
-          "text-field": poiNameField(englishNow), "text-font": ["Noto Sans Bold"], "text-size": 14.5, "text-max-width": 9, "text-allow-overlap": true, "text-ignore-placement": true,
-          "text-variable-anchor": ["left", "right", "top", "bottom"], "text-radial-offset": 1.4, "text-justify": "auto",
-        },
-        paint: { "text-color": ["case", ["==", ["get", "hot_from"], "mountain_peak"], PEAK, colourOf], "text-halo-color": halo(dark), "text-halo-width": 2 },
-      }],
+      paint: { "text-color": nameColour(from === "mountain_peak" ? PEAK : colourOf, dark), "text-halo-color": halo(dark), "text-halo-width": 1.6 },
+    }))],
   };
 }
 
@@ -199,14 +165,6 @@ function markerSvg(colour: string, name: IconName, size: number) {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 22 22"><circle cx="11" cy="11" r="9.6" fill="${colour}" stroke="#fff" stroke-width="1.4"/>`
     + `<g transform="translate(5.2 5.2) scale(.483)" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">${inner}</g></svg>`;
 }
-/** Which kind of marker a place of the map has (as markerOf picks it); null for a town, which has only its name. */
-function kindOf(poi: MapPoi) {
-  if (poi.town || !poi.from || !HOT.includes(poi.from)) return null;
-  const sub = String(poi.props?.subclass || ""), cls = String(poi.props?.class || "");
-  const kind = poi.from === "mountain_peak" ? "peak" : sub === "viewpoint" || sub === "picnic_site" ? "view" : KINDS.find((k) => k[3].includes(cls))?.[0] || "other";
-  return KINDS.find((k) => k[0] === kind)!;
-}
-
 /** The markers' pictures, added to a map that draws them. */
 function addMarkers(gl: GlMap) {
   for (const [kind, colour, name] of KINDS) {
@@ -235,20 +193,6 @@ export function addPoiLayer(map: L.Map, satellite: boolean, english = false) {
   // Over the map and the transport lines, under the trip's own lines (the way is never hidden behind a station's
   // marker), the photos, the rides' stops and the numbered pins; the pointer goes through to the map.
   if (!map.getPane("places")) { const pane = map.createPane("places"); pane.style.zIndex = "395"; pane.style.pointerEvents = "none"; }
-  // The one marker pointed at (by itself or by its name), once more over everything else drawn on the map: the trip's
-  // lines, the rides' and the transport lines' badges, the photos and the numbered pins. Only that one.
-  if (!map.getPane("hotPlace")) { const pane = map.createPane("hotPlace"); pane.style.zIndex = "460"; pane.style.pointerEvents = "none"; }
-  let lifted: L.Marker | null = null;
-  const lift = (at: MapPoi | null) => {
-    lifted?.remove(); lifted = null;
-    const kind = at && shown && !paused ? kindOf(at) : null;
-    if (!at || !kind) return;
-    // With its name beside it, in its colour, outlined as the names on the map are. (One the map data gives no id
-    // can't be hidden underneath: it keeps its name there, and gets only the marker here.)
-    const name = at.fid != null ? `<span class="place-lifted-name" style="color:${kind[1]};--halo:${halo(darkUnder())}">${at.name.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`)}</span>` : "";
-    lifted = L.marker([at.lat, at.lng], { pane: "hotPlace", interactive: false, keyboard: false,
-      icon: L.divIcon({ className: "place-lifted", html: markerSvg(kind[1], kind[2], 30) + name, iconSize: [30, 30], iconAnchor: [15, 15] }) }).addTo(map);
-  };
   satNow = satellite; englishNow = english;
   // (No margin around the view: the layer's picture is then exactly the map's, point for point.)
   layer = maplibreGL({ style: style(darkUnder()), pane: "places", padding: 0, interactive: false, fadeDuration: 0 } as never) as unknown as L.Layer & { getMaplibreMap(): GlMap };
@@ -262,26 +206,30 @@ export function addPoiLayer(map: L.Map, satellite: boolean, english = false) {
     gl.on("styleimagemissing", () => { /* added as soon as it's drawn */ });
     gl.on("error", () => { /* quiet */ });
     // (As the map under it and the names are now, not as when the layer was first made.)
-    gl.once("load", () => { poiPaint(gl, darkUnder()); for (const id of [...TIERS.map((t) => t.id), "hot"]) if (gl.getLayer(`places-${id}`)) gl.setLayoutProperty(`places-${id}`, "text-field", poiNameField(englishNow)); });
+    gl.once("load", () => { poiPaint(gl, darkUnder()); for (const id of TIERS.map((t) => t.id)) if (gl.getLayer(`places-${id}`)) gl.setLayoutProperty(`places-${id}`, "text-field", poiNameField(englishNow)); });
   });
   if (!paused) layer.addTo(map);
-  // Pointed at (the marker or its name): the hand, and the marker a little bigger.
-  let last = 0, grown = "";
+  // Pointed at (the marker or its name): the hand, and its name in the link colour.
+  let grown = "";
   const grow = (at: MapPoi | null) => {
     const key = at ? `${at.from}|${at.fid ?? at.raw}` : "", gl = layer?.getMaplibreMap();
     if (key === grown || !gl) return;
     grown = key;
-    lift(at);
-    try { hotPoi(gl, at, true); } catch { /* the map is being drawn anew */ }
+    try { hotPoi(gl, at); } catch { /* the map is being drawn anew */ }
   };
+  // (Read once a frame, the latest place the pointer is at: not more often than the map can show it.)
+  let pointer: L.Point | null = null, frame = 0;
   map.on("mousemove", (e) => {
-    if (Date.now() - last < 50) return;
-    last = Date.now();
-    const at = poiAt(e.containerPoint);
-    map.getContainer().classList.toggle("on-place", !!at);
-    grow(at);
+    pointer = e.containerPoint;
+    frame ||= requestAnimationFrame(() => {
+      frame = 0;
+      if (!pointer) return;
+      const at = poiAt(pointer);
+      map.getContainer().classList.toggle("on-place", !!at);
+      grow(at);
+    });
   });
-  map.on("zoomstart movestart mouseout", () => { map.getContainer().classList.remove("on-place"); grow(null); });
+  map.on("zoomstart movestart mouseout", () => { pointer = null; map.getContainer().classList.remove("on-place"); grow(null); });
   // The theme changed: the names' outlines with it.
   new MutationObserver(restyle).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 }
@@ -291,9 +239,8 @@ export function poiPaint(gl: GlMap, dark: boolean) {
   for (const { id, from } of TIERS) {
     if (!gl.getLayer(`places-${id}`)) continue;
     gl.setPaintProperty(`places-${id}`, "text-halo-color", halo(dark));
-    if (from === "place") gl.setPaintProperty(`places-${id}`, "text-color", townColour(dark));
+    gl.setPaintProperty(`places-${id}`, "text-color", from === "place" ? townColour(dark) : nameColour(from === "mountain_peak" ? PEAK : colourOf, dark));
   }
-  if (gl.getLayer("places-hot")) gl.setPaintProperty("places-hot", "text-halo-color", halo(dark));
 }
 function restyle() {
   const gl = layer?.getMaplibreMap();
@@ -308,7 +255,7 @@ export function showPois(satellite: boolean, english = false) {
   restyle();
   const gl = layer?.getMaplibreMap();
   if (!renamed || !gl) return;
-  const set = () => { for (const id of [...TIERS.map((t) => t.id), "hot"]) if (gl.getLayer(`places-${id}`)) gl.setLayoutProperty(`places-${id}`, "text-field", poiNameField(englishNow)); };
+  const set = () => { for (const id of TIERS.map((t) => t.id)) if (gl.getLayer(`places-${id}`)) gl.setLayoutProperty(`places-${id}`, "text-field", poiNameField(englishNow)); };
   if (gl.isStyleLoaded()) set(); else gl.once("load", set);
 }
 
@@ -333,7 +280,7 @@ export function poiAt(pt: L.Point | undefined): MapPoi | null {
 export function poiParts(english: boolean, dark = true) {
   englishNow = english;
   const s = style(dark);
-  return { glyphs: s.glyphs, source: s.sources.places, hot: s.sources["places-hot"], layers: s.layers };
+  return { glyphs: s.glyphs, source: s.sources.places, layers: s.layers };
 }
 /** The markers' pictures, added to a map that draws them. */
 export const addPoiImages = addMarkers;

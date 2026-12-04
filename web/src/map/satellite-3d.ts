@@ -19,9 +19,12 @@ import { blankOn, elevationOn, englishOn, onBlankChange, onElevationChange, onEn
 import type { MapPoi } from "./poi-layer";
 
 const KEY = "trip-planner-sat-3d";
-/** Heights of the land: Mapzen's Terrain Tiles on AWS's open data (free, no key). */
-const HEIGHTS = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png";
-const HEIGHTS_CREDIT = 'heights: <a href="https://registry.opendata.aws/terrain-tiles/" target="_blank">Mapzen Terrain Tiles</a>';
+/** Heights of the land: Mapterhorn's (free, no key). Countries' own laser surveys where they're open (all of Japan at
+ *  1 to 10 m, Germany, Austria, Switzerland and much of Europe at 1 m or finer), else a world-wide 30 m one. Its
+ *  512-pixel tiles go to level 16 where it has a survey, to level 12 elsewhere: past that, the map keeps using the
+ *  last level there is (a tile it doesn't have is answered "not found"). */
+const HEIGHTS = "https://tiles.mapterhorn.com/{z}/{x}/{y}.webp";
+const HEIGHTS_CREDIT = 'heights: <a href="https://mapterhorn.com/attribution" target="_blank">Mapterhorn</a>';
 const PLACES_CREDIT = '<a href="https://openfreemap.org" target="_blank">OpenFreeMap</a> &copy; <a href="https://www.openmaptiles.org/" target="_blank">OpenMapTiles</a>, data &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a>';
 const CREDITS = {
   satellite: `Imagery &copy; <a href="https://www.esri.com" target="_blank">Esri</a>, Maxar, Earthstar Geographics, ${HEIGHTS_CREDIT}`,
@@ -56,8 +59,7 @@ function addPictures() {
 /** What this file puts on either map: the land's heights, and what's copied from the flat map (shapes, lines, dots). */
 const OURS = {
   sources: {
-    // (Its 256-pixel tiles used as 512: one level coarser, a quarter as many to load and to shape the land from.)
-    heights: { type: "raster-dem", tiles: [HEIGHTS], encoding: "terrarium", tileSize: 512, maxzoom: 15 },
+    heights: { type: "raster-dem", tiles: [HEIGHTS], encoding: "terrarium", tileSize: 512, maxzoom: 16 },
     fills: { type: "geojson", data: { type: "FeatureCollection", features: [] } },
     lines: { type: "geojson", data: { type: "FeatureCollection", features: [] } },
     dots: { type: "geojson", data: { type: "FeatureCollection", features: [] } },
@@ -81,7 +83,7 @@ const OWN = /^(relief|fills|bands|dots|lines-\d+|places-.*)$/;
  *  mountain from a plain), while Elevation is on. From the same heights, as a source of its own (the map asks for
  *  that). Shadow and light that read on the light map and on the dark one. */
 const RELIEF = {
-  source: { type: "raster-dem", tiles: [HEIGHTS], encoding: "terrarium", tileSize: 256, maxzoom: 14 },
+  source: { type: "raster-dem", tiles: [HEIGHTS], encoding: "terrarium", tileSize: 512, maxzoom: 16 },
   layer: (on: boolean) => ({
     id: "relief", type: "hillshade", source: "relief", layout: { visibility: on ? "visible" : "none" },
     paint: { "hillshade-exaggeration": 0.55, "hillshade-shadow-color": "rgba(20,24,32,.55)", "hillshade-highlight-color": "rgba(255,255,255,.3)", "hillshade-accent-color": "rgba(20,24,32,.25)" },
@@ -119,12 +121,22 @@ const STYLE = {
 /** The buildings' colour. In the dark theme lighter than the ground they stand on (put through the theme's filter
  *  like the rest, they'd be the ground's own dark grey: blocks that can't be told from the streets between them). */
 const BUILDING = { light: "#d9d0c9", dark: "#6a655f" };
-/** The buildings standing up, as high as the map's data says (the drawing itself has them flat): from close up. */
+/** Each building's colour: its walls' as OpenStreetMap has it (red brick, white plaster, blue glass; a colour name or
+ *  "#rrggbb"), toned down towards the plain one so a street doesn't read as a box of crayons; the plain one where
+ *  none is known. In the dark theme mostly the plain one. */
+const buildingColour = (dark: boolean) => {
+  const plain = dark ? BUILDING.dark : BUILDING.light;
+  return ["interpolate", ["linear"], dark ? 0.75 : 0.45, 0, ["to-color", ["get", "colour"], plain], 1, plain];
+};
+/** The buildings standing up, as high as the map's data says (the drawing itself has them flat): from close up. A
+ *  building drawn as its parts (a tower on a lower block) is drawn as those, not also as one block as high as its
+ *  tallest part around them. */
 const BUILDINGS = (source: string) => ({
   id: "building-3d", type: "fill-extrusion", source, "source-layer": "building", minzoom: 14,
+  filter: ["!=", ["get", "hide_3d"], true],
   // (Solid, not see-through: a street full of glassy blocks with the names and roads behind showing through reads as
   // a jumble, and costs an extra pass to draw.)
-  paint: { "fill-extrusion-base": ["get", "render_min_height"], "fill-extrusion-height": ["get", "render_height"], "fill-extrusion-color": BUILDING.light },
+  paint: { "fill-extrusion-base": ["get", "render_min_height"], "fill-extrusion-height": ["get", "render_height"], "fill-extrusion-color": buildingColour(false) },
 });
 /** The flat map's drawing (OpenFreeMap's, as english-map.ts restyles it), with this file's parts put on it. The
  *  buildings stand on everything that lies on the ground: the drawing's roads, rails and borders (it draws those
@@ -626,7 +638,6 @@ function open3d(lmap: L.Map, kind: Base3d, moved: () => void, turned: (bearing: 
       const parts = poi.poiParts(englishOn(), kind === "satellite" || isDark());
       if (kind === "satellite") gl.setGlyphs(parts.glyphs);
       gl.addSource("places", parts.source as never);
-      if (!gl.getSource("places-hot")) gl.addSource("places-hot", parts.hot as never);
       poi.addPoiImages(gl);
       for (const l of parts.layers) { gl.addLayer(l as never); poiLayers.push(l.id); poiFrom.set(l.id, (l as { minzoom?: number }).minzoom ?? 0); }
       thinned = -1; thin();
@@ -650,7 +661,7 @@ function open3d(lmap: L.Map, kind: Base3d, moved: () => void, turned: (bearing: 
     if (gone || kind !== "flat") return;
     const dark = isDark();
     for (const [key, value] of paints) { const [id, prop] = key.split("|"); if (gl.getLayer(id)) gl.setPaintProperty(id, prop, (dark ? darken(value) : value) as never); }
-    if (gl.getLayer("building-3d")) gl.setPaintProperty("building-3d", "fill-extrusion-color", dark ? BUILDING.dark : BUILDING.light);
+    if (gl.getLayer("building-3d")) gl.setPaintProperty("building-3d", "fill-extrusion-color", buildingColour(dark) as never);
     gl.setSky((dark ? NIGHT : SKY) as never);
     poi?.poiPaint(gl, dark);
   };
@@ -694,16 +705,20 @@ function open3d(lmap: L.Map, kind: Base3d, moved: () => void, turned: (bearing: 
   }));
   /** The place whose marker or name is at a point of this view. */
   const poiAt = (pt: { x: number; y: number }): MapPoi | null => (poi && poisOn() && poiLayers.length ? poi.placeAt(gl, pt) : null);
-  let hovered = 0, grown = "";
+  // (Read once a frame, the latest place the pointer is at: not more often than the map can show it.)
+  let pointer: { x: number; y: number } | null = null, hoverFrame = 0, grown = "";
   gl.on("mousemove", (e) => {
-    if (Date.now() - hovered < 60) return;
-    hovered = Date.now();
-    if (gl.getCanvas().style.cursor && gl.getCanvas().style.cursor !== "pointer") return;
-    const at = poiAt(e.point);
-    box.classList.toggle("on-place", !!at);
-    // (The marker pointed at, a little bigger.)
-    const key = at ? `${at.from}|${at.fid ?? at.raw}` : "";
-    if (key !== grown) { grown = key; try { poi?.hotPoi(gl, at); } catch { /* the map is being drawn anew */ } }
+    pointer = e.point;
+    hoverFrame ||= requestAnimationFrame(() => {
+      hoverFrame = 0;
+      if (gone || !pointer) return;
+      if (gl.getCanvas().style.cursor && gl.getCanvas().style.cursor !== "pointer") return;
+      const at = poiAt(pointer);
+      box.classList.toggle("on-place", !!at);
+      // (The marker pointed at, a little bigger.)
+      const key = at ? `${at.from}|${at.fid ?? at.raw}` : "";
+      if (key !== grown) { grown = key; try { poi?.hotPoi(gl, at); } catch { /* the map is being drawn anew */ } }
+    });
   });
 
   // Dots (saved places, a ride's stops): their names on hover, their click.
