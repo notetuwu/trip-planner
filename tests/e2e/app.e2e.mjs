@@ -118,10 +118,16 @@ before(async () => {
   await page.addInitScript(STUBS + HELPERS);
 });
 after(() => stop?.());
+/** The page loaded anew (after `before`, run in the old one first), and only once the new one is there: the old one
+ *  answers "loaded" too for a moment after a reload is asked for, and on a slow machine a test went on in it, to be
+ *  cut short by the reload a moment later. */
+async function reload(before = "") {
+  await page.eval(`window.__old = true; ${before}; location.reload()`).catch(() => { /* the page went while answering */ });
+  await page.waitFor("!window.__old && document.readyState === 'complete' && !!window.planner", 20000, "the page loaded anew");
+}
 beforeEach(async () => {
   await page.goto();
-  await page.eval(`localStorage.clear(); sessionStorage.clear(); location.reload()`).catch(() => {});
-  await page.waitFor("document.readyState === 'complete' && !!window.planner");
+  await reload("localStorage.clear(); sessionStorage.clear()");
 });
 
 /** Loads a trip into the page and waits for the stays to be located. */
@@ -639,8 +645,7 @@ test("the map can show satellite pictures, picked in the Layers panel and kept f
   // Zoomed out: one worldwide picture, no line and no country's credit.
   await page.eval(`planner.map().setView([35.0116, 135.7681], 6, { animate: false }); 0`);
   await page.waitFor(`document.querySelector(".sat-note").hidden && !/GSI/.test(document.querySelector("#map .leaflet-control-attribution").textContent)`, 5000, "the line gone when zoomed out");
-  await page.eval(`location.reload()`).catch(() => {});
-  await page.waitFor(`document.readyState === 'complete' && !!window.planner`);
+  await reload();
   await page.waitFor(sat, 5000, "satellite again after a reload");
   // And back to the street map.
   await page.eval(`document.querySelector(".lp-btn").click()`);
@@ -868,8 +873,7 @@ test("a stop's edit window changes everything about it at once; Cancel changes n
 });
 
 test("links in the app's own window go to the default browser", async () => {
-  await page.eval(`sessionStorage.setItem("trip-planner-app-window", "1"); location.reload()`);
-  await page.waitFor("document.readyState === 'complete' && !!window.planner");
+  await reload(`sessionStorage.setItem("trip-planner-app-window", "1")`);
   await trip(PADUA_MILANO);
   await page.eval(`planner.applyState({ ...planner.state(), itinerary: { summary: "", totalEstimatedCost: 0, days: [day("2027-09-14", "Padua", [stop("15:00", "Cappella degli Scrovegni")])] } })`);
   // (A stop that isn't on the map: its name is the link into the maps app.)
@@ -1286,8 +1290,7 @@ test("Settings → General: formats, new trips' defaults, saving new plans by th
 
     // A new plan is saved by itself, under its cities' names.
     await setApp({ autoSave: true });
-    await page.eval(`location.reload()`).catch(() => {});
-    await page.waitFor("document.readyState === 'complete' && !!window.planner");
+    await reload();
     await trip(PADUA_MILANO);
     await page.eval(`window.__e2e.answer = () => ({ summary: "Plan", totalEstimatedCost: 0, days: [day("2027-09-14", "Padua", [stop("15:00", "Cappella degli Scrovegni")])] })`);
     await page.eval(`document.querySelector("#generate").click()`);
@@ -1296,8 +1299,7 @@ test("Settings → General: formats, new trips' defaults, saving new plans by th
 
     // Starting with a new trip keeps the open one in Saved trips.
     await setApp({ autoSave: false, startWith: "new" });
-    await page.eval(`sessionStorage.clear(); location.reload()`).catch(() => {});
-    await page.waitFor("document.readyState === 'complete' && !!window.planner");
+    await reload("sessionStorage.clear()");
     await page.waitFor(`!planner.state().stays[0].city && !planner.state().itinerary`, 10000, "a new trip on start");
   } finally {
     await setApp({ units: "km", clock: "24", dates: "auto", startWith: "last", autoSave: false, newTrip: { travelers: 1 } });
@@ -1465,10 +1467,11 @@ test("the Costs window: estimates changed in place, what was paid and by whom, o
   // The summary shows what was spent.
   await page.waitFor(`!!document.querySelector('[data-costs="spent"]')`, 3000, "the spent stat");
   // In the plan, what was paid replaces the estimate (marked), and the day's total follows it.
-  await page.waitFor(`!!document.querySelector('.item[data-k="1-0"] .cost.actual')`, 3000, "the lunch as paid in the plan");
-  assert.match(await page.eval(`document.querySelector('.item[data-k="1-0"] .cost.actual').textContent`), /40/);
-  assert.match(await page.eval(`document.querySelector('.item[data-k="0-0"] .cost.actual').textContent`), /28/);
-  assert.ok(await page.eval(`!!document.querySelector('#day-0 .budget-pill.actual')`), "the day's total as paid");
+  // (All of it, in the same drawing: the plan draws itself again just after the window closes, and a slow machine can
+  // be caught between the one and the next.)
+  const paid = `document.querySelector('.item[data-k="1-0"] .cost.actual') && document.querySelector('.item[data-k="0-0"] .cost.actual') && document.querySelector('#day-0 .budget-pill.actual')`;
+  await page.waitFor(`!!(${paid})`, 5000, "the lunch and the chapel as paid in the plan, and the day's total");
+  assert.deepEqual(await page.eval(`[document.querySelector('.item[data-k="1-0"] .cost.actual')?.textContent, document.querySelector('.item[data-k="0-0"] .cost.actual')?.textContent]`).then(([a, b]) => [/40/.test(a), /28/.test(b)]), [true, true]);
   if (process.env.E2E_SHOTS) await page.screenshot(`${process.env.E2E_SHOTS}/day-paid.png`, "#day-0");
 });
 

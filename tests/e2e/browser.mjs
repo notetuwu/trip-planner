@@ -70,6 +70,8 @@ export async function launch({ prepare } = {}) {
   await send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloads });
   // (E2E_TZ: the page's clock in that time zone, e.g. UTC as on the CI machines: tests that hang on the time of day.)
   if (process.env.E2E_TZ) await send("Emulation.setTimezoneOverride", { timezoneId: process.env.E2E_TZ });
+  // (E2E_SLOW: the page's processor that many times slower, as on a slow build machine: tests that race the page.)
+  if (process.env.E2E_SLOW) await send("Emulation.setCPUThrottlingRate", { rate: Number(process.env.E2E_SLOW) });
 
   const page = {
     base, errors,
@@ -82,8 +84,10 @@ export async function launch({ prepare } = {}) {
     /** Code that runs before the app's own scripts on every load (stubs). */
     addInitScript: (source) => send("Page.addScriptToEvaluateOnNewDocument", { source }),
     async goto(url = base) {
+      // (The old page marked first: for a moment after the new one is asked for, the old one still answers "loaded".)
+      await page.eval("window.__old = true").catch(() => { /* none yet */ });
       await send("Page.navigate", { url });
-      await waitFor(() => page.eval("document.readyState === 'complete' && !!window.planner"), 20000, "the page to load");
+      await waitFor(() => page.eval("!window.__old && document.readyState === 'complete' && !!window.planner"), 20000, "the page to load");
     },
     waitFor: (expr, ms, what) => waitFor(() => page.eval(expr), ms, what || expr),
     /** Makes the page this many CSS pixels wide and high (like a smaller window or a phone), at `scale` device pixels each. */
