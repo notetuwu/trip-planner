@@ -134,6 +134,8 @@ async function answerAsk(text) {
 }
 
 async function trip(state) {
+  // (The page there and ready first: not caught in the middle of loading.)
+  await page.waitFor(`document.readyState === "complete" && !!window.planner`, 20000, "the page");
   await page.eval(`planner.applyState(${JSON.stringify(state)})`);
   await page.waitFor(`document.querySelectorAll(".stay-geo").length >= ${state.stays.length} && ![...document.querySelectorAll(".stay-geo")].some((e) => /Locating/.test(e.textContent))`, 10000, "stays located");
 }
@@ -543,7 +545,8 @@ test("the map can show satellite pictures, picked in the Layers panel and kept f
   if (await page.eval(`!document.querySelector(".lp-panel")`)) await page.eval(`document.querySelector(".lp-btn").click()`);
   await page.waitFor(`!!document.querySelector('.lp-panel [data-pick="satellite"]')`);
   await page.eval(`document.querySelector('[data-pick="satellite"]').click()`);
-  const sat =`document.querySelector("#map").classList.contains("satellite") && [...document.querySelectorAll("#map .leaflet-tile-pane img")].some((i) => /World_Imagery/.test(i.src))`;
+  // (Further out, Sentinel-2's pictures by EOX.)
+  const sat =`document.querySelector("#map").classList.contains("satellite") && [...document.querySelectorAll("#map .leaflet-tile-pane img")].some((i) => /tiles\.maps\.eox\.at/.test(i.src))`;
   await page.waitFor(sat, 5000, "the satellite tiles");
   assert.equal(await page.eval(`[...document.querySelectorAll("#map .leaflet-tile-pane img")].some((i) => /tile\\.openstreetmap\\.org/.test(i.src))`), false, "the street map is gone");
   // Blank: the pictures without their own names; with Blank off they're written over them.
@@ -612,12 +615,12 @@ test("the map can show satellite pictures, picked in the Layers panel and kept f
   await page.sleep(500);
   await page.eval(`window.__e2e.tiles = []; document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); planner.map().setView([30.0444, 31.2357], 16, { animate: false }); 0`);
   await page.waitFor(`/January 2026 · 34 cm per pixel/.test(document.querySelector(".sat-note")?.textContent || "")`, 5000, "the picture's date");
-  assert.deepEqual(await page.eval(`[...new Set(window.__e2e.tiles)]`), ["esri"], "only Esri's pictures asked for there");
+  assert.deepEqual(await page.eval(`[...new Set(window.__e2e.tiles)].filter((t) => t !== "eox")`), ["esri"], "only Esri's pictures asked for there");
   // In a country that publishes its own photos: those and not Esri's as well (each tile from one source), credited
   // while it's in view.
   await page.eval(`window.__e2e.tiles = []; planner.map().setView([35.0116, 135.7681], 16, { animate: false }); 0`);
   await page.waitFor(`/Aerial photos of Japan · GSI Japan/.test(document.querySelector(".sat-note")?.textContent || "")`, 5000, "Japan's photos");
-  assert.deepEqual(await page.eval(`[...new Set(window.__e2e.tiles)]`), ["gsi"], "Japan's photos only, not Esri's underneath");
+  assert.deepEqual(await page.eval(`[...new Set(window.__e2e.tiles)].filter((t) => t !== "eox")`), ["gsi"], "Japan's photos only, not Esri's underneath");
   assert.match(await page.eval(`document.querySelector("#map .leaflet-control-attribution").textContent`), /GSI Japan/);
   // Settings → Map → Satellite pictures → Newest: Esri's pictures there too, with their date, at once.
   try {
@@ -627,7 +630,7 @@ test("the map can show satellite pictures, picked in the Layers panel and kept f
     await page.waitFor(`!!document.querySelector('[data-app="satPhotos"][data-v="new"]')`, 10000, "the satellite setting");
     await page.eval(`document.querySelector('[data-app="satPhotos"][data-v="new"]').click()`);
     await page.waitFor(`/January 2026 · 34 cm per pixel/.test(document.querySelector(".sat-note")?.textContent || "")`, 5000, "the newest pictures in Japan");
-    assert.deepEqual(await page.eval(`[...new Set(window.__e2e.tiles)]`), ["esri"], "Japan's photos not asked for any more");
+    assert.deepEqual(await page.eval(`[...new Set(window.__e2e.tiles)].filter((t) => t !== "eox")`), ["esri"], "Japan's photos not asked for any more");
     assert.doesNotMatch(await page.eval(`document.querySelector("#map .leaflet-control-attribution").textContent`), /GSI Japan/);
     await page.eval(`document.querySelector("#settingsDialog").close()`);
   } finally {
@@ -1476,7 +1479,11 @@ test("the phone file: a Today page with ticks and what was paid per stop, an exp
       { date: "${today}", city: "Padua", title: "Chapels", estimatedCost: 12, items: [{ time: "00:00", place: "Cappella degli Scrovegni", description: "" }, { time: "23:59", place: "Caffè Pedrocchi", description: "", cost: 12, kind: "meal" }] } ] } })`);
   await page.waitFor(`!!document.querySelector(".item")`, 10000, "the plan");
   // The file in a frame, as a phone would open it (its own storage cleared first).
-  await page.eval(`(() => { Object.keys(localStorage).filter((k) => k.startsWith("trip-phone:")).forEach((k) => localStorage.removeItem(k)); const f = document.createElement("iframe"); f.id = "phoneFile"; f.style.cssText = "width:400px;height:820px"; f.srcdoc = planner.offlineHtml(); document.body.append(f); })()`);
+  // (Its clock at noon today: the first stop, at 00:00, long past and the café, at 23:59, still to come, whatever the
+  // time of day the test runs at. In the first hour after midnight, the first stop was still "next".)
+  const noon = `<script>(() => { const R = Date, t = new R(); t.setHours(12, 0, 0, 0); const off = t - R.now();
+    window.Date = class extends R { constructor(...a) { super(...(a.length ? a : [R.now() + off])); } static now() { return R.now() + off; } }; })()</script>`;
+  await page.eval(`(() => { Object.keys(localStorage).filter((k) => k.startsWith("trip-phone:")).forEach((k) => localStorage.removeItem(k)); const f = document.createElement("iframe"); f.id = "phoneFile"; f.style.cssText = "width:400px;height:820px"; f.srcdoc = planner.offlineHtml().replace("<head>", "<head>" + ${JSON.stringify(noon)}); document.body.append(f); })()`);
   const doc = `document.getElementById("phoneFile").contentDocument`;
   // During the trip it opens on Today: just the day, no plan or map.
   await page.waitFor(`${doc}?.querySelector("#vToday:not([hidden]) .ph-stop")`, 5000, "the Today page");

@@ -68,6 +68,8 @@ export async function launch({ prepare } = {}) {
   const send = (method, params = {}) => new Promise((r) => { const i = ++id; pending.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
   await send("Runtime.enable"); await send("Page.enable");
   await send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloads });
+  // (E2E_TZ: the page's clock in that time zone, e.g. UTC as on the CI machines: tests that hang on the time of day.)
+  if (process.env.E2E_TZ) await send("Emulation.setTimezoneOverride", { timezoneId: process.env.E2E_TZ });
 
   const page = {
     base, errors,

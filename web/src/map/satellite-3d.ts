@@ -12,7 +12,7 @@ import * as L from "leaflet";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { Map as GlMap, LngLat, MercatorCoordinate, Popup, addProtocol } from "maplibre-gl";
 import { session } from "../core/state";
-import { SAT_CLOSE, closeTile, esriNames, esriTile } from "./satellite";
+import { FAR, FAR_CREDIT, SAT_CLOSE, closeTile, esriNames, esriTile, evenOut } from "./satellite";
 import { FLAT_STYLE, restyle } from "./english-map";
 import { BORDER_LAYERS, BORDER_SOURCE, borderLayers } from "./borders";
 import { blankOn, elevationOn, englishOn, onBlankChange, onElevationChange, onEnglishChange, onPoisChange, poisOn } from "./poi-setting";
@@ -26,13 +26,6 @@ const KEY = "trip-planner-sat-3d";
 const HEIGHTS = "https://tiles.mapterhorn.com/{z}/{x}/{y}.webp";
 const HEIGHTS_CREDIT = 'heights: <a href="https://mapterhorn.com/attribution" target="_blank">Mapterhorn</a>';
 const PLACES_CREDIT = '<a href="https://openfreemap.org" target="_blank">OpenFreeMap</a> &copy; <a href="https://www.openmaptiles.org/" target="_blank">OpenMapTiles</a>, data &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a>';
-/** The pictures further out (below zoom SAT_CLOSE): EOX's Sentinel-2 cloudless of 2025 (free, no key), the whole world
- *  from a year of cloud-free passes, in one even colour. Esri's there are pieced together from photos of different
- *  seasons and light: a valley in one tint and the next in another (blue-green, olive, hazy, late snow), plain to see
- *  in a tilted view. Sentinel's 10 m are too coarse closer in, where the countries' and Esri's sharper photos take
- *  over, as before. (Its licence: free to use, not commercially, crediting it as below.) */
-const FAR = (z: number, x: number, y: number) => `https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2025_3857/default/g/${z}/${y}/${x}.jpg`;
-const FAR_CREDIT = '<a href="https://s2maps.eu" target="_blank">Sentinel-2 cloudless 2025</a> by EOX (modified Copernicus Sentinel data 2025, <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank">CC BY-NC-SA</a>)';
 const CREDITS = {
   satellite: `Imagery &copy; <a href="https://www.esri.com" target="_blank">Esri</a>, Maxar, Earthstar Geographics, ${FAR_CREDIT}, ${HEIGHTS_CREDIT}`,
   flat: `${PLACES_CREDIT}, ${HEIGHTS_CREDIT}`,
@@ -47,92 +40,6 @@ const TILT = 55;
 const NEEDLE = `<svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><text x="16" y="8.6" text-anchor="middle" font-size="7.5" font-weight="800" fill="#e5383b">N</text>`
   + `<g class="sat3d-needle"><path d="M16 9.8 L20.4 21.2 L16 18.6 L11.6 21.2 Z" fill="currentColor"/></g></svg>`;
 const WAYS = ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"];
-
-// ---- The close-up photos' colours evened out against Sentinel-2's (FAR). Pieced together from photos of different
-// days, a valley can come out blue-green and the next one olive. Each close-up tile is compared, square by square
-// (a grid of up to 8 by 8), with Sentinel's picture of the same ground, and its colour cast in each square turned
-// towards Sentinel's there: only the cast, not how light or dark it is (detail, shade and snow stay as photographed).
-// Where the photo is far lighter or darker than Sentinel's (snow in one, rock in the other), towards plain grey
-// instead. The squares' corrections are smoothed and blended from one to the next across the tile: no edges inside
-// it, and the next tile, compared with the same Sentinel picture, meets it with much the same correction. ---------
-/** Sentinel's tiles at this zoom serve as the colours to match (its 10 m pixels: as fine as it comes). */
-const EVEN_Z = 13;
-/** Sentinel's tiles' pixels, the last few asked for (one serves 4 tiles at zoom 14, 16 at 15, and so on). */
-const farPixels = new Map<string, Promise<Uint8ClampedArray | null>>();
-function farAt(x: number, y: number) {
-  const key = `${x}/${y}`;
-  let got = farPixels.get(key);
-  if (got) { farPixels.delete(key); farPixels.set(key, got); return got; }
-  got = (async () => {
-    try {
-      const r = await fetch(FAR(EVEN_Z, x, y));
-      if (!r.ok) return null;
-      const bmp = await createImageBitmap(await r.blob()), c = new OffscreenCanvas(256, 256).getContext("2d")!;
-      c.drawImage(bmp, 0, 0, 256, 256);
-      return c.getImageData(0, 0, 256, 256).data;
-    } catch { return null; }
-  })();
-  farPixels.set(key, got);
-  if (farPixels.size > 64) farPixels.delete(farPixels.keys().next().value!);
-  return got;
-}
-/** The close-up tile drawn into `tile` (zoom `z`, at x, y), its colours evened out (see above). */
-async function evenOut(tile: HTMLCanvasElement, z: number, x: number, y: number) {
-  const up = z - EVEN_Z;
-  if (up < 1 || up > 7) return;
-  const ref = await farAt(x >> up, y >> up);
-  if (!ref) return;
-  const S = 256, span = S >> up, ox = (x & ((1 << up) - 1)) * span, oy = (y & ((1 << up) - 1)) * span;
-  const N = Math.max(1, Math.min(8, span >> 1));
-  const ctx = tile.getContext("2d", { willReadFrequently: true })!, img = ctx.getImageData(0, 0, S, S), px = img.data;
-  // Each square's average colour, in the photo and in Sentinel's picture.
-  const t = new Float64Array(N * N * 4), r = new Float64Array(N * N * 4);
-  for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
-    const k = (j * S + i) * 4;
-    if (px[k + 3] < 200) continue;
-    const c = (((j * N) / S) | 0) * N + (((i * N) / S) | 0);
-    t[c * 4] += px[k]; t[c * 4 + 1] += px[k + 1]; t[c * 4 + 2] += px[k + 2]; t[c * 4 + 3]++;
-  }
-  for (let j = 0; j < span; j++) for (let i = 0; i < span; i++) {
-    const k = ((oy + j) * S + ox + i) * 4, c = (((j * N) / span) | 0) * N + (((i * N) / span) | 0);
-    r[c * 4] += ref[k]; r[c * 4 + 1] += ref[k + 1]; r[c * 4 + 2] += ref[k + 2]; r[c * 4 + 3]++;
-  }
-  // Each square's correction: a factor for red, green and blue that leaves its lightness as it was.
-  const g = new Float64Array(N * N * 3).fill(1);
-  for (let c = 0; c < N * N; c++) {
-    if (t[c * 4 + 3] < 16 || !r[c * 4 + 3]) continue;
-    const pt = [0, 1, 2].map((q) => t[c * 4 + q] / t[c * 4 + 3]), pr = [0, 1, 2].map((q) => r[c * 4 + q] / r[c * 4 + 3]);
-    const lt = (pt[0] + pt[1] + pt[2]) / 3, lr = (pr[0] + pr[1] + pr[2]) / 3;
-    if (lt < 8) continue;
-    // (Snow against rock, or the like: towards grey.)
-    const aim = Math.abs(lt - lr) < 55 && lr > 4 ? pr.map((v) => (v / lr) * lt) : [lt, lt, lt];
-    // (Three quarters of the way there, and never by much: a nudge, not a repaint.)
-    for (let q = 0; q < 3; q++) g[c * 3 + q] = Math.max(0.82, Math.min(1.22, 1 + 0.75 * (aim[q] / Math.max(1, pt[q]) - 1)));
-  }
-  // Smoothed with the squares around (no square's own quirks), then blended across the tile.
-  const sm = new Float64Array(N * N * 3);
-  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) for (let q = 0; q < 3; q++) {
-    let sum = 0, n = 0;
-    for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) { const jj = j + b, ii = i + a; if (jj < 0 || ii < 0 || jj >= N || ii >= N) continue; sum += g[(jj * N + ii) * 3 + q]; n++; }
-    sm[(j * N + i) * 3 + q] = sum / n;
-  }
-  const at = (i: number, j: number, q: number) => sm[(Math.max(0, Math.min(N - 1, j)) * N + Math.max(0, Math.min(N - 1, i))) * 3 + q];
-  for (let j = 0; j < S; j++) {
-    const fy = ((j + 0.5) * N) / S - 0.5, j0 = Math.floor(fy), wy = fy - j0;
-    for (let i = 0; i < S; i++) {
-      const k = (j * S + i) * 4;
-      if (!px[k + 3]) continue;
-      const fx = ((i + 0.5) * N) / S - 0.5, i0 = Math.floor(fx), wx = fx - i0;
-      // (Near white, snow or cloud: less of it, or it would take on the colour of the rock beside it.)
-      const l = (px[k] + px[k + 1] + px[k + 2]) / 3, bright = Math.max(0, Math.min(1, (l - 175) / 70)), w = 1 - 0.65 * bright * bright * (3 - 2 * bright);
-      for (let q = 0; q < 3; q++) {
-        const f = (at(i0, j0, q) * (1 - wx) + at(i0 + 1, j0, q) * wx) * (1 - wy) + (at(i0, j0 + 1, q) * (1 - wx) + at(i0 + 1, j0 + 1, q) * wx) * wy;
-        px[k + q] = px[k + q] * (1 + (f - 1) * w);
-      }
-    }
-  }
-  ctx.putImageData(img, 0, 0);
-}
 
 // The pictures, asked for by this map as "sat3d://z/x/y": put together as on the flat map close up, Sentinel-2's
 // further out (see FAR; Esri's where that doesn't come).

@@ -159,6 +159,108 @@ const drawnBy = new Map<string, string>();
 export const SAT_CLOSE = CLOSE;
 export const esriTile = (z: number, x: number, y: number) => `${ESRI}/World_Imagery/MapServer/tile/${z}/${y}/${x}`;
 export const esriNames = (z: number, x: number, y: number) => `${ESRI}/Reference/World_Boundaries_and_Places/MapServer/tile/${z}/${y}/${x}`;
+/** The pictures further out (below zoom SAT_CLOSE), on the flat map and in 3D: EOX's Sentinel-2 cloudless of 2025 (free, no key), the whole world
+ *  from a year of cloud-free passes, in one even colour. Esri's there are pieced together from photos of different
+ *  seasons and light: a valley in one tint and the next in another (blue-green, olive, hazy, late snow), plain to see
+ *  in a tilted view and from afar. Sentinel's 10 m are too coarse closer in, where the countries' and Esri's sharper photos take
+ *  over, as before. (Its licence: free to use, not commercially, crediting it as below.) */
+export const FAR = (z: number, x: number, y: number) => `https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2025_3857/default/g/${z}/${y}/${x}.jpg`;
+export const FAR_CREDIT = '<a href="https://s2maps.eu" target="_blank">Sentinel-2 cloudless 2025</a> by EOX (modified Copernicus Sentinel data 2025, <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank">CC BY-NC-SA</a>)';
+
+// ---- The close-up photos' colours evened out against Sentinel-2's (FAR). Pieced together from photos of different
+// days, a valley can come out blue-green and the next one olive. Each close-up tile is compared, square by square
+// (a grid of up to 8 by 8), with Sentinel's picture of the same ground, and its colour cast in each square turned
+// towards Sentinel's there, and its lightness most of the way (detail and shade stay as photographed). Where the
+// photo is far lighter or darker than Sentinel's (snow in one, rock in the other), its lightness as it is and its
+// colour towards plain grey instead. The squares' corrections are smoothed and blended from one to the next across the tile: no edges inside
+// it, and the next tile, compared with the same Sentinel picture, meets it with much the same correction. ---------
+/** Sentinel's tiles at this zoom serve as the colours to match (its 10 m pixels: as fine as it comes). */
+const EVEN_Z = 13;
+/** Sentinel's tiles' pixels, the last few asked for (one serves 4 tiles at zoom 14, 16 at 15, and so on). */
+const farPixels = new Map<string, Promise<Uint8ClampedArray | null>>();
+function farAt(x: number, y: number) {
+  const key = `${x}/${y}`;
+  let got = farPixels.get(key);
+  if (got) { farPixels.delete(key); farPixels.set(key, got); return got; }
+  got = (async () => {
+    try {
+      const r = await fetch(FAR(EVEN_Z, x, y));
+      if (!r.ok) return null;
+      const bmp = await createImageBitmap(await r.blob()), c = new OffscreenCanvas(256, 256).getContext("2d")!;
+      c.drawImage(bmp, 0, 0, 256, 256);
+      return c.getImageData(0, 0, 256, 256).data;
+    } catch { return null; }
+  })();
+  farPixels.set(key, got);
+  if (farPixels.size > 64) farPixels.delete(farPixels.keys().next().value!);
+  return got;
+}
+/** The close-up tile drawn into `tile` (zoom `z`, at x, y), its colours evened out (see above). */
+export async function evenOut(tile: HTMLCanvasElement, z: number, x: number, y: number) {
+  const up = z - EVEN_Z;
+  if (up < 1 || up > 7) return;
+  const ref = await farAt(x >> up, y >> up);
+  if (!ref) return;
+  const S = 256, span = S >> up, ox = (x & ((1 << up) - 1)) * span, oy = (y & ((1 << up) - 1)) * span;
+  const N = Math.max(1, Math.min(8, span >> 1));
+  const ctx = tile.getContext("2d", { willReadFrequently: true })!, img = ctx.getImageData(0, 0, S, S), px = img.data;
+  // Each square's average colour, in the photo and in Sentinel's picture.
+  const t = new Float64Array(N * N * 4), r = new Float64Array(N * N * 4);
+  for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
+    const k = (j * S + i) * 4;
+    if (px[k + 3] < 200) continue;
+    const c = (((j * N) / S) | 0) * N + (((i * N) / S) | 0);
+    t[c * 4] += px[k]; t[c * 4 + 1] += px[k + 1]; t[c * 4 + 2] += px[k + 2]; t[c * 4 + 3]++;
+  }
+  for (let j = 0; j < span; j++) for (let i = 0; i < span; i++) {
+    const k = ((oy + j) * S + ox + i) * 4, c = (((j * N) / span) | 0) * N + (((i * N) / span) | 0);
+    r[c * 4] += ref[k]; r[c * 4 + 1] += ref[k + 1]; r[c * 4 + 2] += ref[k + 2]; r[c * 4 + 3]++;
+  }
+  // Each square's correction: a factor for red, green and blue that leaves its lightness as it was.
+  const g = new Float64Array(N * N * 3).fill(1);
+  for (let c = 0; c < N * N; c++) {
+    if (t[c * 4 + 3] < 16 || !r[c * 4 + 3]) continue;
+    const pt = [0, 1, 2].map((q) => t[c * 4 + q] / t[c * 4 + 3]), pr = [0, 1, 2].map((q) => r[c * 4 + q] / r[c * 4 + 3]);
+    const lt = (pt[0] + pt[1] + pt[2]) / 3, lr = (pr[0] + pr[1] + pr[2]) / 3;
+    if (lt < 8) continue;
+    // Towards Sentinel's colour there, and part of the way towards its lightness: where the close-up photos give way
+    // to Sentinel's further out, both then look alike, and the edge between them doesn't show. Snow against rock,
+    // or the like (far lighter or darker): its lightness as photographed, its colour towards grey.
+    // (The colour three quarters of the way, the lightness half of it, and neither by much: a nudge, not a repaint.
+    // Sentinel's colours are stronger: all the way, a forest comes out a bright green and rock pink.)
+    const odd = Math.abs(lt - lr) >= 70 || lr < 4;
+    const light = odd ? lt : Math.max(lt * 0.8, Math.min(lt * 1.08, lt + 0.5 * (lr - lt)));
+    const aim = odd ? [light, light, light] : pr.map((v) => (v / lr) * light);
+    for (let q = 0; q < 3; q++) {
+      const want = 1 + 0.75 * (aim[q] / Math.max(1, pt[q]) - 1), shade = light / lt;
+      g[c * 3 + q] = Math.max(0.82 * shade, Math.min(1.22 * shade, want));
+    }
+  }
+  // Smoothed with the squares around (no square's own quirks), then blended across the tile.
+  const sm = new Float64Array(N * N * 3);
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) for (let q = 0; q < 3; q++) {
+    let sum = 0, n = 0;
+    for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) { const jj = j + b, ii = i + a; if (jj < 0 || ii < 0 || jj >= N || ii >= N) continue; sum += g[(jj * N + ii) * 3 + q]; n++; }
+    sm[(j * N + i) * 3 + q] = sum / n;
+  }
+  const at = (i: number, j: number, q: number) => sm[(Math.max(0, Math.min(N - 1, j)) * N + Math.max(0, Math.min(N - 1, i))) * 3 + q];
+  for (let j = 0; j < S; j++) {
+    const fy = ((j + 0.5) * N) / S - 0.5, j0 = Math.floor(fy), wy = fy - j0;
+    for (let i = 0; i < S; i++) {
+      const k = (j * S + i) * 4;
+      if (!px[k + 3]) continue;
+      const fx = ((i + 0.5) * N) / S - 0.5, i0 = Math.floor(fx), wx = fx - i0;
+      // (Near white, snow or cloud: less of it, or it would take on the colour of the rock beside it.)
+      const l = (px[k] + px[k + 1] + px[k + 2]) / 3, bright = Math.max(0, Math.min(1, (l - 175) / 70)), w = 1 - 0.65 * bright * bright * (3 - 2 * bright);
+      for (let q = 0; q < 3; q++) {
+        const f = (at(i0, j0, q) * (1 - wx) + at(i0 + 1, j0, q) * wx) * (1 - wy) + (at(i0, j0 + 1, q) * (1 - wx) + at(i0 + 1, j0 + 1, q) * wx) * wy;
+        px[k + q] = px[k + q] * (1 + (f - 1) * w);
+      }
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
 /** Draws a close-up tile (zoom SAT_CLOSE and on) into `tile`; says whether there was any picture for it. Used by the
  *  flat map's layer and by the 3D view (satellite-3d.ts): the same pictures in both. */
 export async function closeTile(tile: HTMLCanvasElement, z: number, x: number, y: number): Promise<boolean> {
@@ -197,16 +299,34 @@ export async function closeTile(tile: HTMLCanvasElement, z: number, x: number, y
   if (drawnBy.size > 800) drawnBy.delete(drawnBy.keys().next().value!);
   return any;
 }
+/** Further out: Sentinel-2's pictures (FAR), Esri's where those don't come. */
+function farLayer(): L.GridLayer {
+  const Far = L.GridLayer.extend({
+    createTile(coords: L.Coords, done: L.DoneCallback) {
+      const img = document.createElement("img"), z = coords.z, n = 2 ** z, x = ((coords.x % n) + n) % n;
+      let again = false;
+      img.alt = "";
+      img.onload = () => done(undefined, img);
+      img.onerror = () => { if (again) return done(new Error("no picture here"), img); again = true; img.src = esriTile(z, x, coords.y); };
+      img.src = FAR(z, x, coords.y);
+      return img;
+    },
+  });
+  return new (Far as unknown as new (o: L.GridLayerOptions) => L.GridLayer)({ maxZoom: CLOSE - 1, zIndex: 1, attribution: FAR_CREDIT });
+}
 function closeLayer(): L.GridLayer {
   const Close = L.GridLayer.extend({
     createTile(coords: L.Coords, done: L.DoneCallback) {
       const tile = document.createElement("canvas");
       const z = coords.z, n = 2 ** z, x = ((coords.x % n) + n) % n;
-      closeTile(tile, z, x, coords.y).then((any) => done(any ? undefined : new Error("no picture here"), tile), (e) => done(e as Error, tile));
+      // (Its colours evened out against Sentinel's, see evenOut: as photographed if that can't be done.)
+      closeTile(tile, z, x, coords.y)
+        .then(async (any) => { if (any) await evenOut(tile, z, x, coords.y).catch(() => { /* as photographed */ }); done(any ? undefined : new Error("no picture here"), tile); }, (e) => done(e as Error, tile));
       return tile;
     },
   });
-  return new (Close as unknown as new (o: L.GridLayerOptions) => L.GridLayer)({ minZoom: CLOSE, maxNativeZoom: 22, maxZoom: 22, zIndex: 1, className: "sat-close" });
+  return new (Close as unknown as new (o: L.GridLayerOptions) => L.GridLayer)({ minZoom: CLOSE, maxNativeZoom: 22, maxZoom: 22, zIndex: 1, className: "sat-close",
+    attribution: 'Imagery &copy; <a href="https://www.esri.com" target="_blank">Esri</a>, Maxar, Earthstar Geographics' });
 }
 
 // ---- What's in the middle of the view: whose photos, or when Esri's picture was taken. --------------------------------
@@ -237,7 +357,7 @@ export function satelliteLayer(map: L.Map): L.Layer {
   drawnBy.clear();
   const close = closeLayer();
   const pictures = [
-    L.tileLayer(esri("World_Imagery"), { maxZoom: CLOSE - 1, zIndex: 1, attribution: 'Imagery &copy; <a href="https://www.esri.com" target="_blank">Esri</a>, Maxar, Earthstar Geographics' }),
+    farLayer(),
     close,
   ];
   // (Past where the names go the server sends empty tiles: the last ones are enlarged.) Left out on the blank map
@@ -307,6 +427,8 @@ export function satelliteLayer(map: L.Map): L.Layer {
       if (s === undefined) return say("");
       if (s) return say(`Aerial photos of ${s.country} · ${s.by}`);
     }
+    // (Further out: Sentinel's, one picture of the year.)
+    if (zoom < CLOSE) return say("Sentinel-2 · 2025 · 10 m per pixel");
     const mine = asking = new AbortController();
     try {
       const p = await esriPicture(map, mine.signal);
