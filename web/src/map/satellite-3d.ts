@@ -26,8 +26,15 @@ const KEY = "trip-planner-sat-3d";
 const HEIGHTS = "https://tiles.mapterhorn.com/{z}/{x}/{y}.webp";
 const HEIGHTS_CREDIT = 'heights: <a href="https://mapterhorn.com/attribution" target="_blank">Mapterhorn</a>';
 const PLACES_CREDIT = '<a href="https://openfreemap.org" target="_blank">OpenFreeMap</a> &copy; <a href="https://www.openmaptiles.org/" target="_blank">OpenMapTiles</a>, data &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a>';
+/** The pictures further out (below zoom SAT_CLOSE): EOX's Sentinel-2 cloudless of 2025 (free, no key), the whole world
+ *  from a year of cloud-free passes, in one even colour. Esri's there are pieced together from photos of different
+ *  seasons and light: a valley in one tint and the next in another (blue-green, olive, hazy, late snow), plain to see
+ *  in a tilted view. Sentinel's 10 m are too coarse closer in, where the countries' and Esri's sharper photos take
+ *  over, as before. (Its licence: free to use, not commercially, crediting it as below.) */
+const FAR = (z: number, x: number, y: number) => `https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2025_3857/default/g/${z}/${y}/${x}.jpg`;
+const FAR_CREDIT = '<a href="https://s2maps.eu" target="_blank">Sentinel-2 cloudless 2025</a> by EOX (modified Copernicus Sentinel data 2025, <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank">CC BY-NC-SA</a>)';
 const CREDITS = {
-  satellite: `Imagery &copy; <a href="https://www.esri.com" target="_blank">Esri</a>, Maxar, Earthstar Geographics, ${HEIGHTS_CREDIT}`,
+  satellite: `Imagery &copy; <a href="https://www.esri.com" target="_blank">Esri</a>, Maxar, Earthstar Geographics, ${FAR_CREDIT}, ${HEIGHTS_CREDIT}`,
   flat: `${PLACES_CREDIT}, ${HEIGHTS_CREDIT}`,
 };
 /** The flat map's own layer of place markers, off while a 3D view shows (poi-layer.ts). */
@@ -41,16 +48,109 @@ const NEEDLE = `<svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="tru
   + `<g class="sat3d-needle"><path d="M16 9.8 L20.4 21.2 L16 18.6 L11.6 21.2 Z" fill="currentColor"/></g></svg>`;
 const WAYS = ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"];
 
-// The pictures, asked for by this map as "sat3d://z/x/y": put together as on the flat map close up, Esri's further out.
+// ---- The close-up photos' colours evened out against Sentinel-2's (FAR). Pieced together from photos of different
+// days, a valley can come out blue-green and the next one olive. Each close-up tile is compared, square by square
+// (a grid of up to 8 by 8), with Sentinel's picture of the same ground, and its colour cast in each square turned
+// towards Sentinel's there: only the cast, not how light or dark it is (detail, shade and snow stay as photographed).
+// Where the photo is far lighter or darker than Sentinel's (snow in one, rock in the other), towards plain grey
+// instead. The squares' corrections are smoothed and blended from one to the next across the tile: no edges inside
+// it, and the next tile, compared with the same Sentinel picture, meets it with much the same correction. ---------
+/** Sentinel's tiles at this zoom serve as the colours to match (its 10 m pixels: as fine as it comes). */
+const EVEN_Z = 13;
+/** Sentinel's tiles' pixels, the last few asked for (one serves 4 tiles at zoom 14, 16 at 15, and so on). */
+const farPixels = new Map<string, Promise<Uint8ClampedArray | null>>();
+function farAt(x: number, y: number) {
+  const key = `${x}/${y}`;
+  let got = farPixels.get(key);
+  if (got) { farPixels.delete(key); farPixels.set(key, got); return got; }
+  got = (async () => {
+    try {
+      const r = await fetch(FAR(EVEN_Z, x, y));
+      if (!r.ok) return null;
+      const bmp = await createImageBitmap(await r.blob()), c = new OffscreenCanvas(256, 256).getContext("2d")!;
+      c.drawImage(bmp, 0, 0, 256, 256);
+      return c.getImageData(0, 0, 256, 256).data;
+    } catch { return null; }
+  })();
+  farPixels.set(key, got);
+  if (farPixels.size > 64) farPixels.delete(farPixels.keys().next().value!);
+  return got;
+}
+/** The close-up tile drawn into `tile` (zoom `z`, at x, y), its colours evened out (see above). */
+async function evenOut(tile: HTMLCanvasElement, z: number, x: number, y: number) {
+  const up = z - EVEN_Z;
+  if (up < 1 || up > 7) return;
+  const ref = await farAt(x >> up, y >> up);
+  if (!ref) return;
+  const S = 256, span = S >> up, ox = (x & ((1 << up) - 1)) * span, oy = (y & ((1 << up) - 1)) * span;
+  const N = Math.max(1, Math.min(8, span >> 1));
+  const ctx = tile.getContext("2d", { willReadFrequently: true })!, img = ctx.getImageData(0, 0, S, S), px = img.data;
+  // Each square's average colour, in the photo and in Sentinel's picture.
+  const t = new Float64Array(N * N * 4), r = new Float64Array(N * N * 4);
+  for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
+    const k = (j * S + i) * 4;
+    if (px[k + 3] < 200) continue;
+    const c = (((j * N) / S) | 0) * N + (((i * N) / S) | 0);
+    t[c * 4] += px[k]; t[c * 4 + 1] += px[k + 1]; t[c * 4 + 2] += px[k + 2]; t[c * 4 + 3]++;
+  }
+  for (let j = 0; j < span; j++) for (let i = 0; i < span; i++) {
+    const k = ((oy + j) * S + ox + i) * 4, c = (((j * N) / span) | 0) * N + (((i * N) / span) | 0);
+    r[c * 4] += ref[k]; r[c * 4 + 1] += ref[k + 1]; r[c * 4 + 2] += ref[k + 2]; r[c * 4 + 3]++;
+  }
+  // Each square's correction: a factor for red, green and blue that leaves its lightness as it was.
+  const g = new Float64Array(N * N * 3).fill(1);
+  for (let c = 0; c < N * N; c++) {
+    if (t[c * 4 + 3] < 16 || !r[c * 4 + 3]) continue;
+    const pt = [0, 1, 2].map((q) => t[c * 4 + q] / t[c * 4 + 3]), pr = [0, 1, 2].map((q) => r[c * 4 + q] / r[c * 4 + 3]);
+    const lt = (pt[0] + pt[1] + pt[2]) / 3, lr = (pr[0] + pr[1] + pr[2]) / 3;
+    if (lt < 8) continue;
+    // (Snow against rock, or the like: towards grey.)
+    const aim = Math.abs(lt - lr) < 55 && lr > 4 ? pr.map((v) => (v / lr) * lt) : [lt, lt, lt];
+    // (Three quarters of the way there, and never by much: a nudge, not a repaint.)
+    for (let q = 0; q < 3; q++) g[c * 3 + q] = Math.max(0.82, Math.min(1.22, 1 + 0.75 * (aim[q] / Math.max(1, pt[q]) - 1)));
+  }
+  // Smoothed with the squares around (no square's own quirks), then blended across the tile.
+  const sm = new Float64Array(N * N * 3);
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) for (let q = 0; q < 3; q++) {
+    let sum = 0, n = 0;
+    for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) { const jj = j + b, ii = i + a; if (jj < 0 || ii < 0 || jj >= N || ii >= N) continue; sum += g[(jj * N + ii) * 3 + q]; n++; }
+    sm[(j * N + i) * 3 + q] = sum / n;
+  }
+  const at = (i: number, j: number, q: number) => sm[(Math.max(0, Math.min(N - 1, j)) * N + Math.max(0, Math.min(N - 1, i))) * 3 + q];
+  for (let j = 0; j < S; j++) {
+    const fy = ((j + 0.5) * N) / S - 0.5, j0 = Math.floor(fy), wy = fy - j0;
+    for (let i = 0; i < S; i++) {
+      const k = (j * S + i) * 4;
+      if (!px[k + 3]) continue;
+      const fx = ((i + 0.5) * N) / S - 0.5, i0 = Math.floor(fx), wx = fx - i0;
+      // (Near white, snow or cloud: less of it, or it would take on the colour of the rock beside it.)
+      const l = (px[k] + px[k + 1] + px[k + 2]) / 3, bright = Math.max(0, Math.min(1, (l - 175) / 70)), w = 1 - 0.65 * bright * bright * (3 - 2 * bright);
+      for (let q = 0; q < 3; q++) {
+        const f = (at(i0, j0, q) * (1 - wx) + at(i0 + 1, j0, q) * wx) * (1 - wy) + (at(i0, j0 + 1, q) * (1 - wx) + at(i0 + 1, j0 + 1, q) * wx) * wy;
+        px[k + q] = px[k + q] * (1 + (f - 1) * w);
+      }
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+// The pictures, asked for by this map as "sat3d://z/x/y": put together as on the flat map close up, Sentinel-2's
+// further out (see FAR; Esri's where that doesn't come).
 let protocol = false;
 function addPictures() {
   if (protocol) return;
   protocol = true;
   addProtocol("sat3d", async (req) => {
     const [z, x, y] = req.url.slice("sat3d://".length).split("/").map(Number);
-    if (z < SAT_CLOSE) { const r = await fetch(esriTile(z, x, y)); if (!r.ok) throw new Error("no picture here"); return { data: await r.arrayBuffer() }; }
+    if (z < SAT_CLOSE) {
+      for (const url of [FAR(z, x, y), esriTile(z, x, y)]) {
+        try { const r = await fetch(url); if (r.ok) return { data: await r.arrayBuffer() }; } catch { /* the next one */ }
+      }
+      throw new Error("no picture here");
+    }
     const tile = document.createElement("canvas");
     if (!(await closeTile(tile, z, x, y))) throw new Error("no picture here");
+    try { await evenOut(tile, z, x, y); } catch { /* as photographed */ }
     // (As drawn: not packed as a JPEG for the map to unpack again.)
     return { data: await createImageBitmap(tile) };
   });
@@ -59,7 +159,10 @@ function addPictures() {
 /** What this file puts on either map: the land's heights, and what's copied from the flat map (shapes, lines, dots). */
 const OURS = {
   sources: {
-    heights: { type: "raster-dem", tiles: [HEIGHTS], encoding: "terrarium", tileSize: 512, maxzoom: 16 },
+    // (Its 512-pixel tiles taken as 256: one level finer. The map shapes the land from heights a level coarser than
+    // the pictures it lays on it, and in squares twice as large: taken as they are, the land would be two levels
+    // coarser than the view, its finer shapes coming and going with small moves of the camera.)
+    heights: { type: "raster-dem", tiles: [HEIGHTS], encoding: "terrarium", tileSize: 256, maxzoom: 16 },
     fills: { type: "geojson", data: { type: "FeatureCollection", features: [] } },
     lines: { type: "geojson", data: { type: "FeatureCollection", features: [] } },
     dots: { type: "geojson", data: { type: "FeatureCollection", features: [] } },
@@ -94,7 +197,18 @@ const RELIEF = {
  *  and marker is given its height, at each frame, which is several times the work. (The satellite pictures are one
  *  layer.) */
 const TERRAIN = { source: "heights", exaggeration: 1 };
-const SKY = { "sky-color": "#7fb2e6", "horizon-color": "#dbe8f4", "fog-color": "#dbe8f4", "sky-horizon-blend": 0.6, "horizon-fog-blend": 0.7, "fog-ground-blend": 0.5 };
+/** How the detail falls off away from the camera in a tilted view (the land's shape, the pictures, the drawing): at
+ *  most this many levels of detail on screen at once (the map's own: 9.3), and up to this many times the tiles it
+ *  loads looking straight down (its own: 3). Fine shapes and sharp pictures further off, for some more tiles. */
+const DETAIL = { levels: 7, tiles: 4 };
+/** A second press of the left button this soon after the first (ms), on the same place: a double click, held to
+ *  turn around the spot. A click waits as long before it picks anything. */
+const DOUBLE = 350;
+/** The sky, and the haze over the land far off, as in a globe app: a deep blue sky paling towards the horizon, and
+ *  a bluish haze that thickens with distance (the fog starts close, 15 % of the way from the point looked at to the
+ *  horizon, but MapLibre's is faint until well out): what's near stays clear, ridges further off turn blue, the far
+ *  land fades into a pale band, and the edge where the map stops drawing doesn't show. */
+const SKY = { "sky-color": "#3f6dc4", "horizon-color": "#dce7f5", "fog-color": "#c9d9ee", "sky-horizon-blend": 0.5, "horizon-fog-blend": 0.5, "fog-ground-blend": 0.15 };
 /** (Over the flat map in the dark theme.) */
 const NIGHT = { ...SKY, "sky-color": "#0c1622", "horizon-color": "#243140", "fog-color": "#243140" };
 /** The satellite pictures. */
@@ -281,8 +395,14 @@ function open3d(lmap: L.Map, kind: Base3d, moved: () => void, turned: (bearing: 
   const c0 = lmap.getCenter();
   const gl = new GlMap({
     container: box, ...(kind === "satellite" ? { style: STYLE as never } : {}), center: [c0.lng, c0.lat], zoom: Math.max(0, lmap.getZoom() - 1), pitch: 0,
-    // (Not tilted all the way to the horizon, and tiles shown as they come, not faded in: both cost a lot here.)
-    maxPitch: 72, maxZoom: 21, attributionControl: false, fadeDuration: 0,
+    // (Tilted as far as level, looking out at the horizon from close over the ground, as in a globe app: the detail
+    // falling off with distance, DETAIL, keeps the tiles that takes in bounds. Tiles shown as they come, not faded in:
+    // that costs a lot here.)
+    // (The zoom as close as the map allows: looking out level from close over the ground, the camera looks at a
+    // point a short way ahead, and a zoom capped short of that puts the camera back from where it's meant to be.)
+    maxPitch: 90, maxZoom: 24, attributionControl: false, fadeDuration: 0,
+    // (Tiles asked for go on loading while zooming: dropped, the view would be left to fill in after every zoom.)
+    cancelPendingTileRequestsWhileZooming: false,
     // (How high the point looked at lies is set here, not by the map: see `ground`.)
     centerClampedToGround: false,
     // Turned by dragging sideways, the same way wherever the pointer is. (The map's own way turns it like a disc
@@ -295,6 +415,21 @@ function open3d(lmap: L.Map, kind: Base3d, moved: () => void, turned: (bearing: 
   if (kind === "flat") gl.setStyle(FLAT_STYLE, { diff: false, transformStyle: withOurs as never });
   // (A tile or a letter that doesn't come: nothing to say, the map without it.)
   gl.on("error", () => { /* quiet */ });
+  // Each source's detail away from the camera (see DETAIL), once it's on the map: also those put on it later, and
+  // after the drawing is asked for anew.
+  const detailed = new WeakSet<object>();
+  gl.on("sourcedata", (e) => {
+    const id = (e as { sourceId?: string }).sourceId, source = id ? gl.getSource(id) : undefined;
+    if (!id || !source || detailed.has(source)) return;
+    detailed.add(source);
+    try { gl.setSourceTileLodParams(DETAIL.levels, DETAIL.tiles, id); } catch { /* gone again */ }
+    // Tiles kept once out of view, for when it looks back there: the map keeps about five views' worth (as if
+    // looking straight down), fewer than one turn around a mountain in a tilted view passes, so they were dropped and
+    // loaded again at every turn. For the pictures and the drawing, fifteen. (Not for the heights: four times as
+    // heavy, and the views' worth it keeps of those lasts.)
+    const manager = (gl.style as unknown as { tileManagers?: Record<string, { _maxTileCacheZoomLevels?: number | null }> }).tileManagers?.[id];
+    if (manager && "_maxTileCacheZoomLevels" in manager && (source as { type?: string }).type !== "raster-dem") manager._maxTileCacheZoomLevels = 15;
+  });
   // (For looking into it from the browser's console, and for the tests.)
   Object.assign(box, { gl });
   lmap.attributionControl?.addAttribution(CREDIT);
@@ -315,7 +450,7 @@ function open3d(lmap: L.Map, kind: Base3d, moved: () => void, turned: (bearing: 
   // (nothing to see; turning and zooming then go around what's in the middle); after being sent somewhere (switched
   // on, a day picked), the point stays and takes the land's height once that has loaded (so the place is as large as
   // on the flat map). In between, while dragging or zooming, it's left alone. -----------------------------------------
-  let snap = true, grounding = false, loaded = false, groundTimer: number | undefined;
+  let snap = true, grounding = false, loaded = false, orbiting = false, held = false, groundTimer: number | undefined;
   const heightAt = (at: LngLat) => gl.terrain?.getElevationForLngLatZoom(at, gl.transform.tileZoom) || 0;
   /** The heights in view have loaded (or the land lies flat: Elevation is off). */
   const heightsHere = () => loaded && (!gl.terrain || (!!gl.getSource("heights") && gl.isSourceLoaded("heights")));
@@ -343,8 +478,11 @@ function open3d(lmap: L.Map, kind: Base3d, moved: () => void, turned: (bearing: 
     const at = (s: number) => new MercatorCoordinate(cam.x + (to.x - cam.x) * s, cam.y + (to.y - cam.y) * s, cam.z! + (to.z! - cam.z!) * s);
     // (How far over the ground the line is there. The sea's floor isn't ground.)
     const over = (s: number) => { const p = at(s); return p.toAltitude() - Math.max(-450, heightAt(p.toLngLat())); };
-    let a = 0.02;
-    if (over(a) <= 0) return "under";
+    // (Under the land: the camera itself lower than the land beneath it. Not tried a bit of the way along: looking
+    // out level from close over the ground, that's far ahead, and the land there may well be higher.)
+    if (tr.getCameraAltitude() < heightAt(tr.getCameraLngLat()) - 1) return "under";
+    let a = 1e-4;
+    if (over(a) <= 0) return { s: a, at: at(a) };
     for (let b = a * 1.05; b < 2000; a = b, b *= 1.05) {
       if (over(b) > 0) continue;
       for (let i = 0; i < 16; i++) { const m = (a + b) / 2; if (over(m) > 0) a = m; else b = m; }
@@ -352,8 +490,14 @@ function open3d(lmap: L.Map, kind: Base3d, moved: () => void, turned: (bearing: 
     }
     return null;
   };
+  // (After a move by hand, with the heights there are: not waited for until all of them in view have come, which
+  // left the point hanging where the view came from for as long, and the zoom stopping short of the ground. Coarser
+  // ones are there at once; it's put again as the finer ones come, see the "sourcedata" below. Sent somewhere, the
+  // place is to be as large as on the flat map: then the heights there are waited for.)
   const ground = () => {
-    if (gone || gliding || grounding || !heightsHere()) return;
+    // (Nor while the land is held by a button or a finger: the map lets go of a drag when the view is put anew, also
+    // of one pressed and not moved yet.)
+    if (gone || gliding || grounding || orbiting || held || !loaded || (snap && !heightsHere())) return;
     grounding = true;
     try {
       if (snap) {
@@ -402,6 +546,247 @@ function open3d(lmap: L.Map, kind: Base3d, moved: () => void, turned: (bearing: 
   const byHand = (e: unknown) => { if ((e as { originalEvent?: unknown }).originalEvent) { tilted = true; glide++; gliding = false; } };
   gl.on("pitchstart", byHand);
   gl.on("rotatestart", byHand);
+
+  // ---- The mouse as in a globe app, everything around the spot pointed at, never the middle of the view. The
+  // middle button held on the land (or Ctrl with the left): turns around that spot sideways and tilts up and down.
+  // The right button held: up and down zooms towards the spot and away, sideways turns around it (no tilting). The
+  // wheel: zooms towards the spot under the pointer. A ring marks the spot while a button is held. (The left button
+  // drags the land, as the map does it.) The camera is moved as if on a rod from the spot: the spot stays where it
+  // is on the screen. -----------------------------------------------------------------------------------------------
+  gl.dragRotate.disable();
+  gl.scrollZoom.disable();
+  // (A double click is a second press held to turn around the spot, below: not the map's zoom in.)
+  gl.doubleClickZoom.disable();
+  const ring = document.createElement("div");
+  ring.className = "sat3d-pivot";
+  ring.hidden = true;
+  box.append(ring);
+  /** What the camera moves around; `sky`: pressed on the sky, so around the camera itself (it looks around). */
+  type Spot = { pivot: MercatorCoordinate; at: LngLat; sky?: boolean };
+  let orbit: (Spot & { x: number; y: number; zoom: boolean }) | null = null;
+  const showRing = () => { if (!orbit || orbit.sky) return; const p = gl.project(orbit.at); ring.style.transform = `translate(${p.x}px, ${p.y}px)`; };
+  /** The spot on the land at a point of the view (pixels from its top left); null over the sky. Roughly where the
+   *  map has drawn the land there (what's in front, in front: a mountain before the camera hides what's behind it),
+   *  then exactly: followed along the line from the camera through that point to where it meets the land, from the
+   *  heights themselves, in small steps around there. (The map's own answer comes from a coarse picture of the view:
+   *  off by enough to make the spot creep away under the pointer while zooming in on it.) */
+  const spotAt = (x: number, y: number): Spot | null => {
+    const tr = gl.transform as unknown as { screenPointToMercatorCoordinateAtZ(p: { x: number; y: number }): MercatorCoordinate; getCameraLngLat(): LngLat; getCameraAltitude(): number };
+    const cam = MercatorCoordinate.fromLngLat(tr.getCameraLngLat(), tr.getCameraAltitude());
+    const found = (c: MercatorCoordinate) => { const at = c.toLngLat(); return { pivot: MercatorCoordinate.fromLngLat(at, gl.terrain ? heightAt(at) : 0), at }; };
+    // (Where that line meets the level of the point looked at, which is where the map's own sums put their level.)
+    const sea = tr.screenPointToMercatorCoordinateAtZ({ x, y });
+    const level = MercatorCoordinate.fromLngLat(gl.getCenter(), gl.getCenterElevation()).z!;
+    const ahead = Number.isFinite(sea.x) && cam.z! > level;
+    if (!gl.terrain) return ahead ? found(sea) : null;
+    // The land as drawn there: none (the sky), or roughly where. (Asked of the land itself: the map's own answer, for
+    // a point with no land drawn, is where the line meets the level of the point looked at, which can lie in the sky
+    // when that point is higher than the camera.)
+    const onLand = (gl.terrain as unknown as { pointCoordinate(p: { x: number; y: number }): MercatorCoordinate | null }).pointCoordinate({ x, y });
+    const hit = !!onLand && Number.isFinite(onLand.x), drawn = hit ? new MercatorCoordinate(onLand!.x, onLand!.y, 0).toLngLat() : gl.getCenter();
+    if (!ahead) return hit ? found(MercatorCoordinate.fromLngLat(drawn, heightAt(drawn))) : null;
+    const along = (s: number) => new MercatorCoordinate(cam.x + (sea.x - cam.x) * s, cam.y + (sea.y - cam.y) * s, cam.z! + (level - cam.z!) * s);
+    // (How far over the land the line is there; the sea's floor isn't land.)
+    const over = (s: number) => { const c = along(s); return c.toAltitude() - Math.max(-450, heightAt(c.toLngLat())); };
+    /** The first place from `from` to `to` where the line is no longer over the land, in steps of `step`. */
+    const first = (from: number, to: number, step: (s: number) => number) => {
+      let a = from;
+      if (over(a) <= 0) return null;
+      for (let b = a + step(a); b <= to; a = b, b += step(b)) {
+        if (over(b) > 0) continue;
+        for (let i = 0; i < 24; i++) { const m = (a + b) / 2; if (over(m) > 0) a = m; else b = m; }
+        return along(b);
+      }
+      return null;
+    };
+    if (!hit) return null;
+    {
+      // How far along the line the drawn spot is, and the line met close around there.
+      const d = MercatorCoordinate.fromLngLat(drawn, heightAt(drawn)), v = [sea.x - cam.x, sea.y - cam.y, level - cam.z!];
+      const sd = ((d.x - cam.x) * v[0] + (d.y - cam.y) * v[1] + (d.z! - cam.z!) * v[2]) / (v[0] ** 2 + v[1] ** 2 + v[2] ** 2);
+      const near = sd > 0 ? first(Math.max(1e-4, sd * 0.85), sd * 1.25, () => sd * 0.004) : null;
+      return found(near ?? d);
+    }
+  };
+  /** `v` turned by `angle` (radians) around the line through 0 along `axis` (of length 1). */
+  const turnAround = (v: number[], axis: number[], angle: number) => {
+    const c = Math.cos(angle), s = Math.sin(angle), d = axis[0] * v[0] + axis[1] * v[1] + axis[2] * v[2];
+    const cross = [axis[1] * v[2] - axis[2] * v[1], axis[2] * v[0] - axis[0] * v[2], axis[0] * v[1] - axis[1] * v[0]];
+    return v.map((x, i) => x * c + cross[i] * s + axis[i] * d * (1 - c));
+  };
+  /** The camera moved around a spot: turned by `turn` degrees around the upright through it, tilted by `tilt`
+   *  degrees around the level line through it, and `scale` times as far from it. */
+  const swing = (spot: Spot, turn: number, tilt: number, scale: number) => {
+    const tr = gl.transform, b = gl.getBearing(), p = gl.getPitch(), P = spot.pivot;
+    const cam = MercatorCoordinate.fromLngLat(tr.getCameraLngLat(), tr.getCameraAltitude());
+    // (Not past straight down or the steepest it allows.)
+    tilt = Math.max(0, Math.min(gl.getMaxPitch(), p + tilt)) - p;
+    const place = (tilt: number) => {
+      let v = [cam.x - P.x, cam.y - P.y, cam.z! - P.z!];
+      v = turnAround(v, [0, 0, 1], (turn * Math.PI) / 180);
+      const nb = ((b + turn) * Math.PI) / 180;
+      v = turnAround(v, [Math.cos(nb), Math.sin(nb), 0], (-tilt * Math.PI) / 180);
+      // (Not closer than 20 m to the spot, nor further than 3000 km. Around the camera itself: where it is.)
+      const len = Math.hypot(v[0], v[1], v[2]), m = P.meterInMercatorCoordinateUnits();
+      const k = spot.sky || !len ? 1 : Math.max(20 * m, Math.min(3e6 * m, len * scale)) / len;
+      const to = new MercatorCoordinate(P.x + v[0] * k, P.y + v[1] * k, P.z! + v[2] * k);
+      return { at: to.toLngLat(), alt: to.toAltitude() };
+    };
+    let to = place(tilt), pitch = p + tilt;
+    // (Not down into the land, closer than 2 m over it: then only turned and zoomed, or not at all. Along it, or up
+    // from it, is fine, however close.)
+    const into = (t: { at: LngLat; alt: number }) => gl.terrain && t.alt < heightAt(t.at) + 2 && t.alt < tr.getCameraAltitude() - 0.01;
+    if (tilt && into(to)) { to = place(0); pitch = p; }
+    if (into(to)) return;
+    // The camera there, looking the new way: by the map's own sums, which find the point looked at where the line of
+    // sight meets the height of the one looked at now. Looking out level, or from little over that height, it isn't
+    // met (or far off), and the camera would land somewhere else: then the camera looks at a point straight ahead,
+    // as far off as the point looked at is now.
+    let { center, zoom, elevation } = gl.calculateCameraOptionsFromCameraLngLatAltRotation(to.at, to.alt, b + turn, pitch);
+    if (pitch >= 80 || to.alt < gl.getCenterElevation() + 10) {
+      const here = MercatorCoordinate.fromLngLat(to.at, to.alt), was = MercatorCoordinate.fromLngLat(gl.getCenter(), gl.getCenterElevation());
+      const far = Math.max(200 * P.meterInMercatorCoordinateUnits(), Math.hypot(was.x - cam.x, was.y - cam.y, was.z! - cam.z!));
+      const nb = ((b + turn) * Math.PI) / 180, np = (Math.min(89.9, pitch) * Math.PI) / 180;
+      const ahead = new MercatorCoordinate(here.x + Math.sin(np) * Math.sin(nb) * far, here.y - Math.sin(np) * Math.cos(nb) * far, here.z! - Math.cos(np) * far);
+      ({ center, zoom, elevation } = gl.calculateCameraOptionsFromTo(to.at, to.alt, ahead.toLngLat(), ahead.toAltitude()));
+    }
+    // (Without its roll, given as "none" when not asked for: the map trips over that.)
+    const c = LngLat.convert(center!);
+    jump({ center: [c.lng, c.lat], zoom, elevation, bearing: b + turn, pitch });
+  };
+  // The camera eases towards where the mouse sends it, as in a globe app, and comes to rest softly: what's asked for
+  // is gathered, and at each frame a part of what's left of it is done.
+  const ask = { turn: 0, tilt: 0, zoom: 0 };
+  let askSpot: Spot | null = null, easeFrame = 0, easeAt = 0;
+  const ease = (now: number) => {
+    easeFrame = 0;
+    if (gone || !askSpot) return;
+    const dt = Math.min(64, easeAt ? now - easeAt : 16);
+    easeAt = now;
+    // (About 90 ms to do most of it.)
+    const f = 1 - Math.exp(-dt / 90), turn = ask.turn * f, tilt = ask.tilt * f, zoom = ask.zoom * f;
+    ask.turn -= turn; ask.tilt -= tilt; ask.zoom -= zoom;
+    swing(askSpot, turn, tilt, Math.exp(zoom));
+    showRing();
+    if (Math.abs(ask.turn) > 0.01 || Math.abs(ask.tilt) > 0.01 || Math.abs(ask.zoom) > 0.0005) { easeFrame = requestAnimationFrame(ease); return; }
+    ask.turn = ask.tilt = ask.zoom = 0;
+    easeAt = 0;
+    askSpot = null;
+    if (!orbit) { orbiting = false; groundSoon(); }
+  };
+  /** Turned, tilted and zoomed (as the log of how many times as far) around a spot, eased in. */
+  const move = (spot: Spot, turn: number, tilt: number, zoom: number) => {
+    askSpot = spot;
+    ask.turn += turn; ask.tilt += tilt; ask.zoom += zoom;
+    orbiting = true;
+    easeFrame ||= requestAnimationFrame(ease);
+  };
+  /** What's left of an eased move dropped: the land is taken hold of otherwise (dragged, touched). */
+  const stopEase = () => {
+    if (!easeFrame) return;
+    cancelAnimationFrame(easeFrame);
+    easeFrame = 0; easeAt = 0; askSpot = null;
+    ask.turn = ask.tilt = ask.zoom = 0;
+    if (!orbit) orbiting = false;
+  };
+  const endOrbit = () => {
+    if (!orbit) return;
+    orbit = null;
+    ring.hidden = true;
+    box.classList.remove("orbiting");
+    window.removeEventListener("mousemove", onOrbitMove);
+    window.removeEventListener("mouseup", endOrbit);
+    window.removeEventListener("blur", endOrbit);
+    // (The click the browser tells of when the button is let go, just after: not one.)
+    noClickUntil = performance.now() + 300;
+    // (Once it has come to rest: the point looked at onto the land in the middle again, see `ground`.)
+    if (!easeFrame) { orbiting = false; groundSoon(); }
+  };
+  const onOrbitMove = (e: MouseEvent) => {
+    if (!orbit) return;
+    const dx = e.clientX - orbit.x, dy = e.clientY - orbit.y;
+    orbit.x = e.clientX; orbit.y = e.clientY;
+    if (!dx && !dy) return;
+    // (Right button: down brings the spot closer, as pulling it towards you.)
+    if (orbit.zoom) move(orbit, dx * 0.5, 0, -dy * 0.008);
+    else move(orbit, dx * 0.5, -dy * 0.4, 0);
+  };
+  /** Taken over by hand: a tilt or a turn under way stops; the point looked at onto the land first, so the camera
+   *  can be placed by it. */
+  const takeOver = () => { tilted = true; glide++; gliding = false; if (!orbiting) ground(); session.userMoved = true; };
+  // (The left button's last press, for a second one quickly on the same place; a click waiting to see whether one
+  // comes, see the click below.)
+  let pressed = { t: 0, x: 0, y: 0 }, clickWait: number | undefined, noClickUntil = 0;
+  // (Before the map hears of it: its own dragging doesn't start.)
+  box.addEventListener("mousedown", (e) => {
+    const r0 = gl.getCanvas().getBoundingClientRect();
+    let zoom = e.button === 2, turn = e.button === 1 || (e.button === 0 && e.ctrlKey);
+    if (e.button === 0 && !turn && revealed && !gone) {
+      const now = performance.now(), again = now - pressed.t < DOUBLE && Math.hypot(e.clientX - pressed.x, e.clientY - pressed.y) < 8;
+      pressed = again ? { t: 0, x: 0, y: 0 } : { t: now, x: e.clientX, y: e.clientY };
+      // (A double click: the first click's place isn't picked after all.)
+      // (Nor the click the browser tells of when the second press is let go: see `endOrbit`.)
+      if (again) { turn = true; clearTimeout(clickWait); noClickUntil = Infinity; }
+      // (Only the land is dragged: on the sky the left button does nothing.)
+      else if (!spotAt(e.clientX - r0.left, e.clientY - r0.top)) { e.stopPropagation(); e.preventDefault(); stopEase(); return; }
+    }
+    // (The left button drags the land, as the map does it: a zoom still easing in stops, or it holds the land still.)
+    if (!zoom && !turn) { stopEase(); return; }
+    if (orbit || gone || !revealed) return;
+    e.stopPropagation();
+    // (Also: no scrolling by the middle button.)
+    e.preventDefault();
+    const r = gl.getCanvas().getBoundingClientRect();
+    takeOver();
+    // The spot pressed on; over the sky none (no ring in the air): the camera turns where it is.
+    const camAt = gl.transform.getCameraLngLat();
+    const spot = spotAt(e.clientX - r.left, e.clientY - r.top) ?? { pivot: MercatorCoordinate.fromLngLat(camAt, gl.transform.getCameraAltitude()), at: camAt, sky: true };
+    orbiting = true;
+    orbit = { ...spot, x: e.clientX, y: e.clientY, zoom };
+    box.classList.add("orbiting");
+    ring.hidden = !!spot.sky;
+    showRing();
+    window.addEventListener("mousemove", onOrbitMove);
+    window.addEventListener("mouseup", endOrbit);
+    window.addEventListener("blur", endOrbit);
+  }, { capture: true });
+  // (No browser menu over the map, and no opening of a link by the middle button: they move it.)
+  box.addEventListener("contextmenu", (e) => e.preventDefault());
+  box.addEventListener("auxclick", (e) => e.preventDefault());
+  // The wheel: the camera towards the spot under the pointer, or away; over the sky, nothing. With a button held,
+  // towards the spot held. (One spot for as long as the wheel turns with the pointer still:
+  // picked anew at each step, the small errors of each pick would add up.)
+  let wheelSpot: (Spot & { x: number; y: number; t: number }) | null = null;
+  box.addEventListener("wheel", (e) => {
+    if (gone || !revealed) return;
+    e.preventDefault();
+    // (In lines, as Firefox tells it, or pages: in pixels.)
+    const by = Math.max(-600, Math.min(600, e.deltaY * (e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1)));
+    if (orbit) { if (!orbit.sky) move(orbit, 0, 0, by * 0.0025); return; }
+    const r = gl.getCanvas().getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, now = performance.now();
+    if (!wheelSpot || now - wheelSpot.t > 400 || Math.hypot(wheelSpot.x - x, wheelSpot.y - y) > 4) {
+      const spot = spotAt(x, y);
+      if (!spot) return;
+      wheelSpot = { ...spot, x, y, t: now };
+    }
+    takeOver();
+    wheelSpot.t = now;
+    move(wheelSpot, 0, 0, by * 0.0025);
+  }, { passive: false });
+  offs.push(endOrbit);
+  offs.push(() => cancelAnimationFrame(easeFrame));
+  box.addEventListener("touchstart", stopEase, { capture: true, passive: true });
+  // (Held: see `ground`. Let go: the point looked at onto the land again, once at rest.)
+  const hold = () => { held = true; };
+  const letGo = () => { if (!held) return; held = false; groundSoon(); };
+  box.addEventListener("mousedown", hold, { capture: true });
+  box.addEventListener("touchstart", hold, { capture: true, passive: true });
+  window.addEventListener("mouseup", letGo);
+  window.addEventListener("touchend", letGo);
+  window.addEventListener("blur", letGo);
+  offs.push(() => { window.removeEventListener("mouseup", letGo); window.removeEventListener("touchend", letGo); window.removeEventListener("blur", letGo); });
+  // (Also for the tests: which spot the mouse would turn around.)
+  Object.assign(box, { spotAt });
 
   /** Shown, in place of the flat map: once it shows what that one does (the pictures drawn, the point looked at as
    *  high as the land there, so everything is as large as it was), or after a few seconds of waiting for that. Then it
@@ -740,17 +1125,28 @@ function open3d(lmap: L.Map, kind: Base3d, moved: () => void, turned: (bearing: 
   });
   gl.on("mouseleave", "bands", () => { gl.getCanvas().style.cursor = ""; hideTip(); });
   // A click: on a dot, that dot's; anywhere else, the flat map's own click there (add this spot, or pick it).
+  // (Done a moment later, once it's clear it isn't the first of a double click, which turns the view instead; the
+  // second click of one does nothing.)
   gl.on("click", (e) => {
+    clearTimeout(clickWait);
+    if ((e.originalEvent as MouseEvent).detail >= 2 || performance.now() < noClickUntil) return;
     const at = L.latLng(e.lngLat.lat, e.lngLat.lng);
     const f = dotAt(e.point), of = f && byId.get(f.properties.id as number);
-    if (of) return clicked(of, (of as L.CircleMarker).getLatLng(), e.originalEvent);
-    const line = lineAt(e.point);
-    if (line && line.listens("click")) return clicked(line, at, e.originalEvent);
-    // (No spot on the screen given: the flat map's own places aren't under the pointer here.)
-    sync();
-    // (On a place's marker or name: that very place.)
-    lmap.fire("click", { latlng: at, originalEvent: e.originalEvent, poi: poiAt(e.point) || undefined });
+    const line = of ? undefined : lineAt(e.point);
+    // (On a place's marker or name: that very place. On the sky, nothing: where the map puts such a click is on no
+    // land at all, often far off, and the flat map would add or pick a place there.)
+    const poi = of || line ? null : poiAt(e.point);
+    if (!of && !(line && line.listens("click")) && !poi && !spotAt(e.point.x, e.point.y)) return;
+    clickWait = window.setTimeout(() => {
+      if (gone) return;
+      if (of) return clicked(of, (of as L.CircleMarker).getLatLng(), e.originalEvent);
+      if (line && line.listens("click")) return clicked(line, at, e.originalEvent);
+      // (No spot on the screen given: the flat map's own places aren't under the pointer here.)
+      sync();
+      lmap.fire("click", { latlng: at, originalEvent: e.originalEvent, poi: poi || undefined });
+    }, DOUBLE);
   });
+  offs.push(() => clearTimeout(clickWait));
 
   // ---- The flat map's popups, shown here: what's in them is moved over as it is (its buttons already work). -----------
   let pop: Popup | null = null, closing = false;

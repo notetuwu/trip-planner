@@ -1,6 +1,6 @@
 {
   "name": "local-trip-planner",
-  "version": "3.50.0",
+  "version": "3.50.1",
   "private": true,
   "description": "Free, open-source AI travel planner that runs on your computer: day-by-day itineraries on a live map, route planning, shared costs and an offline phone copy. Works with Claude, local models (Ollama, LM Studio), Gemini and GPT.",
   "keywords": [

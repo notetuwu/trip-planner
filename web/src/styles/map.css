@@ -903,6 +903,9 @@
 .sat3d-btn, .sat3d-compass { width: 38px; height: 38px; padding: 0; display: grid; place-items: center; border: 1px solid var(--line); background: var(--panel); color: var(--ink); font: inherit; font-size: 12.5px; font-weight: 700; cursor: pointer; box-shadow: var(--shadow); }
 .sat3d-btn { border-radius: 10px; }
 .sat3d-compass { border-radius: 50%; }
+/* The spot the 3D view turns around while the right mouse button is held (satellite-3d.ts): a ring, as in a globe app. */
+.sat3d-pivot { position: absolute; left: -12px; top: -12px; width: 24px; height: 24px; box-sizing: border-box; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 0 0 1px rgba(0,0,0,.35), inset 0 0 0 1px rgba(0,0,0,.35); pointer-events: none; z-index: 3; }
+.sat3d-view.orbiting, .sat3d-view.orbiting canvas { cursor: move !important; }
 .sat3d-compass svg { display: block; }
 .sat3d-needle { transform-origin: 16px 16px; }
 .sat3d-btn:disabled { opacity: .6; cursor: default; }
