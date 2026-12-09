@@ -10,6 +10,7 @@
 // Your files: Sync (the folders), Photos (where they can come from, the Google API key), Accounts (Google, Dropbox).
 // About: Updates and Credits.
 import qrcode from "qrcode-generator";
+import { thinkingChanged } from "../trip/thinking-menu";
 import type { CloudProvider, GpuInfo, KeyStatus, ModelsResponse } from "../../../shared/types";
 import { $, $$, api, esc, toast } from "../core/dom";
 import { ext, icon } from "../core/icons";
@@ -685,8 +686,8 @@ function localPlanHtml() {
   return `<div class="set-card">
       <div class="set-row"><div><b>How they plan</b><div class="hint">In one go: the whole trip in one big request. Step by step: first an outline (which day goes where, with which of your places), then research for exactly those days, then each day on its own with only its places. Experimental: in tests with a 27B model, planning in one go gave better plans; try step by step if one go gets cut off or a smaller model can't manage the whole trip. Re-planning a day and fixes are always one request.</div></div>
         <div class="segs">${seg("localPlan", "whole", "In one go")}${seg("localPlan", "steps", "Step by step (experimental)")}</div></div>
-      <div class="set-row"><div><b>Thinking</b><div class="hint">Models that can think first plan more carefully; off answers straight away (much faster, sometimes sloppier).</div></div>
-        <div class="segs">${seg("thinking", "on", "On")}${seg("thinking", "off", "Off")}</div></div>
+      <div class="set-row"><div><b>Thinking</b><div class="hint">Models that can think first plan more carefully; off answers straight away (much faster, sometimes sloppier). Strata follows the level; a model from Ollama thinks or doesn't. The same choice is beside the message box of the chats.</div></div>
+        <div class="segs">${seg("thinking", "off", "Off")}${seg("thinking", "low", "Low")}${seg("thinking", "medium", "Medium")}${seg("thinking", "high", "High")}</div></div>
       <div class="set-row"><div><b>Creativity</b> <span class="hint" id="tuneTempVal">${t.temperature.toFixed(1)}</span><div class="hint">Low sticks to the obvious choices and the format; high varies more (and slips more often). 0.4 suits most models.</div></div>
         <input type="range" id="tuneTemp" min="0" max="1" step="0.1" value="${t.temperature}" class="set-range"></div>
       <div class="set-row"><div><b>Keep the model loaded</b><div class="hint">After a plan, how long Ollama keeps the model in graphics memory, so the next plan or fix starts at once. Longer keeps the memory busy.</div></div>
@@ -697,7 +698,7 @@ function localPlanHtml() {
 /** The tune buttons and lists on the tab that's open (Planning or Local models), saved at once. */
 function wireTune(redraw: () => void) {
   $$<HTMLButtonElement>("#setMain [data-tune]").forEach((b) => {
-    b.onclick = async () => { const k = b.dataset.tune as keyof Tune, raw = b.dataset.v!; await saveTune({ [k]: k === "fixRounds" ? Number(raw) : raw }); redraw(); };
+    b.onclick = async () => { const k = b.dataset.tune as keyof Tune, raw = b.dataset.v!; await saveTune({ [k]: k === "fixRounds" ? Number(raw) : raw }); if (k === "thinking") thinkingChanged(raw); redraw(); };
   });
   const on = (id: string, f: (v: string) => Partial<Tune>) => { const el = document.querySelector<HTMLSelectElement>(id); if (el) el.onchange = () => saveTune(f(el.value)); };
   on("#tuneLang", (v) => ({ language: v }));

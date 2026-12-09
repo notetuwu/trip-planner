@@ -1,6 +1,7 @@
 // One turn of the research conversation with a local model, with web_search / fetch_page offered as tools.
 import { keepAlive, tune } from "../settings";
 import { loopGuard } from "../ai/loop-guard";
+import { strataThinking } from "../ai/local-strata";
 import { lines } from "../util/http";
 
 export const MAX_LOOKUPS = Number(process.env.RESEARCH_MAX_LOOKUPS) || 30;
@@ -62,7 +63,8 @@ export async function chatRound(ctx: RoundContext, allowTools: boolean, noThink 
     messages.push({ role: "assistant", content, ...(calls.length ? { tool_calls: calls.map((c) => ({ function: { name: c.name, arguments: c.args } })) } : {}) });
     return { content, calls };
   }
-  const body = { model, stream: false, temperature: 0.3, messages, ...(allowTools ? { tools: TOOLS } : {}) };
+  // (Strata is told how much to think: see ai/local-strata.ts. Not a service reached through ctx.endpoint.)
+  const body = { model, stream: false, temperature: 0.3, messages, ...(allowTools ? { tools: TOOLS } : {}), ...(ctx.endpoint ? {} : await strataThinking(base)) };
   const res = ctx.endpoint ? await ctx.endpoint.send(body, abort) : await fetch(`${base}/v1/chat/completions`, {
     method: "POST", signal: abort, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   });

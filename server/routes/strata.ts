@@ -20,6 +20,8 @@ import { readSettings, writeSettings } from "../settings";
 import { type Req, type Res, readJson, sendJson } from "../util/http";
 
 const strataUrl = () => STRATA_URL;
+/** The context a model is started with, in tokens: the one set under Settings → Local models, 32k when that is Automatic. */
+const strataContext = () => readSettings().numCtx || 32768;
 /** Only a Strata at a local address is started or stopped from here: another address may be another machine. */
 const localPort = () => { const m = strataUrl().match(/^http:\/\/(?:127\.0\.0\.1|localhost):(\d+)$/); return m ? Number(m[1]) : 0; };
 
@@ -207,7 +209,12 @@ function downloadNow(dir: string): { file: string; done: number; total: number; 
   return { file: now.file, done: now.done, total: now.total, before, nth };
 }
 const WORD = /^[\w.\-]{1,60}$/;
-const launchArgs = (family: string, model: string) => ["launch", ...(family ? ["--family", family] : []), "--model", model, ...(localPort() && localPort() !== 8080 ? ["--port", String(localPort())] : [])];
+/** A model is started with a context of the size the app uses and one request at a time. Left to itself Strata
+ *  takes its biggest context (131k tokens for Qwen4) and two requests at once, and the memory that needs no longer
+ *  fits a 24 GB card beside the model: measured on an RTX 4090 with Qwen4 Balanced, 4 GB then spilled into shared
+ *  system memory and answers came at 0.1 tokens a second; with 32k and one request, at 97. */
+const launchArgs = (family: string, model: string) => ["launch", ...(family ? ["--family", family] : []), "--model", model,
+  "--context", String(strataContext()), "--parallel", "1", ...(localPort() && localPort() !== 8080 ? ["--port", String(localPort())] : [])];
 
 // ---- Getting and running a model ----------------------------------------------------------------------------------------
 

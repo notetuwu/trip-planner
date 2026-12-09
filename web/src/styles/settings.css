@@ -613,6 +613,14 @@ button.refine:hover { border-color: var(--accent); }
 .cp-mode { font-weight: 700; border: 1px solid var(--line); padding: 0 8px; gap: 5px; }
 .cp-mode-menu { position: absolute; bottom: calc(100% + 8px); right: 0; z-index: 30; width: 290px; max-width: calc(100vw - 32px); padding: 6px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel, var(--field)); box-shadow: 0 10px 30px rgba(0,0,0,.18); display: grid; gap: 2px; }
 .cp-mode-head { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); padding: 4px 8px 6px; display: flex; justify-content: space-between; }
+/* The thinking picker beside the message box: the level, and its menu (the mode menu's, with a note under it). */
+.cp-think-btn { gap: 4px; padding: 0 7px; font-weight: 600; font-size: 11.5px; width: auto; min-width: 0; flex: none; white-space: nowrap; }
+/* (In the trip chat's narrow box the level is the icon's colour and the tooltip: there is no room for the word.) */
+#cpBox .cp-think-btn { padding: 0; width: 28px; }
+#cpBox .cp-think-btn span { display: none; }
+.cp-think-btn[data-thinking="off"] { color: var(--muted); }
+.cp-think-btn:not([data-thinking="off"]) > .i { color: var(--accent); }
+.cp-think-note { padding: 7px 8px 4px; margin-top: 4px; border-top: 1px solid var(--line); font-size: 11.5px; line-height: 1.4; color: var(--muted); }
 .cp-mode-head .muted { text-transform: none; letter-spacing: 0; font-weight: 500; }
 .cp-mode-item { display: grid; grid-template-columns: 18px 1fr 16px; gap: 9px; align-items: start; text-align: left; padding: 8px; border: 0; border-radius: 8px; background: transparent; color: var(--ink); font: inherit; cursor: pointer; }
 .cp-mode-item:hover, .cp-mode-item.on { background: var(--hover); }
@@ -660,6 +668,9 @@ button.refine:hover { border-color: var(--accent); }
 .cp-box textarea:focus, .cp-box textarea:hover { border: 0; box-shadow: none; }
 .cp-tools { display: flex; align-items: center; gap: 4px; margin-left: -4px; position: relative; }
 .cp-tools-fill { flex: 1; align-self: stretch; }
+/* When the row runs out of room, the model's name is what gets cut short: the buttons keep their size. */
+.cp-tools > .cp-tool, .cp-tools > .rc-send { flex: none; }
+.cp-tools .cp-model { flex-shrink: 1; }
 .cp-tool { display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 30px; min-width: 30px; padding: 0 6px; border: 0; border-radius: 9px; background: transparent; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; margin: 0; }
 .cp-tool:hover { color: var(--ink); background: color-mix(in srgb, var(--ink) 7%, transparent); }
 .cp-tool .i { width: 17px; height: 17px; }

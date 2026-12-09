@@ -74,7 +74,7 @@ export async function planWithOllama({ base, model, prompt, trip, abort, onEvent
     return "ok";
   };
 
-  const first = await run(firstCtx, canThink && t.thinking === "on", "Planning prompt");
+  const first = await run(firstCtx, canThink && t.thinking !== "off", "Planning prompt");
   if (first === "ok") return;
   // Days already written: keep them, and have it write only the rest (the same prompt with that added at the end, so
   // Ollama can reuse what it read of the prompt), then join the two.

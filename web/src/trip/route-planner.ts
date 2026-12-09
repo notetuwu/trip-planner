@@ -1,6 +1,7 @@
 // "Plan a route": describe the trip, get a route of stays from the selected model (each leg checked against the real
 // roads), look it over, then use it as the trip's stays (Undo puts the old ones back).
 import { $, esc, toast } from "../core/dom";
+import { mountThinking } from "./thinking-menu";
 import { addDays, fmtDate, fmtKm } from "../core/format";
 import { icon } from "../core/icons";
 import { liveText, streamRequest } from "../core/progress";
@@ -224,6 +225,11 @@ function renderChat(pending?: Pending) {
   // An opened "Thought for…" stays open across redraws; they keep their place unless they were at the bottom.
   const opened = new Set([...log.querySelectorAll<HTMLDetailsElement>("details.cp-think[data-k]")].filter((d) => d.open).map((d) => d.dataset.k));
   const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 40, top = log.scrollTop;
+  // The live thinking has its own scrolling: where it stood, and whether that was at its newest line.
+  const was = log.querySelector<HTMLElement>(".pending .cp-think[open] .cp-think-body");
+  const thinkTop = was ? was.scrollTop : 0, thinkAtEnd = !was || was.scrollHeight - was.scrollTop - was.clientHeight < 30;
+  // (Folded by hand while it thinks: it stays folded.)
+  const folded = !!log.querySelector(".pending .cp-think:not([open])") && !pending?.text;
   const msgs = chat.map((t, k) => `
     ${t.fresh && k > 0 ? `<div class="rc-new">New route</div>` : ""}
     <div class="rc-msg ai">${t.thinking ? thinkingHtml(t.thinking, `Thought for ${t.thoughtSecs || 1}s`, opened.has(String(k)), String(k)) : ""}${t.note ? mdLite(t.note) : ""}<div class="rc-card">${icon("route")}<span><b>${esc(t.title || `Route ${k + 1}`)}</b><span class="rc-route">${esc(t.route)}</span></span></div></div>
@@ -231,13 +237,13 @@ function renderChat(pending?: Pending) {
     ${t.said ? `<div class="rc-msg me">${esc(t.said)}</div>` : ""}`).join("");
   const answering = !!pending?.text;
   const secs = pending ? Math.max(1, Math.round(((pending.until || Date.now()) - pending.since) / 1000)) : 0;
-  log.innerHTML = msgs + (pending ? `<div class="rc-msg ai pending">${pending.thinking ? thinkingHtml(pending.thinking, answering ? `Thought for ${secs}s` : "Thinking…", !answering) : ""}${pending.text
+  log.innerHTML = msgs + (pending ? `<div class="rc-msg ai pending">${pending.thinking ? thinkingHtml(pending.thinking, answering ? `Thought for ${secs}s` : "Thinking…", !answering && !folded) : ""}${pending.text
     ? mdLite(pending.text) : !pending.thinking ? `<span class="typing"><i></i><i></i><i></i></span>` : ""}</div>` : "")
     || `<div class="cp-empty"><div class="cp-empty-icon">${icon("route")}</div><p><b>Shape the route here</b></p><p class="hint">Plan a route on the left, then ask about it, or tell it what to change ("the other way round", "Hallstatt as a day trip", "one more night in Lucerne"). It changes that route and keeps the rest; "New route" starts from scratch.</p></div>`;
   log.scrollTop = atEnd || !pending ? log.scrollHeight : top;
-  // The live thinking follows its newest line.
+  // The live thinking follows its newest line, unless they scrolled up in it to read: then it stays where they are.
   const live = log.querySelector<HTMLElement>(".pending .cp-think[open] .cp-think-body");
-  if (live) live.scrollTop = live.scrollHeight;
+  if (live) live.scrollTop = thinkAtEnd ? live.scrollHeight : thinkTop;
 }
 
 /** The route chat's model menu, like the planning one. */
@@ -431,6 +437,7 @@ export function initRoutePlanner() {
   why.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } };
   why.oninput = () => { fitBox(); idle(); };
   // A click anywhere in the box puts the cursor in the text.
+  mountThinking($<HTMLButtonElement>("#rpThink"), $<HTMLSelectElement>("#rpModel"));
   $("#rpBox").onclick = (e) => { const t = e.target as HTMLElement; if (t === e.currentTarget || t.classList.contains("cp-tools-fill")) why.focus(); };
   blank = Object.fromEntries(FIELDS.map((id) => [id, field(id)?.value || ""]));
   restore();

@@ -5,6 +5,7 @@
 // back the change for the page to offer: re-planning the day concerned, or the whole plan.
 // Nothing from here goes into plan generation: the chat is its own request, with its own prompt.
 import { type AskImage, askModel } from "../ai/ask";
+import { sayWhileLoading } from "../ai/local-loading";
 import { geocodeOne } from "../geo/geocode";
 import { type Attachments, type ChatFile, cleanFiles, readFiles } from "./attachments";
 import { planKind } from "../../shared/agreed";
@@ -515,6 +516,9 @@ export function promisesChange(text: string): boolean {
 
 export async function askCompanion(req: CompanionRequest, report: Report, signal?: AbortSignal) {
   report({ type: "status", text: "Thinking…" });
+  // A local model that isn't in graphics memory yet is loaded first: said as that, until it is there (or answers).
+  const loaded = sayWhileLoading(req.model, (text) => report({ type: "status", text }), "Thinking…");
+  signal?.addEventListener("abort", loaded, { once: true });
   // How long it thought: from the first thought to the first word of the answer.
   let thinking = "", earlier = "", thinkFrom = 0, thinkTo = 0;
   const images = cleanImages(req.images);
@@ -557,6 +561,7 @@ export async function askCompanion(req: CompanionRequest, report: Report, signal
       nudge: "Answer the traveler right away, briefly.",
       // The answer so far goes out as it's written (as "reasoning", the channel the page already shows live).
       onText: (reply, thought) => {
+        loaded();
         thoughts = thought;
         const all = earlier + thought;
         if (thought && all !== thinking) { thinking = all; thinkFrom ||= Date.now(); report({ type: "thinking", text: all }); }

@@ -146,8 +146,9 @@ export interface Tune {
   lookups: number;
   /** Rounds of fixing what the map and opening-hours checks find, before the plan is shown (when that's on). */
   fixRounds: number;
-  /** Local models: think before answering (where they can), or answer straight away (faster). */
-  thinking: "on" | "off";
+  /** Local models: how much they think before answering, or "off" to answer straight away (faster). Strata follows
+   *  the level; a model from Ollama thinks or doesn't. ("on", its name before there were levels, reads as "medium".) */
+  thinking: "off" | "low" | "medium" | "high";
   /** Local models: how varied the answers are (0 = always the most likely, 1 = more creative). */
   temperature: number;
   /** Local models: how long Ollama keeps the model loaded after a plan ("5m", "30m", "2h", "-1" = until Ollama stops). */
@@ -168,7 +169,7 @@ export interface Tune {
   researchModel: string;
 }
 
-export const TUNE_DEFAULTS: Tune = { language: "", detail: "normal", places: "normal", lookups: 30, fixRounds: 1, thinking: "on", temperature: 0.4, keepAlive: "5m", pages: "known", search: "auto", localPlan: "whole", planner: "legacy", researchModel: "" };
+export const TUNE_DEFAULTS: Tune = { language: "", detail: "normal", places: "normal", lookups: 30, fixRounds: 1, thinking: "medium", temperature: 0.4, keepAlive: "5m", pages: "known", search: "auto", localPlan: "whole", planner: "legacy", researchModel: "" };
 
 /** Only valid values; anything else falls back to what it was (or the default). */
 function cleanTune(t: Partial<Tune> = {}, base: Tune = TUNE_DEFAULTS): Tune {
@@ -179,7 +180,7 @@ function cleanTune(t: Partial<Tune> = {}, base: Tune = TUNE_DEFAULTS): Tune {
     places: pick("places", (v) => ["fewer", "normal", "more"].includes(v as string)),
     lookups: Number(pick("lookups", (v) => [5, 10, 20, 30, 45].includes(Number(v)))),
     fixRounds: Number(pick("fixRounds", (v) => [0, 1, 2].includes(Number(v)))),
-    thinking: pick("thinking", (v) => v === "on" || v === "off"),
+    thinking: (t.thinking as string) === "on" ? "medium" : pick("thinking", (v) => ["off", "low", "medium", "high"].includes(v as string)),
     temperature: Math.round(Number(pick("temperature", (v) => v !== "" && Number.isFinite(Number(v)) && Number(v) >= 0 && Number(v) <= 1)) * 100) / 100,
     keepAlive: pick("keepAlive", (v) => ["5m", "30m", "2h", "-1"].includes(v as string)),
     pages: pick("pages", (v) => ["found", "known", "any"].includes(v as string)),

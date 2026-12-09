@@ -3,6 +3,7 @@
 // tokens written so far, for a live count while it works (where the model streams); onText gets the reply so far and
 // any thinking the model shows, so the page can show its reasoning. `signal` cancels the request.
 import { spawn } from "node:child_process";
+import { strataThinking } from "./local-strata";
 import os from "node:os";
 import Anthropic from "@anthropic-ai/sdk";
 import { getKey, PROVIDERS } from "../keys";
@@ -229,9 +230,11 @@ export function withPdfText(prompt: string, pdfs: AskPdf[]) {
 async function openAiChat(url: string, headers: Record<string, string>, model: string, prompt: string, signal: AbortSignal, tick: (piece?: string, thought?: string) => void, retry = false, images?: AskImage[],
   schema?: AskOptions["schema"], onFormat?: AskOptions["onFormat"]) {
   const content = images?.length ? [{ type: "text", text: prompt }, ...images.map((i) => ({ type: "image_url", image_url: { url: dataUrl(i) } }))] : prompt;
+  // (Strata is told how much to think: see local-strata.ts.)
+  const thinking = await strataThinking(url.slice(0, Math.max(0, url.lastIndexOf("/v1/"))));
   const ask = (enforce: boolean) => fetch(url, {
     method: "POST", signal, headers: { "Content-Type": "application/json", ...headers },
-    body: JSON.stringify({ model, temperature: retry ? Math.min(1, tune().temperature + 0.3) : tune().temperature, ...(retry ? { frequency_penalty: 0.3 } : {}), stream: true, messages: [{ role: "user", content }],
+    body: JSON.stringify({ model, temperature: retry ? Math.min(1, tune().temperature + 0.3) : tune().temperature, ...(retry ? { frequency_penalty: 0.3 } : {}), stream: true, messages: [{ role: "user", content }], ...thinking,
       ...(enforce && schema ? { response_format: { type: "json_schema", json_schema: { name: schema.name, schema: schema.schema, strict: true } } } : {}) }),
   });
   let res = await ask(true);

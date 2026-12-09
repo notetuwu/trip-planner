@@ -1,5 +1,6 @@
 // Plans with a local model: optional web research first, then the planning request, then a tidy-up of the answer.
 import type { RunResult } from "../../shared/types";
+import { sayWhileLoading } from "./local-loading";
 import { errMsg, sleep } from "../config";
 import { localResearch } from "../research/research";
 import { parseModelId, serverName } from "./local-models";
@@ -42,11 +43,17 @@ export const runLocal: Runner = async (trip, places, onEvent, abort): Promise<Ru
   const prompt = buildPrompt({ ...trip, researchNotes: research?.notes ?? trip.researchNotes }, places, { notes: "json", schema: true, compact: true });
   // Local servers send nothing while they read the prompt, which on a big trip can take minutes; say so until the first token.
   onEvent({ type: "status", text: `Reading the prompt (about ${(Math.round(prompt.length / 4 / 1000) || 1).toLocaleString()}k tokens)… on big trips this can take a few minutes` });
+  const reading = `Reading the prompt (about ${(Math.round(prompt.length / 4 / 1000) || 1).toLocaleString()}k tokens)… on big trips this can take a few minutes`;
+  // (A model that isn't in graphics memory yet is loaded first: said as that, then the reading.)
+  const loaded = sayWhileLoading(trip.model, (text) => onEvent({ type: "status", text }), reading);
+  abort.addEventListener("abort", loaded, { once: true });
   const tick = output.tick;
   let started = false;
-  const planOutput = { ...output, tick: () => { if (!started) { started = true; onEvent({ type: "status", text: "Planning the itinerary…" }); } tick(); } };
-  if (kind === "ollama") await planWithOllama({ base, model, prompt, trip, abort, onEvent, output: planOutput });
-  else await planWithOpenAi({ base, model, prompt, abort, onEvent, output: planOutput });
+  const planOutput = { ...output, tick: () => { if (!started) { started = true; loaded(); onEvent({ type: "status", text: "Planning the itinerary…" }); } tick(); } };
+  try {
+    if (kind === "ollama") await planWithOllama({ base, model, prompt, trip, abort, onEvent, output: planOutput });
+    else await planWithOpenAi({ base, model, prompt, abort, onEvent, output: planOutput });
+  } finally { loaded(); }
 
   let parsed;
   try { parsed = parseJsonLoose(out.content); } catch { /* reported below */ }

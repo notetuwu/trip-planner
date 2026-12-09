@@ -4,16 +4,19 @@ import { tune } from "../settings";
 import { lines } from "../util/http";
 import { serverName } from "./local-models";
 import type { LocalOutput } from "./local-output";
+import { strataThinking } from "./local-strata";
 import { LOCAL_SCHEMA } from "./schema";
 import type { OnEvent } from "./types";
 
 interface OpenAiPlan { base: string; model: string; prompt: string; abort: AbortSignal; onEvent: OnEvent; output: LocalOutput }
 
 export async function planWithOpenAi({ base, model, prompt, abort, onEvent, output }: OpenAiPlan) {
+  // (Strata is told how much to think: see local-strata.ts.)
+  const thinking = await strataThinking(base);
   const request = (withSchema: boolean) => fetch(`${base}/v1/chat/completions`, {
     method: "POST", signal: abort, headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      model, stream: true, temperature: tune().temperature, messages: [{ role: "user", content: prompt }],
+      model, stream: true, temperature: tune().temperature, messages: [{ role: "user", content: prompt }], ...thinking,
       ...(withSchema ? { response_format: { type: "json_schema", json_schema: { name: "itinerary", schema: LOCAL_SCHEMA } } } : {}),
     }),
   });

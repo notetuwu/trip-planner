@@ -7,6 +7,7 @@
 // Also the Ideas & notes box: a scratchpad for the travelers that the chat can read, but that isn't sent with a plan.
 // The chat never feeds into generation itself: only an applied change does, as its instruction.
 import { renderTripTitle } from "./title";
+import { mountThinking } from "./thinking-menu";
 import { renderBookings } from "./bookings";
 import { fillFields } from "./fields";
 import { copyModelMenu } from "../generate/models";
@@ -1339,6 +1340,7 @@ export function initCompanion() {
   }).observe(form);
   document.querySelector<HTMLButtonElement>("#cpMode")?.addEventListener("click", () => renderMode(!document.querySelector("#cpModeMenu")));
   renderMode();
+  mountThinking($<HTMLButtonElement>("#cpThink"), $<HTMLSelectElement>("#cpModel"));
   $("#cpBox").onclick = (e) => { if (e.target === e.currentTarget || (e.target as HTMLElement).classList.contains("cp-tools-fill")) box().focus(); };
   // Pictures and files: the button, pasting into the box, or dropping them on the chat.
   $("#cpGmail").onclick = () => openGmail(addFiles);
