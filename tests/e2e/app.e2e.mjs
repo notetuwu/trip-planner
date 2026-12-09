@@ -498,12 +498,21 @@ test("a travel day's rides are one journey card; without them, the stays' way is
   if (process.env.E2E_SHOTS) await page.screenshot(`${process.env.E2E_SHOTS}/journey.png`, ".journey");
 
   // The same day with no rides written in: the way between the stays is suggested, and Use this puts it in the day.
-  const key = await page.eval(`(() => { const [a, b] = planner.state().stays.map((s) => planner.stayLoc(s)); return { a: [a.lat, a.lng], b: [b.lat, b.lng] }; })()`);
-  await page.eval(`planner.routes["train:" + ${JSON.stringify(key.a)}.map((n) => n.toFixed(5)).join(",") + ">" + ${JSON.stringify(key.b)}.map((n) => n.toFixed(5)).join(",")] = { d: 452000, t: 11220, c: [${JSON.stringify(key.a)}, ${JSON.stringify(key.b)}],
+  // (The way is kept under the two stays' spots. On a slow machine a stay's spot can still change after it was read,
+  // when its lookup finishes, and the way put in under the old spots is then never found: so it is put in for the
+  // spots as they are at each look, until the suggestion shows.)
+  await page.waitFor(`(() => {
+    if (document.querySelector(".journey.suggested [data-journey-use]")) return true;
+    const [a, b] = planner.state().stays.map((s) => planner.stayLoc(s));
+    if (!a || !b) return false;
+    const at = (l) => [l.lat, l.lng].map((n) => n.toFixed(5)).join(","), key = "train:" + at(a) + ">" + at(b);
+    if (planner.routes[key]?.rides) return false;
+    planner.routes[key] = { d: 452000, t: 11220, c: [[a.lat, a.lng], [b.lat, b.lng]],
       rides: [{ mode: "HIGHSPEED_RAIL", line: "Hikari 650", on: { n: "Shin-Osaka", lat: 34.733, lng: 135.5 }, off: { n: "Odawara", lat: 35.256, lng: 139.155 }, stops: [], dep: "11:15", to: "Tokyo" },
         { mode: "BUS", line: "H", on: { n: "Odawara", lat: 35.256, lng: 139.155 }, off: { n: "Moto-Hakone", lat: 35.2, lng: 139.03 }, stops: [], dep: "13:40", to: "Moto-Hakone" }] };
-    const s = planner.state(); s.itinerary.days[1].items = [stop("17:00", "Rest at the hotel")]; planner.applyState(s)`);
-  await page.waitFor(`!!document.querySelector(".journey.suggested [data-journey-use]")`);
+    const s = planner.state(); s.itinerary.days[1].items = [stop("17:00", "Rest at the hotel")]; planner.applyState(s);
+    return false;
+  })()`, 20000, "the stays' way suggested");
   assert.match(await page.eval(`document.querySelector(".journey.suggested").textContent`), /Hikari 650: Shin-Osaka → Odawara/);
   if (process.env.E2E_SHOTS) await page.screenshot(`${process.env.E2E_SHOTS}/journey-suggested.png`, ".journey.suggested");
   await page.eval(`document.querySelector("[data-journey-use]").click()`);
@@ -514,6 +523,7 @@ test("a travel day's rides are one journey card; without them, the stays' way is
   // A drive with a stop on the way: the map routes it through that stop in two pieces, and the card adds them up
   // (it used to wait for a direct route that is never looked up).
   const via = [35.0394, 135.7292];
+  const key = await page.eval(`(() => { const [a, b] = planner.state().stays.map((s) => planner.stayLoc(s)); return { a: [a.lat, a.lng], b: [b.lat, b.lng] }; })()`);
   await page.eval(`(() => { const k = (a, b) => "car:" + a.map((n) => n.toFixed(5)).join(",") + ">" + b.map((n) => n.toFixed(5)).join(",");
     const a = ${JSON.stringify(key.a)}, v = ${JSON.stringify(via)}, b = ${JSON.stringify(key.b)};
     planner.routes[k(a, v)] = { d: 50000, t: 3600, c: [a, v] }; planner.routes[k(v, b)] = { d: 380000, t: 16200, c: [v, b] };
