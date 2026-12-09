@@ -33,6 +33,10 @@ ArchitecturesInstallIn64BitMode=x64compatible
 ; in-app update that finds it running gives up (the silent answer to "couldn't close" is Abort). Set here, not only in
 ; the app's command line, so copies already installed can update too.
 CloseApplications=force
+; Setup's guard against following folder links made by ordinary users is passed on to the app it starts when Setup
+; needs no administrator rights (an Inno Setup bug, still open in 7.1.1). The app then couldn't see programs installed
+; behind such a link: Strata's "current" folder is one, so it read as not installed until the app was restarted.
+RedirectionGuard=no
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Shortcuts:"
