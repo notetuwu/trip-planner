@@ -239,6 +239,8 @@ describe("an OpenAI-compatible server (LM Studio, llama.cpp)", () => {
     let body = "";
     req.on("data", (c) => (body += c));
     req.on("end", () => {
+      // (Asked first whether it is Strata, which is told how much to think: it isn't, and says nothing of the kind.)
+      if (req.method === "GET") { res.statusCode = 404; return res.end("{}"); }
       const b = JSON.parse(body); seen.push(b);
       if (b.response_format && !strictOk) { res.statusCode = 400; return res.end("response_format not supported"); }
       res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: '{"ok":true}' } }] })}\n\n`);
