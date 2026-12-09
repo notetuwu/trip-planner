@@ -47,12 +47,17 @@ Source: "..\release\win\Trip Planner.exe"; DestDir: "{app}"; Flags: ignoreversio
 [Icons]
 Name: "{autoprograms}\Trip Planner"; Filename: "{app}\Trip Planner.exe"
 Name: "{autodesktop}\Trip Planner"; Filename: "{app}\Trip Planner.exe"; Tasks: desktopicon
+; For [Run] below: Explorer can open a shortcut with its parameters, not a program with them.
+Name: "{app}\Trip Planner (background)"; Filename: "{app}\Trip Planner.exe"; Parameters: "--no-window"
 
 [Run]
-Filename: "{app}\Trip Planner.exe"; Description: "Start Trip Planner"; Flags: nowait postinstall skipifsilent
+; The app is started through Explorer, not by Setup itself: what Setup starts inherits Setup's guard against following
+; folder links (see RedirectionGuard above), and so does everything a guarded app starts, the next update's Setup
+; included. Explorer starts it as a click in the Start menu would.
+Filename: "{win}\explorer.exe"; Parameters: """{app}\Trip Planner.exe"""; Description: "Start Trip Planner"; Flags: nowait postinstall skipifsilent
 ; Updates from inside the app run this installer silently: start the new version, without a new window (the open
 ; window reloads itself).
-Filename: "{app}\Trip Planner.exe"; Parameters: "--no-window"; Flags: nowait; Check: WizardSilent
+Filename: "{win}\explorer.exe"; Parameters: """{app}\Trip Planner (background).lnk"""; Flags: nowait; Check: WizardSilent
 
 [Code]
 // An earlier copy installed for all users (in Program Files, e.g. by running a setup as administrator) can't be
