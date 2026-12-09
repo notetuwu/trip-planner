@@ -669,7 +669,14 @@ test("a stay can be put on its exact spot by hand, and back on its address", asy
   await page.eval(`document.querySelector('.stay[data-i="1"] [data-act="pin"]').click()`);
   await page.waitFor(`!!document.querySelector('.stay[data-i="1"] .pin-panel [data-pin-extra]')`);
   assert.match(await page.eval(`document.querySelector('.stay[data-i="1"] .pin-panel input').value`), /^Maple Stay Hakone$/);
-  await page.eval(`document.querySelector('.stay[data-i="1"] .pin-panel [data-pin-extra]').click()`);
+  // (The panel sits in the stay's row, and a lookup that finishes meanwhile draws the row again without it, which
+  // happens on slow machines: then it is opened again. Found and clicked in one step, so nothing comes between.)
+  await page.waitFor(`(() => {
+    const row = document.querySelector('.stay[data-i="1"]'), back = row?.querySelector(".pin-panel [data-pin-extra]");
+    if (back) { back.click(); return true; }
+    row?.querySelector('[data-act="pin"]')?.click();
+    return false;
+  })()`, 10000, "the way back to the address");
   await page.waitFor(`!planner.state().stays[1].pin`);
   assert.deepEqual(await page.eval(`(() => { const l = planner.stayLoc(planner.state().stays[1]); return [l.lat, l.lng]; })()`), [35.2324, 139.1069], "back to the town's spot");
 });
@@ -1742,7 +1749,7 @@ test("the quick start shows what's there and what's missing; without Claude Code
   assert.deepEqual(await page.eval(`[document.querySelector(".qs-pane").dataset.pane, document.querySelector(".qs-step.on").dataset.step, document.querySelector("#qsBack").hidden, document.querySelector("#qsNext").hidden]`), ["model", "model", true, false]);
   const opts = await page.eval(`[...document.querySelectorAll(".qs-opt-head")].map((h) => h.textContent.replace(/\\s+/g, " ").trim())`);
   assert.match(opts[0], /Claude Code.*Not found/);
-  assert.match(opts[1], /Local models \(Ollama\).*Running, no model yet/);
+  assert.match(opts[1], /Local models \(Ollama, Strata\).*Running, no model yet/);
   assert.deepEqual(await page.eval(`[document.querySelectorAll("#qsKeys [data-kf]").length, document.querySelector(".qs-fold").open]`), [4, true], "the API key inputs (Gemini, Anthropic, OpenAI, OpenRouter), unfolded while there's nothing to plan with");
   // Next: the first trip's four steps, and what to do with a plan.
   await page.eval(`document.querySelector("#qsNext").click()`);

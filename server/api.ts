@@ -30,7 +30,7 @@ import { handleHistory, handleRescue, handleSaves } from "./routes/saves";
 import { tripCards } from "./routes/trips";
 import { handleLan, handleSettings } from "./routes/settings";
 import { handleOllama } from "./routes/ollama";
-import { ensureStrata, handleStrata } from "./routes/strata";
+import { ensureStrata, handleStrata, strataState } from "./routes/strata";
 import { handleSearxng, searxngInfo, startSearxngIfChosen } from "./routes/searxng";
 import { readSettings } from "./settings";
 import { handleCurrent } from "./routes/current";
@@ -268,10 +268,10 @@ async function handle(req: Req, res: Res): Promise<boolean> {
     // with (the search engine, a Brave key, Docker and SearXNG).
     else if (method === "GET" && path === "/api/setup") {
       const s = readSettings(), ollamaUp = await ensureOllama(true);
-      const [local, searxng] = await Promise.all([detectLocalModels(), searxngInfo()]);
+      const [local, searxng, strata] = await Promise.all([detectLocalModels(), searxngInfo(), strataState()]);
       sendJson(res, 200, {
         claude: !!findClaude(), keys: keyStatus(),
-        ollama: { installed: ollamaInstalled(), running: ollamaUp }, localModels: local.length,
+        ollama: { installed: ollamaInstalled(), running: ollamaUp }, strata, localModels: local.length,
         search: s.tune.search, braveKey: !!(s.braveKey || process.env.BRAVE_API_KEY), searxngUrl: s.searxngUrl, searxng,
         // (Inside a portal with SearXNG set up, research searches through the portal's.)
         portalSearxng: portal()?.searxngUrl ? portal()!.name : "",

@@ -72,6 +72,8 @@ function killTree(child: ChildProcess) {
 // ---- What it serves, and what it has ----------------------------------------------------------------------------------
 
 const up = () => fetch(`${strataUrl()}/health`, { signal: AbortSignal.timeout(800) }).then((r) => r.ok, () => false);
+/** Whether Strata is installed here, and whether it serves a model now. */
+export const strataState = async () => ({ installed: !!strataBin(), running: await up() });
 /** The names of the model being served (its /v1/models). */
 const serving = () => fetch(`${strataUrl()}/v1/models`, { signal: AbortSignal.timeout(1500) }).then((r) => r.json())
   .then((d: any) => (Array.isArray(d?.data) ? d.data.map((m: any) => String(m.id)) : []), () => [] as string[]);

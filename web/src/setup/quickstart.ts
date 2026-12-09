@@ -1,5 +1,5 @@
 // The quick-start guide (the rocket next to Settings; it opens by itself the first time the app starts), as four
-// steps shown one at a time: a model to plan with (Claude Code, local models with Ollama, API keys), the first trip
+// steps shown one at a time: a model to plan with (Claude Code, local models with Ollama or Strata, API keys), the first trip
 // (the four steps to a plan, and what to do with one), web research for local models (the search engine, a Brave key,
 // Docker and SearXNG) and making it yours (the settings worth a look). The steps' row says what's ready and what's
 // missing; it opens on the model while there's none to plan with, on the first trip otherwise. What's missing links
@@ -18,6 +18,8 @@ interface Setup {
   claude: boolean;
   keys: Record<CloudProvider, KeyStatus>;
   ollama: { installed: boolean; running: boolean };
+  /** Strata, the other program that runs local models (running means it serves a model). */
+  strata?: { installed: boolean; running: boolean };
   localModels: number;
   search: "auto" | "brave" | "searxng";
   braveKey: boolean;
@@ -87,7 +89,10 @@ const section = (_n: number, title: string, intro: string, badge: string, body: 
   </section>`;
 
 function modelSection(s: Setup) {
-  const ollama = !s.ollama.installed ? { m: "off" as Mark, t: "Not installed", btn: `<button type="button" class="btn solid" data-settings="models">${icon("download")} Install Ollama</button>` }
+  // Two programs run local models, both set up in Settings → Local models: Ollama, and Strata (which runs Qwen4, one
+  // model at a time). A Strata that is there with no model running is said before "Ollama isn't installed".
+  const ollama = !s.ollama.installed && s.strata?.installed && !s.localModels ? { m: "warn" as Mark, t: "Strata installed, no model running", btn: `<button type="button" class="btn solid" data-settings="models">${icon("play")} Run a model in Settings</button>` }
+    : !s.ollama.installed && !s.localModels ? { m: "off" as Mark, t: "Not installed", btn: `<button type="button" class="btn solid" data-settings="models">${icon("download")} Install Ollama</button><button type="button" class="btn" data-settings="models">${icon("download")} Or Strata</button>` }
     : !s.ollama.running ? { m: "warn" as Mark, t: "Installed, not running", btn: `<button type="button" class="btn" data-settings="models">${icon("power")} Start it in Settings</button>` }
     : !s.localModels ? { m: "warn" as Mark, t: "Running, no model yet", btn: `<button type="button" class="btn solid" data-settings="models">${icon("download")} Pick a model for your GPU</button>` }
     : { m: "ok" as Mark, t: `${s.localModels} model${s.localModels > 1 ? "s" : ""} ready`, btn: `<button type="button" class="btn" data-settings="models">Manage models</button>` };
@@ -100,8 +105,9 @@ function modelSection(s: Setup) {
            <div class="qs-acts"><a class="btn solid" href="https://docs.claude.com/en/docs/claude-code/setup" target="_blank" rel="noopener">${icon("download")} How to install${ext()}</a></div>`}
     </article>
     <article class="qs-opt${s.localModels ? " on" : ""}">
-      <div class="qs-opt-head"><span class="qs-opt-icon">${icon("cpu")}</span><b>Local models (Ollama)</b>${chip(ollama.m, ollama.t)}</div>
+      <div class="qs-opt-head"><span class="qs-opt-icon">${icon("cpu")}</span><b>Local models (Ollama, Strata)</b>${chip(ollama.m, ollama.t)}</div>
       <p>Free and private: the model runs on your own graphics card. Weaker at long trips than Claude; a good GPU (12 GB+) helps.</p>
+      <p class="hint">Two programs run them, and Settings installs either: Ollama, with many models, and Strata, which runs Qwen4.</p>
       <div class="qs-acts">${ollama.btn}</div>
     </article>
     <article class="qs-opt wide${anyKey(s) ? " on" : ""}">
