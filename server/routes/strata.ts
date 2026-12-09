@@ -100,7 +100,7 @@ async function installedModels(): Promise<Installed[]> {
 
 // ---- The models Strata offers ---------------------------------------------------------------------------------------------
 
-/** One model of Strata's catalog. `fit`: Strata's own word for this computer ("fits", "tight", "slower", "disk"…). */
+/** One model of Strata's catalog. `sizeGb`: what is still to download for it (all of it while none is here). `fit`: Strata's own word for this computer ("fits", "tight", "slower", "disk"…). */
 interface CatalogModel { family: string; familyTitle: string; model: string; id: string; about: string; sizeGb: number; fit: string; fitWords: string; installed: boolean; recommended: boolean; experimental: boolean }
 
 /** Strata's command has no way to print its catalog, but the Terminal is a Python program that ships its own Python:
@@ -122,7 +122,11 @@ let catalogCache: { at: number; models: CatalogModel[]; whole: boolean } | null 
 /** The catalog (asked at most every 10 minutes, and again after a model was got). `whole`: it is Strata's own list. */
 async function catalog(): Promise<{ models: CatalogModel[]; whole: boolean }> {
   if (catalogCache && Date.now() - catalogCache.at < 10 * 60_000) return catalogCache;
-  const bin = strataBin(), root = bin ? fs.realpathSync(path.join(path.dirname(bin), "..")) : "";
+  // The Terminal's own folder: one up from where the command really is. (On Linux and macOS the command on the PATH,
+  // ~/.local/bin/strata, is a link into that folder: followed first, or the folder would be taken for ~/.local.)
+  const bin = strataBin();
+  let root = "";
+  try { root = bin ? path.join(path.dirname(fs.realpathSync(bin)), "..") : ""; } catch { /* a link to nowhere: no catalog */ }
   const python = [path.join(root, "python", "python.exe"), path.join(root, "python", "bin", "python3"), path.join(root, "python", "bin", "python")].find((p) => { try { return fs.statSync(p).isFile(); } catch { return false; } });
   let rows: any[] = [];
   if (python) rows = await new Promise<any[]>((resolve) => {
@@ -140,10 +144,19 @@ async function catalog(): Promise<{ models: CatalogModel[]; whole: boolean }> {
   catalogCache = { at: Date.now(), models: models.length ? models : FALLBACK, whole: models.length > 0 };
   return catalogCache;
 }
-/** What to launch for an installed model's id: the catalog's family and size, else the size at the id's end. */
+/** How Strata names its installed models: the family's tag, then the size ("qwen4-35b-a3b-ud-q4_k_xl"). The first
+ *  family, Qwen3.8-Flash-Next, has no tag ("q2_0"). For when the catalog can't be read. */
+const FAMILY_TAGS: [tag: string, family: string][] = [
+  ["qwen4-35b-a3b-", "qwen4-35b-a3b"], ["inkling-2-mini-", "inkling-2-mini"], ["ling-3.2-air-", "ling-3.2-air"], ["hy4-flash-", "hy4-flash"],
+  ["ornith-1.5-35b-a3b-", "ornith"], ["qwen36-", "qwen36"], ["unsloth-", "unsloth"], ["swift-", "swift"], ["coder-", "coder"], ["gyro-", "gyro"], ["nvfp4-", "nvfp4"],
+];
+/** What to launch for an installed model's id: the catalog's family and size; without the catalog, the id taken
+ *  apart by its family's tag (a size can have dashes of its own, "ud-q4_k_xl", so not just the id's last part). */
 async function specOf(id: string): Promise<{ family: string; model: string }> {
-  const m = (await catalog()).models.find((x) => x.id.toLowerCase() === id.toLowerCase());
-  return m ? { family: m.family, model: m.model } : { family: "", model: id.split("-").pop() || id };
+  const low = id.toLowerCase(), m = (await catalog()).models.find((x) => x.id.toLowerCase() === low);
+  if (m) return { family: m.family, model: m.model };
+  const known = FAMILY_TAGS.find(([tag]) => low.startsWith(tag));
+  return known ? { family: known[1], model: id.slice(known[0].length) } : { family: "qwen", model: id };
 }
 
 // ---- How far a download really is ---------------------------------------------------------------------------------------
@@ -160,8 +173,8 @@ async function strataModelsDir(): Promise<string> {
 /** The file being downloaded now, and how much of it is here. Strata prints its progress only every tenth, and a
  *  download in pieces reserves the file's room ahead, so neither its lines nor the file's size say this: the list
  *  of finished pieces beside the file does (<name>.part.chunks: { total, chunk, done: [[from, to), …] }). */
-function downloadNow(dir: string): { file: string; done: number; total: number } | null {
-  let newest: { file: string; done: number; total: number; at: number } | null = null;
+function downloadNow(dir: string): { file: string; done: number; total: number; /** Bytes of the model's files got before this one, and which file this is (1, 2…). */ before: number; nth: number } | null {
+  let newest: { file: string; done: number; total: number; at: number; folder: string } | null = null;
   const look = (folder: string, depth: number) => {
     let names: fs.Dirent[] = [];
     try { names = fs.readdirSync(folder, { withFileTypes: true }); } catch { return; }
@@ -173,42 +186,75 @@ function downloadNow(dir: string): { file: string; done: number; total: number }
         const d = JSON.parse(fs.readFileSync(full, "utf8")), at = fs.statSync(full).mtimeMs, total = Number(d.total), chunk = Number(d.chunk);
         if (!(total > 0) || !(chunk > 0) || !Array.isArray(d.done)) continue;
         const done = Math.min(total, d.done.reduce((sum: number, r: any) => sum + (Number(r?.[1]) - Number(r?.[0]) || 0) * chunk, 0));
-        if (!newest || at > newest.at) newest = { file: n.name.slice(0, -".part.chunks".length), done, total, at };
+        if (!newest || at > newest.at) newest = { file: n.name.slice(0, -".part.chunks".length), done, total, at, folder };
       } catch { /* being written this moment: read next time */ }
     }
   };
   if (dir) look(dir, 0);
+  const now = newest as { file: string; done: number; total: number; at: number; folder: string } | null;
   // (One not touched for two minutes is a download that was given up, not this one.)
-  return newest && Date.now() - (newest as { at: number }).at < 120_000 ? newest : null;
+  if (!now || Date.now() - now.at > 120_000) return null;
+  // A model is several files, got one after the other: the ones beside this one that are whole (no ".part" left, and
+  // big enough to be a model file, not a note Strata keeps) are what came before it.
+  let before = 0, nth = 1;
+  try {
+    for (const n of fs.readdirSync(now.folder)) {
+      if (/\.(part|chunks|src|done|json|txt)$/i.test(n)) continue;
+      const size = fs.statSync(path.join(now.folder, n)).size;
+      if (size > 50e6) { before += size; nth++; }
+    }
+  } catch { /* only this file's figures then */ }
+  return { file: now.file, done: now.done, total: now.total, before, nth };
 }
 const WORD = /^[\w.\-]{1,60}$/;
 const launchArgs = (family: string, model: string) => ["launch", ...(family ? ["--family", family] : []), "--model", model, ...(localPort() && localPort() !== 8080 ? ["--port", String(localPort())] : [])];
 
 // ---- Getting and running a model ----------------------------------------------------------------------------------------
 
-/** `file`, `done`, `total`, `rate`: the file being downloaded now, its bytes here and in all, and bytes a second. */
-interface Job { family: string; model: string; phase: "running" | "done" | "error"; line: string; pct: number | null; file: string; done: number; total: number; rate: number; log: string[]; error: string; started: number }
+/** `file`, `done`, `total`, `rate`: the file being downloaded now, its bytes here and in all, and bytes a second.
+ *  A model is several files got one after the other: `nth` is which one this is, `allDone` the bytes of all of them
+ *  here so far, `allTotal` the model's whole download as Strata's catalog gives it (0: not known). */
+interface Job { family: string; model: string; phase: "running" | "paused" | "done" | "error"; line: string; pct: number | null; file: string; done: number; total: number; rate: number; nth?: number; allDone?: number; allTotal?: number; log: string[]; error: string; started: number }
 // (Kept on globalThis, so a server that loads this file again while developing still knows the download under way.)
-const live: { job: Job | null; child: ChildProcess | null } = ((globalThis as any).__strataJob ||= { job: null, child: null });
+const live: { job: Job | null; child: ChildProcess | null; watch?: ReturnType<typeof setInterval> } = ((globalThis as any).__strataJob ||= { job: null, child: null });
 
-/** Downloads what the model still needs and serves it, in the background; the job says how far it is: Strata's last
- *  line, and while a file downloads, how much of it is here (looked up every two seconds). */
-function launch(family: string, model: string, restart: boolean) {
-  if (live.job?.phase === "running") return;
-  const mine: Job = live.job = { family, model, phase: "running", line: "Starting…", pct: null, file: "", done: 0, total: 0, rate: 0, log: [], error: "", started: Date.now() };
+/** Looks every two seconds at how far the job's download is, until the job ends. */
+function watchJob(mine: Job) {
+  clearInterval(live.watch);
   const seen: [at: number, done: number][] = [];
-  const watch = setInterval(async () => {
+  let forFile = "", whole = 0;
+  const watch = live.watch = setInterval(async () => {
     if (mine.phase !== "running") return clearInterval(watch);
     const now = downloadNow(await strataModelsDir());
-    if (!now) { if (mine.file) Object.assign(mine, { file: "", done: 0, total: 0, rate: 0, pct: null }); seen.length = 0; return; }
+    if (!now) { if (mine.file) Object.assign(mine, { file: "", done: 0, total: 0, rate: 0, pct: null, nth: 0, allDone: 0, allTotal: 0 }); seen.length = 0; return; }
     if (now.file !== mine.file) seen.length = 0;
     seen.push([Date.now(), now.done]);
     // (Pieces finish in bursts, 16 at a time: the speed is taken over three minutes, so it doesn't read 0 between them.)
     while (seen.length > 2 && seen[0][0] < Date.now() - 180_000) seen.shift();
     const secs = (seen[seen.length - 1][0] - seen[0][0]) / 1000;
-    Object.assign(mine, { ...now, pct: (now.done / now.total) * 100, rate: secs > 20 ? Math.max(0, (now.done - seen[0][1]) / secs) : 0 });
+    // The whole download: what was here before this file, and what the catalog says is still missing as this file
+    // starts (its figure is what is left to get, this file included, so it is asked afresh for each file).
+    if (now.file !== forFile) {
+      forFile = now.file;
+      catalogCache = null;
+      const left = ((await catalog()).models.find((m) => m.family === mine.family && m.model.toLowerCase() === mine.model.toLowerCase())?.sizeGb || 0) * 1e9;
+      whole = left >= now.total * 0.99 ? now.before + left : 0;
+    }
+    Object.assign(mine, { file: now.file, done: now.done, total: now.total, nth: now.nth, allDone: now.before + now.done, allTotal: whole,
+      pct: (now.done / now.total) * 100, rate: secs > 20 ? Math.max(0, (now.done - seen[0][1]) / secs) : 0 });
   }, 2000);
   watch.unref();
+  return watch;
+}
+// (This file loaded again while a download runs: it is watched by this copy's code from here on.)
+if (live.job?.phase === "running") watchJob(live.job);
+
+/** Downloads what the model still needs and serves it, in the background; the job says how far it is: Strata's last
+ *  line, and while a file downloads, how much of it is here. */
+function launch(family: string, model: string, restart: boolean) {
+  if (live.job?.phase === "running") return;
+  const mine: Job = live.job = { family, model, phase: "running", line: "Starting…", pct: null, file: "", done: 0, total: 0, rate: 0, log: [], error: "", started: Date.now() };
+  const watch = watchJob(mine);
   let child: ChildProcess;
   // --yes never restarts a model that is serving other choices; --restart does (asked for by a click on Run).
   try { child = spawnStrata([...launchArgs(family, model), "--yes", "--no-tui", ...(restart ? ["--restart"] : [])]); }
@@ -310,7 +356,17 @@ export async function handleStrata(req: Req, res: Res, p: string) {
   }
   if (!strataBin()) return send(409, { error: "Strata isn't installed yet." });
   if (!localPort()) return send(409, { error: "STRATA_URL points at another computer: models are started and stopped there." });
+  // Paused: the download's program is ended, and the job stays, with how far it was. Strata keeps the finished pieces
+  // beside the file (up to 16 pieces under way, about half a gigabyte, are fetched again), so Resume, which is Run
+  // again, goes on from there.
+  if (p === "/api/strata/pause") {
+    if (live.job?.phase !== "running" || !live.child) return send(409, { error: "Nothing is downloading." });
+    live.job.phase = "paused"; live.job.rate = 0;
+    killTree(live.child); live.child = null;
+    return send(200, { ok: true });
+  }
   if (p === "/api/strata/stop") {
+    if (live.job?.phase === "paused") { live.job.phase = "error"; live.job.error = "Cancelled"; return send(200, { ok: true }); }
     if (live.child) { if (live.job) { live.job.phase = "error"; live.job.error = "Cancelled"; } killTree(live.child); live.child = null; }
     const r = await strata(["launch", "--stop"], 200_000);
     return r.code === 0 ? send(200, { ok: true }) : send(500, { error: (r.err || r.out).trim().slice(-300) || "Strata couldn't stop it." });

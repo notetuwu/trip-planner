@@ -45,7 +45,7 @@ interface OllamaModel { name: string; size: number; params: string; quant: strin
 interface OllamaInfo { installed: boolean; running: boolean; version: string; gpu: GpuInfo | null; models: OllamaModel[]; pulls: Pull[] }
 interface OllamaInstall { phase: "idle" | "running" | "done" | "error"; log: string[]; error: string; started: number; command: string; canRun: boolean }
 interface StrataModel { family: string; familyTitle: string; model: string; id: string; about: string; sizeGb: number; /** Strata's word for this computer: fits, tight, slower, disk. */ fit: string; fitWords: string; installed: boolean; recommended: boolean; experimental: boolean }
-interface StrataJob { family: string; model: string; phase: "running" | "done" | "error"; line: string; pct: number | null; /** The file downloading now, its bytes here and in all, and bytes a second. */ file: string; done: number; total: number; rate: number; log: string[]; error: string }
+interface StrataJob { family: string; model: string; phase: "running" | "paused" | "done" | "error"; line: string; pct: number | null; /** The file downloading now, its bytes here and in all, and bytes a second. */ file: string; done: number; total: number; rate: number; /** Which of the model's files this is, the bytes of all of them here, and the whole download (0: not known). */ nth?: number; allDone?: number; allTotal?: number; log: string[]; error: string }
 interface StrataInfo {
   installed: boolean; version: string; running: boolean; serving: string[]; url: string; managed: boolean; gpu: GpuInfo | null; last: string;
   models: { id: string; problem: string; family: string; model: string }[];
@@ -176,9 +176,9 @@ async function loadStrata() {
     box.querySelector<HTMLElement>("[data-sj=status]")!.textContent = p.status;
     box.querySelector<HTMLElement>("[data-sj=pct]")!.textContent = p.pct;
     box.querySelector<HTMLElement>("[data-sj=foot]")!.textContent = p.foot;
-    box.querySelector<HTMLElement>(".pull-status")!.title = job.line;
-    bar.classList.toggle("indeterminate", job.pct == null);
-    bar.querySelector<HTMLElement>("i")!.style.width = `${job.pct != null ? Math.max(job.pct, 1) : 35}%`;
+    box.querySelector<HTMLElement>(".pull-status")!.title = p.title;
+    bar.classList.toggle("indeterminate", p.bar == null);
+    bar.querySelector<HTMLElement>("i")!.style.width = `${p.bar != null ? Math.max(p.bar, 1) : 35}%`;
   } else if (!(was && busy && localOpen === "ollama") && localOpen !== "plan") renderModels();
   clearTimeout(strataPoll);
   if (busy && dialog().open) strataPoll = window.setTimeout(loadStrata, 1000);
@@ -187,10 +187,18 @@ async function loadStrata() {
 /** A job's progress in words: what it's doing, how far, and of what. */
 function strataProgress(job: StrataJob) {
   const gbs = (n: number) => (n / 1e9).toFixed(n >= 1e10 ? 1 : 2);
+  // A model is several files, got one after the other (Qwen4: the model itself, then a lookup table about as big). So
+  // the bar is the whole download where Strata's list gives its size, with the file it's on named beside it: a bar
+  // per file would fill up and start over. Otherwise it is the file's own.
+  const all = job.file && job.allTotal && job.allDone != null ? { done: job.allDone, total: job.allTotal } : null;
+  const of = all || { done: job.done, total: job.total }, bar = job.file ? Math.min(100, (of.done / of.total) * 100) : job.pct;
+  const speed = job.rate ? ` · ${(job.rate / 1e6).toFixed(0)} MB/s · ${strataLeft((of.total - of.done) / job.rate)} left` : "";
   return {
-    status: job.file || /download/i.test(job.line) ? "Downloading…" : /load|start/i.test(job.line) ? "Starting the model…" : job.line.replace(/[.…]+$/, "").slice(0, 44) + "…",
-    pct: job.pct != null ? `${job.pct < 10 ? job.pct.toFixed(1) : Math.round(job.pct)}%` : "",
-    foot: job.file ? `${gbs(job.done)} of ${gbs(job.total)} GB${job.rate ? ` · ${(job.rate / 1e6).toFixed(0)} MB/s · ${strataLeft((job.total - job.done) / job.rate)} left` : ""} · ${job.file}` : job.line.match(/[\d.]+ of [\d.]+ GB/)?.[0] || "",
+    bar,
+    status: job.file ? `Downloading${job.nth ? ` file ${job.nth}` : ""}…` : /download/i.test(job.line) ? "Downloading…" : /load|start/i.test(job.line) ? "Starting the model…" : job.line.replace(/[.…]+$/, "").slice(0, 44) + "…",
+    pct: bar != null ? `${bar < 10 ? bar.toFixed(1) : Math.round(bar)}%` : "",
+    foot: job.file ? `${gbs(of.done)} of ${gbs(of.total)} GB${all ? " in all" : ""}${speed}${all ? ` · this file: ${gbs(job.done)} of ${gbs(job.total)} GB` : ""}` : job.line.match(/[\d.]+ of [\d.]+ GB/)?.[0] || "",
+    title: job.file ? `${job.file}. ${job.line}` : job.line,
   };
 }
 const strataLeft = (secs: number) => (secs >= 5400 ? `${Math.floor(secs / 3600)} h ${Math.round((secs % 3600) / 60)} min` : secs >= 90 ? `${Math.round(secs / 60)} min` : "about a minute");
@@ -938,11 +946,16 @@ function strataHtml() {
   if (!st) return "";
   const job = st.job, working = job?.phase === "running";
   const isJob = (family: string, model: string) => !!job && job.model.toLowerCase() === model.toLowerCase() && (!family || !job.family || job.family === family);
-  const act = (family: string, model: string, have: boolean) => working && isJob(family, model)
-    ? `<div class="pull strata-pull" data-strata-job="${esc(`${job!.family}/${job!.model}`)}">
-        <div class="pull-head"><span class="pull-status" title="${esc(job!.line)}"><span class="dl-arrow">${icon("download")}</span><span data-sj="status">${esc(strataProgress(job!).status)}</span></span><b data-sj="pct">${strataProgress(job!).pct}</b></div>
-        <div class="bar${job!.pct != null ? "" : " indeterminate"}"><i style="width:${job!.pct != null ? Math.max(job!.pct, 1) : 35}%"></i></div>
-        <div class="pull-foot"><span data-sj="foot">${esc(strataProgress(job!).foot)}</span><button type="button" class="link-btn" data-strata-stop title="What was downloaded is kept; it goes on from there next time">Cancel</button></div></div>`
+  // A download can be paused: the bar stands still where it was, with Resume beside it (the pieces already here are kept).
+  const paused = job?.phase === "paused";
+  const act = (family: string, model: string, have: boolean) => (working || paused) && isJob(family, model)
+    ? `<div class="pull strata-pull${paused ? " paused" : ""}" ${paused ? "" : `data-strata-job="${esc(`${job!.family}/${job!.model}`)}"`}>
+        <div class="pull-head"><span class="pull-status" title="${esc(strataProgress(job!).title)}"><span class="dl-arrow">${icon(paused ? "pause" : "download")}</span><span data-sj="status">${paused ? "Paused" : esc(strataProgress(job!).status)}</span></span><b data-sj="pct">${strataProgress(job!).pct}</b></div>
+        <div class="bar${strataProgress(job!).bar != null || paused ? "" : " indeterminate"}"><i style="width:${Math.max(strataProgress(job!).bar ?? (paused ? 1 : 35), 1)}%"></i></div>
+        <div class="pull-foot"><span data-sj="foot">${esc(strataProgress(job!).foot)}</span><span class="pull-acts">${paused
+          ? `<button type="button" class="icon-btn" data-strata-run="${esc(`${job!.family}/${job!.model}`)}" title="Resume: go on with the download from where it stopped" aria-label="Resume">${icon("play")}</button>`
+          : `<button type="button" class="icon-btn" data-strata-pause title="Pause: stop downloading for now. What's here is kept, and resuming goes on from there (at most about half a gigabyte is fetched again)" aria-label="Pause">${icon("pause")}</button>`}
+          <button type="button" class="icon-btn" data-strata-stop title="Cancel: give the download up. The pieces already here stay on the disk, so getting the model again goes on from them" aria-label="Cancel">${icon("x")}</button></span></div></div>`
     : `<button type="button" class="btn" data-strata-run="${esc(`${family}/${model}`)}" ${working || !st.managed ? "disabled" : ""} title="${have ? "Start this model. Strata runs one at a time: the one running now stops." : "Download this model, then start it"}">${icon(have ? "play" : "download")} ${have ? "Run" : "Get and run"}</button>`;
   // The one running: the model last started from here, or the one whose name the server gives.
   const named = (id: string) => st.serving.some((n) => n.toLowerCase() === id.toLowerCase());
@@ -950,6 +963,7 @@ function strataHtml() {
   const stopBtn = `<button type="button" class="icon-btn" data-strata-stop title="Stop it (frees the graphics memory)" ${st.managed ? "" : "disabled"}>${icon("stop")}</button>`;
   const status = st.running ? `<span class="dot ok"></span> Strata is running ${esc(st.serving[0] || "a model")}`
     : working ? `<span class="dot warn"></span> Strata is starting ${esc(job!.model)}`
+    : paused ? `<span class="dot warn"></span> The download of ${esc(job!.model)} is paused`
     : st.installed ? `<span class="dot warn"></span> Strata is installed, with no model running`
     : `<span class="dot off"></span> Strata isn't installed`;
   const i = st.install;
@@ -981,10 +995,10 @@ function strataHtml() {
     return `<span class="cap" title="Strata says it runs on this computer. It doesn't say for which graphics card it was made: part of it may be kept in RAM, which is slower.">Runs on this PC</span>`;
   };
   // First the family being got now, then those with a model installed, then Qwen4 (the newest), then Strata's order.
-  const rank = (list: StrataModel[]) => (working && job!.family === list[0].family ? 0 : list.some((m) => m.installed) ? 1 : list[0].family.startsWith("qwen4") ? 2 : 3);
+  const rank = (list: StrataModel[]) => ((working || paused) && job!.family === list[0].family ? 0 : list.some((m) => m.installed) ? 1 : list[0].family.startsWith("qwen4") ? 2 : 3);
   const families = [...new Set(st.catalog.map((m) => m.family))].map((f) => st.catalog.filter((m) => m.family === f)).filter((list) => list.some(matches)).sort((a, b) => rank(a) - rank(b));
   const browser = families.map((list) => {
-    const f = list[0], shown = list.filter(matches), open = strataOpen.has(f.family) || words.length > 0 || (working && job!.family === f.family), sizes = list.map((m) => m.sizeGb).filter(Boolean);
+    const f = list[0], shown = list.filter(matches), open = strataOpen.has(f.family) || words.length > 0 || ((working || paused) && job!.family === f.family), sizes = list.map((m) => m.sizeGb).filter(Boolean);
     return `<div class="lib-model${open ? " open" : ""}">
       <button type="button" class="lib-head" data-strata-family="${esc(f.family)}">
         <div class="m-name"><code>${esc(f.familyTitle)}</code>${list.some((m) => m.installed) ? ` <span class="fit ok">installed</span>` : ""}
@@ -993,8 +1007,8 @@ function strataHtml() {
       </button>
       ${open ? `<div class="lib-tags">${shown.map((m) => `
         <div class="tag-row"><div><code>${esc(m.model)}</code> ${m.recommended ? `<span class="pick-badge">Strata's pick for this PC</span> ` : ""}${fitBadge(m)}${m.experimental ? ` <span class="cap">experimental</span>` : ""}
-            <div class="hint">${esc(m.about)}</div><div class="hint">${m.sizeGb ? `${m.sizeGb.toFixed(1)} GB download in all` : ""}</div></div>
-          <div class="m-act">${m.installed && !(working && isJob(m.family, m.model)) ? `<span class="ok-text">${icon("check")} Installed</span>` : act(m.family, m.model, false)}</div></div>`).join("")}</div>` : ""}
+            <div class="hint">${esc(m.about)}</div><div class="hint">${m.sizeGb ? `${m.sizeGb.toFixed(1)} GB to download` : ""}</div></div>
+          <div class="m-act">${m.installed && !((working || paused) && isJob(m.family, m.model)) ? `<span class="ok-text">${icon("check")} Installed</span>` : act(m.family, m.model, false)}</div></div>`).join("")}</div>` : ""}
     </div>`;
   }).join("");
   const builds = `<div class="lib-search strata-find"><span class="lib-search-icon">${icon("search")}</span>
@@ -1018,7 +1032,7 @@ function strataHtml() {
     </div>
     ${st.installed ? `<div class="set-card">
       <b class="card-title">Models</b>
-      <p class="hint">${st.catalogWhole ? "Everything Strata offers, judged by Strata for this computer. Open a family to see its sizes. The download size is everything the model needs, not only its main file." : "Strata's full list couldn't be read, so only Qwen4's builds are here. Any other model can be got by its name below."}</p>
+      <p class="hint">${st.catalogWhole ? "Everything Strata offers, judged by Strata for this computer. Open a family to see its sizes. The size is everything still to download for the model, not only its main file: Qwen4, for one, is two files of about 22 GB." : "Strata's full list couldn't be read, so only Qwen4's builds are here. Any other model can be got by its name below."}</p>
       ${builds}
       ${st.catalogWhole ? "" : `<div class="pull-other"><input id="strataQuery" placeholder="Another model Strata runs, by its size (q2_0), with its family first if several have it (qwen q2_0)" value="${esc(strataQuery)}"><button type="button" class="btn" id="strataCheck">${icon("search")} Check</button></div>
       ${plan}`}
@@ -1046,6 +1060,7 @@ function wireStrata() {
   document.querySelector<HTMLButtonElement>("#strataCopyCmd")?.addEventListener("click", () => navigator.clipboard.writeText(strata?.install.command || "").then(() => toast("Copied the command")));
   $$<HTMLButtonElement>("#setMain [data-strata-run]").forEach((b) => { b.onclick = () => { const [family, model] = b.dataset.strataRun!.split("/"); strataPlan = null; strataDo("/api/strata/run", { family, model }); }; });
   $$<HTMLButtonElement>("#setMain [data-strata-stop]").forEach((b) => { b.onclick = () => strataDo("/api/strata/stop"); });
+  $$<HTMLButtonElement>("#setMain [data-strata-pause]").forEach((b) => { b.onclick = () => strataDo("/api/strata/pause"); });
   const auto = (id: string, which: "ollama" | "strata") => {
     const box = document.querySelector<HTMLInputElement>(id);
     if (box) box.onchange = async () => { settings = await api<Settings>("/api/settings", { method: "POST", body: JSON.stringify({ autoStart: { [which]: box.checked } }) }); toast("Saved"); };

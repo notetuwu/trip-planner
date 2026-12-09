@@ -69,6 +69,26 @@ async function moveToOwnWindow() {
 }
 const MOVED = "trip-planner-moved-to-own-window";
 
+/** The Windows app's own window draws its title bar itself (packaging/window/TripWindow.cs), in the page's colours:
+ *  they are told to it here, at the start and whenever the theme changes, as "frame|<background>|<text>|<quiet text>"
+ *  with each colour as the browser works it out ("rgb(18, 18, 18)"). Nothing happens anywhere else. */
+function tellWindowTheColours() {
+  const host = (window as Window & { chrome?: { webview?: { postMessage(message: string): void } } }).chrome?.webview;
+  if (!host) return;
+  const probe = document.createElement("span");
+  probe.hidden = true;
+  document.documentElement.append(probe);
+  const colour = (name: string) => { probe.style.color = `var(${name})`; return getComputedStyle(probe).color; };
+  let last = "";
+  const tell = () => {
+    const message = ["frame", colour("--bg"), colour("--ink"), colour("--muted")].join("|");
+    if (message !== last) host.postMessage(last = message);
+  };
+  tell();
+  new MutationObserver(tell).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "class", "style"] });
+}
+
 export function initWindowMode() {
   if (inAppWindow) { sendLinksToBrowser(); moveToOwnWindow(); }
+  tellWindowTheColours();
 }
