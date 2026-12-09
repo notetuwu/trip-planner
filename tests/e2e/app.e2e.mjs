@@ -332,6 +332,26 @@ test("plan a route: describe the trip, see the stays and leg times, use them, Un
   assert.equal(await page.eval(`document.querySelector("#rpGo").textContent + "|" + document.querySelectorAll("#rpChat .rc-msg").length + "|" + !!planner.state().routePlan + "|" + document.querySelector("#rpWhy").disabled`), "Plan the route|0|false|true");
 });
 
+test("the route planner asks first when the route hangs on something: answers to pick from, and the one picked goes with the plan", async () => {
+  await trip({ stays: [{ city: "Padua", start: "2027-09-01", nights: 2, hotel: "" }], list: "", listChosen: true, autoFix: false });
+  await page.eval(`window.__e2e.route = { answer: "Both would fit five days.", ask: { q: "Mountains or the sea?", options: ["Mountains", "The sea", "A bit of both"] } }`);
+  await page.eval(`document.querySelector("#planRoute").click()`);
+  await page.eval(`(() => { document.querySelector("#rpDays").value = "5"; document.querySelector("#rpWhat").value = "somewhere nice"; document.querySelector("#rpGo").click(); })()`);
+  // The question is in the chat, its answers (and "Other") in the message box, which can be written in though there is no route yet.
+  await page.waitFor(`document.querySelectorAll("#rpAsk [data-opt]").length === 4`, 10000, "the answers to pick from");
+  assert.match(await page.eval(`document.querySelector("#rpChat").textContent`), /Both would fit five days\.\s*Mountains or the sea\?/);
+  assert.deepEqual(await page.eval(`[document.querySelector("#rpWhy").disabled, document.querySelector("#rpUse").hidden, document.querySelector("#routeResult").textContent.trim()]`), [false, true, ""]);
+  // An answer picked: the route is planned with it.
+  await page.eval(`window.__e2e.route = { title: "By the sea", summary: "A loop.", start: "Padua", end: "Padua", startDate: "2027-09-01", nights: 4,
+    stays: [{ city: "Trieste", country: "Italy", nights: 4, travel: "car", why: "The coast" }],
+    legs: [{ from: "Padua", to: "Trieste", km: 190, hours: 2, tooLong: false }, { from: "Trieste", to: "Padua", km: 190, hours: 2, tooLong: false }] }`);
+  await page.eval(`document.querySelector('#rpAsk [data-opt="1"]').click()`);
+  await page.waitFor(`!document.querySelector("#rpUse").hidden`, 10000, "the route planned after the answer");
+  assert.deepEqual((await page.eval(`window.__e2e.routeAsked`)).clarified, [{ q: "Mountains or the sea?", a: "The sea" }], "the answer goes with the request");
+  assert.match(await page.eval(`document.querySelector("#rpChat").textContent`), /Mountains or the sea\?\s*The sea/, "the question and the answer stay in the chat, above the route");
+  await page.waitFor(`document.querySelector("#rpAsk").hidden`, 5000, "the answers gone from the message box");
+});
+
 test("a route saved before the chat existed can still be changed; an empty form says so instead of doing nothing", async () => {
   await trip({ stays: [{ city: "Padua", start: "2027-09-01", nights: 2, hotel: "" }], list: "", listChosen: true, autoFix: false,
     routePlan: { plan: { title: "Old one", summary: "", start: "Padua", end: "Padua", startDate: "2027-09-01", nights: 2, stays: [{ city: "Milano", country: "Italy", nights: 2, travel: "car", why: "" }],

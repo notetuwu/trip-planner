@@ -9,8 +9,9 @@ import { getJson } from "../util/http";
 
 /** For each thinking level (Settings → Local models, and the picker beside the message box): the level Strata is
  *  told, and the most thinking a request may do, in tokens (Strata ends it there and the model answers). Even High
- *  has a cap, so a model going round in circles stops. */
-const LEVELS = { low: ["low", 2048], medium: ["medium", 6144], high: ["high", 16384] } as const;
+ *  has a cap, so a model going round in circles stops. Kept short: Qwen4 weighs the same alternatives over and over
+ *  when it has the room (seen on a route change at 6,000 tokens), and plans no better for it. */
+const LEVELS = { low: ["low", 1024], medium: ["medium", 3072], high: ["high", 8192] } as const;
 const LOCAL = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\]|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/;
 const seen = new Map<string, { at: number; strata: boolean }>();
 

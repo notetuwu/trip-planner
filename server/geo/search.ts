@@ -62,6 +62,9 @@ export function kindAndWhere(q: string): { kind: string; where: string } | null 
  *  `quick`: asked as they type, so Photon only (Nominatim's rules don't allow a search per key press). An address searched
  *  for (not quick) asks both, as each finds addresses the other doesn't; when neither finds the house number, the street
  *  or area without it (marked "near"). */
+/** Photon is a free public service and is sometimes away for a while; until then it isn't asked (see byPhoton). */
+let photonAwayUntil = 0;
+
 export async function searchPlaces(q: string, lat: number, lng: number, cc: string, quick = false, view?: { box: [number, number, number, number]; zoom: number }): Promise<GeoHit[]> {
   const ccs = (cc || "").split(",").filter(Boolean);
   const address = !quick && looksLikeAddress(q);
@@ -73,7 +76,22 @@ export async function searchPlaces(q: string, lat: number, lng: number, cc: stri
     // (How far the map is zoomed in says how local the search is meant.)
     if (view && isFinite(view.zoom)) params.set("zoom", String(Math.max(3, Math.min(18, Math.round(view.zoom)))));
     if (inView && view) { const [s, w, n, e] = view.box; params.set("bbox", [w, s, e, n].map((x) => x.toFixed(5)).join(",")); }
-    try { return (await photon(params)).map(photonHit); } catch (e) { console.error("Photon:", errMsg(e)); return []; }
+    // (Photon didn't answer a moment ago: not asked again for five minutes, so a search goes straight on to Nominatim
+    // and doesn't wait out Photon's time limit first. And it gets 3 seconds here, not its usual 8: it answers in a
+    // fraction of one when it's there, and someone is waiting at the search box.)
+    if (Date.now() < photonAwayUntil) return [];
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const slow = new Promise<never>((_, no) => { timer = setTimeout(() => no(new Error("no answer in 3 s")), 3000); });
+      const answer = photon(params);
+      // (Whichever of the two loses is still settled later: neither may be left as an error nobody handles.)
+      answer.catch(() => {});
+      return (await Promise.race([answer, slow])).map(photonHit);
+    } catch (e) {
+      if (!/HTTP 4\d\d/.test(errMsg(e))) photonAwayUntil = Date.now() + 5 * 60_000;
+      console.error("Photon:", errMsg(e));
+      return [];
+    } finally { clearTimeout(timer); }
   };
   const byNominatim = async (text: string) => {
     const np = new URLSearchParams({ q: text, format: "jsonv2", limit: "6", addressdetails: "1", ...(address ? {} : { "accept-language": "en" }) });

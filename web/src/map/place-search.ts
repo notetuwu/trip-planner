@@ -501,7 +501,14 @@ export function placeSearch(form: HTMLFormElement, o: {
     if (typed().length < 2) { loading(false); return show(); }
     loading(true);
     show();
-    typing = window.setTimeout(() => search(true), 250);
+    typing = window.setTimeout(async () => {
+      const text = typed();
+      await search(true);
+      // Nothing found as they type (the quick service doesn't know the place, or is away, which happens): once they
+      // have stopped typing for a moment, the slower, thorough search is asked, once for what stands there.
+      if (hits.length || typed() !== text) return;
+      typing = window.setTimeout(() => { if (typed() === text && !hits.length && !area) search(false); }, 700);
+    }, 250);
   };
   query.onfocus = () => { active = -1; show(); };
   query.onkeydown = (e) => {

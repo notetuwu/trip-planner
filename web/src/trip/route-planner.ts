@@ -2,6 +2,8 @@
 // roads), look it over, then use it as the trip's stays (Undo puts the old ones back).
 import { $, esc, toast } from "../core/dom";
 import { mountThinking } from "./thinking-menu";
+import { type Ask, drawAsk, picks } from "./chat-ask";
+import { drawStep } from "./step-notice";
 import { addDays, fmtDate, fmtKm } from "../core/format";
 import { icon } from "../core/icons";
 import { liveText, streamRequest } from "../core/progress";
@@ -144,7 +146,7 @@ const remember = () => {
 
 /** An empty planner: no route, no chat. */
 function clear() {
-  chat.length = 0; shown = null; loaded = "";
+  chat.length = 0; shown = null; loaded = ""; openAsk = null; askedNote = ""; asked.length = 0;
   hideRouteMap();
   $("#routeResult").innerHTML = ""; $<HTMLButtonElement>("#rpUse").hidden = true;
 }
@@ -204,6 +206,11 @@ let shown: RoutePlan | null = null;
 interface Turn { route: string; title?: string; note?: string; said?: string; qa?: { q: string; a: string }[]; fresh?: boolean; thinking?: string; thoughtSecs?: number }
 /** While it plans: its thinking so far (and since when), and what it has written about the route. */
 interface Pending { thinking: string; text: string; since: number; until: number }
+/** A question the planner asked them, open until they answer (its answers to pick from are in the message box); what
+ *  it asked before the first route with what they answered (sent along when the route is planned); and what it said
+ *  with the question that's open. */
+let openAsk: Ask | null = null, askedNote = "";
+const asked: { q: string; a: string }[] = [];
 
 /** The model's thinking, folded like in the trip chat: "Thinking…" (open, live) or "Thought for 12s". */
 const thinkingHtml = (thinking: string, label: string, open: boolean, k = "") =>
@@ -230,7 +237,11 @@ function renderChat(pending?: Pending) {
   const thinkTop = was ? was.scrollTop : 0, thinkAtEnd = !was || was.scrollHeight - was.scrollTop - was.clientHeight < 30;
   // (Folded by hand while it thinks: it stays folded.)
   const folded = !!log.querySelector(".pending .cp-think:not([open])") && !pending?.text;
-  const msgs = chat.map((t, k) => `
+  // What the planner asked before the first route, with their answers; then the routes.
+  const before = asked.map((x) => `<div class="rc-msg ai">${mdLite(x.q)}</div><div class="rc-msg me">${esc(x.a)}</div>`).join("");
+  // Its question that's open now, when it came before any route (one asked in the chat is in that turn's answer).
+  const open = openAsk && !pending && !chat.at(-1)?.qa?.at(-1)?.a.endsWith(openAsk.q) ? `<div class="rc-msg ai">${askedNote ? mdLite(askedNote) : ""}${mdLite(openAsk.q)}</div>` : "";
+  const msgs = before + chat.map((t, k) => `
     ${t.fresh && k > 0 ? `<div class="rc-new">New route</div>` : ""}
     <div class="rc-msg ai">${t.thinking ? thinkingHtml(t.thinking, `Thought for ${t.thoughtSecs || 1}s`, opened.has(String(k)), String(k)) : ""}${t.note ? mdLite(t.note) : ""}<div class="rc-card">${icon("route")}<span><b>${esc(t.title || `Route ${k + 1}`)}</b><span class="rc-route">${esc(t.route)}</span></span></div></div>
     ${(t.qa || []).map((x) => `<div class="rc-msg me">${esc(x.q)}</div><div class="rc-msg ai">${mdLite(x.a)}</div>`).join("")}
@@ -238,7 +249,7 @@ function renderChat(pending?: Pending) {
   const answering = !!pending?.text;
   const secs = pending ? Math.max(1, Math.round(((pending.until || Date.now()) - pending.since) / 1000)) : 0;
   log.innerHTML = msgs + (pending ? `<div class="rc-msg ai pending">${pending.thinking ? thinkingHtml(pending.thinking, answering ? `Thought for ${secs}s` : "Thinking…", !answering && !folded) : ""}${pending.text
-    ? mdLite(pending.text) : !pending.thinking ? `<span class="typing"><i></i><i></i><i></i></span>` : ""}</div>` : "")
+    ? mdLite(pending.text) : !pending.thinking ? `<span class="typing"><i></i><i></i><i></i></span>` : ""}</div>` : "") + open
     || `<div class="cp-empty"><div class="cp-empty-icon">${icon("route")}</div><p><b>Shape the route here</b></p><p class="hint">Plan a route on the left, then ask about it, or tell it what to change ("the other way round", "Hallstatt as a day trip", "one more night in Lucerne"). It changes that route and keeps the rest; "New route" starts from scratch.</p></div>`;
   log.scrollTop = atEnd || !pending ? log.scrollHeight : top;
   // The live thinking follows its newest line, unless they scrolled up in it to read: then it stays where they are.
@@ -256,7 +267,10 @@ function idle() {
   $("#rpGo").textContent = shown ? "New route" : "Plan the route";
   $<HTMLButtonElement>("#rpGo").disabled = busy;
   const why = $<HTMLTextAreaElement>("#rpWhy");
-  why.disabled = busy || !shown;
+  why.disabled = busy || (!shown && !openAsk);
+  why.placeholder = openAsk ? "Pick an answer above, or write your own…" : "Ask about the route, or say what to change…";
+  // The planner's open question, with its answers to pick from, sits in the message box (as in the trip chat).
+  drawAsk($("#rpAsk"), busy ? null : openAsk, { box: why, onChange: idle, onSend: send });
   // While it plans, the send button is a stop button (like Claude Code's), for a new route as well as a change.
   const sendBtn = $<HTMLButtonElement>("#rpSend");
   if (sendBtn.classList.contains("stop") !== busy) {
@@ -264,7 +278,7 @@ function idle() {
     sendBtn.innerHTML = icon(busy ? "stop" : "arrowUp");
     sendBtn.title = busy ? "Stop planning" : "Send (Enter) · new line with Shift+Enter";
   }
-  sendBtn.disabled = !busy && (!shown || !why.value.trim());
+  sendBtn.disabled = !busy && ((!shown && !openAsk) || (!why.value.trim() && !(openAsk && picks.ask === openAsk && picks.chosen.size)));
   $<HTMLSelectElement>("#rpModel").disabled = busy;
   syncModels();
 }
@@ -278,10 +292,23 @@ function fitBox() {
 
 /** A reply in the chat: the route on screen gets changed for it. */
 function send() {
-  const why = $<HTMLTextAreaElement>("#rpWhy"), text = why.value.trim();
-  if (!text || !shown || running) return;
+  const why = $<HTMLTextAreaElement>("#rpWhy"), typed = why.value.trim();
+  // An answer to the planner's question: what they picked, and anything they wrote themselves.
+  const answer = openAsk && picks.ask === openAsk ? [...picks.chosen, ...(typed ? [typed] : [])].join(", ") : "";
+  const text = answer || typed;
+  if (!text || (!shown && !openAsk) || running) return;
   // The form must be complete to plan (it may have been emptied); say so instead of doing nothing.
   if (!$<HTMLFormElement>("#routeForm").reportValidity()) { $("#rpLive").textContent = "Fill in the form on the left first."; return; }
+  // Asked before there was a route: the answer goes with the request, and the route is planned now.
+  if (openAsk && !shown) {
+    asked.push({ q: openAsk.q, a: text });
+    openAsk = null;
+    why.value = ""; fitBox();
+    plan_(false, true);
+    return;
+  }
+  openAsk = null;
+  if (!shown) return;
   if (!chat.length) chat.push({ route: routeLine(shown), title: shown.title, fresh: true });
   chat.at(-1)!.said = text;
   why.value = ""; fitBox();
@@ -290,9 +317,12 @@ function send() {
 
 /** Plans a route: a new one, or (`change`) what they just said in the chat: the one on screen changed for it, or their
  *  question about it answered. */
-async function plan_(change = false) {
+async function plan_(change = false, answering = false) {
   const form = $<HTMLFormElement>("#routeForm");
   if (!form.reportValidity()) return;
+  // (A route planned afresh from the form starts without the questions asked for the last one.)
+  if (!change && !answering) asked.length = 0;
+  openAsk = null;
   const live = $("#rpLive");
   // The model is fixed when the request starts: switching models meanwhile doesn't change who's answering.
   const model = routeModel();
@@ -310,7 +340,8 @@ async function plan_(change = false) {
   renderChat(pending);
   let reasoning = "";
   try {
-    const reply = await streamRequest<RoutePlan | { answer: string }>("/api/route-plan", {
+    const reply = await streamRequest<RoutePlan | { answer: string; ask?: Ask & { q: string } }>("/api/route-plan", {
+      clarified: asked,
       start: val("rpStart"), end: val("rpEnd"), startDate: val("rpDate"), days: +val("rpDays"), mode: val("rpMode"),
       maxHours: +val("rpHours"), ...(val("rpHours") === "0" && val("rpSurprise") === "random" ? { surprise: "random" } : {}),
       description: val("rpWhat"), stays: val("rpStays"),
@@ -319,6 +350,8 @@ async function plan_(change = false) {
       mustSee: !$("#rpMustRow").hidden && $<HTMLInputElement>("#rpMust").checked ? mustSees() : [],
     }, (l) => {
       live.textContent = `${modelLabel(model)}: ${liveText(l)}`;
+      // The same, where they're looking: a strip on top of the message box, with how far a counted step is.
+      drawStep($("#rpStep"), l, modelLabel(model));
       let changed = false;
       if (l.thinking && l.thinking !== pending.thinking) { pending.since ||= Date.now(); pending.thinking = l.thinking; changed = true; }
       if (l.reasoning && l.reasoning !== reasoning) {
@@ -331,10 +364,14 @@ async function plan_(change = false) {
     if (mine !== trip) return; // another trip is open now
     live.textContent = "";
     running = null;
-    const asked = chat.at(-1);
+    const turn = chat.at(-1);
     if ("answer" in reply) {
-      // A question: answered in the chat, the route stays.
-      if (asked?.said) { (asked.qa ||= []).push({ q: asked.said, a: reply.answer }); delete asked.said; }
+      // The planner asks them something first (with answers to pick from, in the message box): the route waits.
+      if (reply.ask) openAsk = { q: reply.ask.q, options: reply.ask.options, ...(reply.ask.multi ? { multi: true } : {}) };
+      // A question of theirs: answered in the chat, the route stays. (What the planner asks back is part of its answer.)
+      if (turn?.said) { (turn.qa ||= []).push({ q: turn.said, a: [reply.answer, reply.ask?.q].filter(Boolean).join("\n\n") }); delete turn.said; }
+      else if (reply.ask && reply.answer) askedNote = reply.answer;
+      if (!change && before && !shown && !reply.ask) showPlan(before);
       $<HTMLButtonElement>("#rpUse").hidden = !shown;
       remember(); renderChat(); idle();
       return;
@@ -351,7 +388,7 @@ async function plan_(change = false) {
     const last = chat.at(-1);
     if (change && last?.said) { $<HTMLTextAreaElement>("#rpWhy").value = last.said; delete last.said; fitBox(); }
     if (before) showPlan(before); else { renderChat(); idle(); }
-  }
+  } finally { drawStep($("#rpStep"), null); }
 }
 
 /** A place they starred and marked "on the way" ("Burg Hohenwerfen, Austria" matches "Burg Hohenwerfen"). */

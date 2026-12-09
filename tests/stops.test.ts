@@ -92,6 +92,14 @@ describe("stops on the way and odd place names", () => {
     expect(nameForms("Swiss Valley (Schwazer Land), Austria")).toEqual(["Swiss Valley (Schwazer Land), Austria", "Schwazer Land, Austria", "Swiss Valley, Austria"]);
     expect(nameForms("Vaduz, Liechtenstein")).toEqual(["Vaduz, Liechtenstein"]);
   });
+  it("tries each of two places named as one, and a region's places before the region", () => {
+    expect(nameForms("Bastei & Königstein Fortress, Germany")).toEqual(["Bastei & Königstein Fortress, Germany", "Bastei, Germany", "Königstein Fortress, Germany"]);
+    expect(nameForms("Salzkammergut: Mondsee & St. Gilgen, Austria")).toEqual(["Salzkammergut: Mondsee & St. Gilgen, Austria", "Mondsee, Austria", "St. Gilgen, Austria", "Salzkammergut, Austria"]);
+    expect(nameForms("Rigi and Pilatus")).toEqual(["Rigi and Pilatus", "Rigi", "Pilatus"]);
+    // A name that only looks joined is still tried whole first, and a plain one has nothing simpler.
+    expect(nameForms("Trinidad and Tobago")[0]).toBe("Trinidad and Tobago");
+    expect(nameForms("Hallstatt, Austria")).toEqual(["Hallstatt, Austria"]);
+  });
   it("puts a place they asked to see on the way on the leg with the least detour", () => {
     const stays = [stay("Lucerne", 47.05, 8.31, 3, [{ place: "Vaduz, Liechtenstein", why: "", way: true, lat: 47.14, lng: 9.52 }]), stay("Bregenz", 47.5, 9.75, 2)];
     const via = placeTrips([[47.37, 8.54], [47.05, 8.31], [47.5, 9.75], [47.37, 8.54]], stays);

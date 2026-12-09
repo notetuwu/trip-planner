@@ -1,5 +1,6 @@
 // All /api routes. Used by the production server (main.ts) and mounted into Vite's dev server (vite.config.ts).
 import fs from "node:fs";
+import { nameForms } from "./geo/name-forms";
 import { cloudModels } from "./ai/cloud-models";
 import { detectLocalModels } from "./ai/local-models";
 import { ensureOllama, gpuInfo, ollamaInstalled } from "./ai/ollama-start";
@@ -395,9 +396,13 @@ async function handle(req: Req, res: Res): Promise<boolean> {
       if (!q) sendJson(res, 400, { error: "Type a place name" });
       else {
         // (The map's view, where the page sends it: what's in it or near it comes first.)
-        const view = ["s", "w", "n", "e"].map(num);
-        sendJson(res, 200, await searchPlaces(q, num("lat"), num("lng"), url.searchParams.get("cc") || "", url.searchParams.get("quick") === "1",
-          view.every(Number.isFinite) ? { box: view as Box, zoom: num("z") } : undefined));
+        const view = ["s", "w", "n", "e"].map(num), quick = url.searchParams.get("quick") === "1";
+        const find = (text: string) => searchPlaces(text, num("lat"), num("lng"), url.searchParams.get("cc") || "", quick, view.every(Number.isFinite) ? { box: view as Box, zoom: num("z") } : undefined);
+        let hits = await find(q);
+        // Nothing by that name, and it reads as more than one ("Salzkammergut: Mondsee & St. Gilgen, Austria", a day
+        // trip as a model names it): the parts are looked for, the first that is found. Not while they're still typing.
+        if (!hits.length && !quick) for (const simpler of nameForms(q).slice(1, 5)) { hits = await find(simpler); if (hits.length) break; }
+        sendJson(res, 200, hits);
       }
     }
     // The fuel estimate: fuel prices per country (?cc=DE,AT) and euro exchange rates.

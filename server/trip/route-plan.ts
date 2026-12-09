@@ -2,6 +2,7 @@
 // to see, what kind of stays); the selected model proposes the stays, and every leg is then checked against the real
 // road route so overlong days are flagged instead of pretending they fit.
 import type { LatLng } from "../../shared/types";
+import { nameForms } from "../geo/name-forms";
 import { askModel } from "../ai/ask";
 import { parseJsonLoose } from "../ai/output";
 import { addDays } from "../config";
@@ -41,9 +42,12 @@ export interface RouteRequest {
   conversation?: { route: string; said?: string; qa?: { q: string; a: string }[] }[];
   /** Places they starred, to plan the route around; `how`: on the way between stays, or from a stay. */
   mustSee?: { name: string; lat?: number; lng?: number; how?: "way" | "stay" }[];
+  /** What the planner asked before the first route, and what they answered. */
+  clarified?: { q: string; a: string }[];
 }
-/** Their newest message in the route chat was a question: answered, the route left as it is. */
-export interface RouteAnswer { answer: string }
+/** Their newest message in the route chat was a question: answered, the route left as it is. Or (`ask`) the planner
+ *  asks them something first, with answers to pick from: something open that decides the whole route. */
+export interface RouteAnswer { answer: string; ask?: { q: string; options: string[]; multi?: boolean } }
 /** `way`: they asked to see it on the way, so it becomes a stop on a travel day rather than a day trip. */
 export interface PlannedDayTrip { place: string; why: string; way?: boolean; home?: boolean; lat?: number; lng?: number }
 export interface PlannedStay { city: string; country: string; nights: number; travel: Mode; why: string; dayTrips?: PlannedDayTrip[]; lat?: number; lng?: number }
@@ -209,14 +213,8 @@ export function placeTrips(points: LatLng[], stays: PlannedStay[], description =
   return via;
 }
 
-/** A place name as given, then simpler: the part in brackets, then without it (each keeping the country at the end). */
-export function nameForms(place: string): string[] {
-  const m = place.match(/^(.*?)\s*\(([^)]*)\)\s*(.*)$/);
-  if (!m) return [place];
-  const [, before, inside, after] = m, country = after.replace(/^,\s*/, "");
-  const withCountry = (t: string) => (country ? `${t.trim()}, ${country}` : t.trim());
-  return [...new Set([place, withCountry(inside), withCountry(before)].filter((q) => q.replace(/[,\s]/g, "")))];
-}
+// (A place name as given, then simpler ones to try when the map doesn't know it: geo/name-forms.ts.)
+export { nameForms };
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
@@ -282,6 +280,14 @@ Choose where the stays go so that this works, rather than dropping a place:
 ${must.join("\n")}
 ` : "";
 
+  // What they answered when the planner asked before the first route.
+  const clarified = (Array.isArray(req.clarified) ? req.clarified : []).slice(-4)
+    .map((c) => ({ q: String(c?.q || "").trim().slice(0, 300), a: String(c?.a || "").trim().slice(0, 600) })).filter((c) => c.q && c.a);
+  // The planner may ask one thing first, with answers to pick from, when the route hangs on it. Not again and again:
+  // after two answers, or right after one in the chat, it plans with what it has.
+  const justAsked = /\?\s*$/.test(talked.at(-1)?.a || "") && !!now?.said;
+  const askRule = clarified.length >= 2 || justAsked ? "They have answered what you asked: don't ask again, plan the route now with what you know, and say in \"reasoning\" what you assumed."
+    : `Asking first: when something that decides the whole route is open, and guessing wrong would waste the plan (two very different regions fit what they wrote equally well; a place they named lies far off any sensible route; what they wrote contradicts itself or the form), ask ONE short question instead of planning, with 2 to 5 answers to pick from. Then reply with only {"question": "the short question", "options": ["a likely answer", "another one", "a third"], "multi": false} ("multi": true when several answers can apply at once). Ask rarely: when what they wrote is enough for a good route, plan it and say in "reasoning" what you assumed. Never ask for what the form already says (the start and end, the dates and length, how they travel, the hours a day, the budget).`;
   report({ type: "status", text: now?.said ? "Changing the route…" : dice ? `Rolled the dice: ${dice.regions.join(", ")}…` : "Thinking up a route…" });
   const surprise = !anywhere ? "" : dice ? `
 Fully random: the dice picked where this trip goes, in this order or whichever order makes the shortest flights: ${dice.regions.join("; ")}.${req.description ? "" : ` Theme, also picked by the dice: ${dice.theme}.`} Build the trip around exactly these, wherever they are and however far apart; don't swap them for places you like better. Only if one is ruled out by what they said, or a poor choice in that season, replace it with the closest good alternative and say so in "reasoning". Inside each region, the places that make it special, famous and unexpected alike. Places they name are included too. Whatever they rule out (a country, a kind of place) stays ruled out, transfers and day trips included.` : `
@@ -297,7 +303,9 @@ Length: ${days} days, so ${nights} nights away.
 Travel: ${anywhere ? `${mode && mode !== "flight" ? `${howText} on the ground, flying wherever a place is too far or across water for that` : howText}; a travel day may take however long it takes` : `${howText}; at most about ${maxHours} h of travel on a travel day`}.${month ? `
 Season: they travel in ${month}. Suggest only what works then (no skiing or ski jumps outside winter, no closed mountain passes or huts in winter, no summer-only things out of season).` : ""}
 ${req.travelers ? `Travelers: ${req.travelers}. ` : ""}${req.interests ? `Interests: ${req.interests}.` : ""}${Number(req.budget) > 0 ? ` Budget: about ${Math.round(Number(req.budget))} ${String(req.currency || "EUR").slice(0, 3)} ${req.budgetPer === "person" ? "per person " : ""}a day for activities, food and getting around (stays come on top).` : ""}
-What they want: ${req.description || (anywhere ? "no preferences: surprise them" : "a varied, scenic trip")}${surprise}
+What they want: ${req.description || (anywhere ? "no preferences: surprise them" : "a varied, scenic trip")}${surprise}${clarified.length ? `
+You asked them before planning, and they answered. Their answers count like what they wrote above:
+${clarified.map((c) => `You asked: "${c.q}" They answered: "${c.a}"`).join("\n")}` : ""}
 ${req.stays ? `Kind of places to stay: ${req.stays}` : ""}
 ${mustText}${again}
 Choose the stays in travel order, between the start and the end (not the start or end themselves). Give them ${nights} nights in total. ${routeRule} Spend 2-3 nights where there is a lot to see (so there are full days for day trips), 1 night for a stop on the way. Favour the places and regions they asked for; "maybe" means include it if it fits well. People they want to visit (family, friends) get a stay where it fits the route. A town they name is the stay for its area: don't add another stay within about 40 km of it (or of any other stay).
@@ -305,6 +313,8 @@ Mind what beds cost: tiny, famous places with few and pricey places to stay (Hal
 The route must flow${roundTrip ? " as one loop" : " in one direction"}: each stay moves on from the last, and it never returns to a region it already left (no back and forth, no doubling back across a country). Group the stays by region and visit each region once.
 Day trips: when they mention a place as a day trip ("a day trip to X", "a day in X"), or a place is small and close to a better base (a small country such as Liechtenstein, a single sight, a lake), don't make it a stay of its own: put it in "dayTrips" of the stay closest to it (one with 2+ nights). Only add day trips they asked for or that clearly fit what they want; most stays have none. A sight in the stay's own town is not a day trip (the days are planned later): a day trip goes somewhere else. Use real place names that a map can find (a town or a sight, with its country).
 On the way: a place they ask to see or stop at on the way ("X on the way", "stop at X on the drive", "pass through X", "drop someone off at X"), in the description or in the chat, is never a stay and never a day trip: put it in "onTheWay" of the stay they arrive at after passing it, or in "onTheWayHome" when it's on the drive from the last stay to the end. Only for places they mention that way; leave these empty otherwise. Never on a leg they fly: there's nothing to stop at on a flight.
+${askRule}
+Decide, don't deliberate: weigh at most two ways the route could go, pick one and stay with it. Don't go back over a choice you've made, don't recount the nights more than once, and don't list alternatives you won't use. A good route now beats a perfect one after a long think.
 Reply with only JSON:
 {"reasoning": "first, think it through in a few short sentences: ${now?.said ? "what you change in the route on their screen and why, " : ""}the regions, the order of the loop, where the day trips go, how the nights split", "title": "short trip name", "summary": "2-3 sentences on the route", "stays": [{"city": "town", "country": "country", "nights": 2, ${mode && !anywhere ? "" : `"travel": "car|train|bus|ferry|flight (how they get here from the previous place)", `}"why": "one short sentence: what's there and why stay", "dayTrips": [{"place": "town or sight, country", "why": "a few words"}], "onTheWay": [{"place": "town or sight, country", "why": "a few words"}]}], "onTheWayHome": [{"place": "town or sight, country", "why": "a few words"}]${anywhere ? `, "homeTravel": "car|train|bus|ferry|flight (how they get from the last stay to the end)"` : ""}}`;
 
@@ -322,6 +332,11 @@ Reply with only JSON:
     },
     onRetry: (text) => report({ type: "status", text }),
   }));
+  // A question for them instead of a route (see askRule): the answers to pick from go with it.
+  if (!parsed?.stays?.length && typeof parsed?.question === "string" && parsed.question.trim()) {
+    const options = [...new Set((Array.isArray(parsed.options) ? parsed.options : []).filter((o: unknown) => typeof o === "string").map((o: string) => o.trim().slice(0, 120)).filter(Boolean))].slice(0, 6) as string[];
+    if (options.length >= 2) return { answer: typeof parsed.answer === "string" ? parsed.answer.trim().slice(0, 2000) : "", ask: { q: parsed.question.trim().slice(0, 300), options, ...(parsed.multi === true ? { multi: true } : {}) } };
+  }
   if (now?.said && typeof parsed?.answer === "string" && parsed.answer.trim() && !parsed.stays?.length) return { answer: parsed.answer.trim().slice(0, 8000) };
   const stays: PlannedStay[] = (Array.isArray(parsed?.stays) ? parsed.stays : [])
     .filter((s: any) => s && typeof s.city === "string" && s.city.trim())
@@ -340,8 +355,26 @@ Reply with only JSON:
   // Where everything is, then the real road distance and time of each leg travelled by road.
   for (const [k, s] of stays.entries()) {
     report({ type: "status", text: `Checking where the stays are (${k + 1} of ${stays.length})…` });
-    const c = await locate(s.country ? `${s.city}, ${s.country}` : s.city);
-    if (c) { s.lat = c[0]; s.lng = c[1]; }
+    // The town as the model names it. Models get this wrong in two ways that the map can put right. The country: a
+    // town given the trip's main country ("Salzburg, Germany"), which finds nothing or a namesake village. And the
+    // name: more than a town in the "city" ("Hallstatt, Austria", "Salzkammergut: Mondsee & St. Gilgen, Austria").
+    const full = s.city.includes(",") || !s.country ? s.city : `${s.city}, ${s.country}`;
+    let hit = null as Awaited<ReturnType<typeof locateTown>> | null, as = "";
+    for (const q of nameForms(full)) { hit = await locateTown(q).catch(() => null); if (hit) { as = q; break; } }
+    // By its name alone as well: where that is another place than "town, country", the one nearer the stay before
+    // (or the start) is the one meant, since a route goes on from where it was.
+    if (s.country && !s.city.includes(",")) {
+      const alone = await locateTown(s.city).catch(() => null);
+      const prev = stays.slice(0, k).reverse().find((x) => x.lat != null), back: LatLng | null = prev ? [prev.lat!, prev.lng!] : from.at;
+      if (alone && (!hit || (km([alone.lat, alone.lng], [hit.lat, hit.lng]) > 50 && back && km(back, [alone.lat, alone.lng]) < km(back, [hit.lat, hit.lng])))) { hit = alone; as = s.city; }
+    }
+    if (hit) {
+      s.lat = hit.lat; s.lng = hit.lng;
+      if (hit.country) s.country = hit.country;
+      // (More than a town was written: the stay is called what was found, "Mondsee".)
+      if (as !== full && as !== s.city && hit.name) s.city = hit.name;
+      else if (s.city.includes(",")) s.city = s.city.split(",")[0].trim();
+    }
   }
   const before = stays.length;
   mergeClose(stays, req.description || "");
