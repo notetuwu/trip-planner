@@ -43,6 +43,11 @@ export interface Settings {
   seenVersion: string;
   /** Where the map's downloaded transport lines are kept ("" = in the app's cache folder; Settings → General → Map). */
   linesDir: string;
+  /** Local model programs (Settings → Local models): which are started by themselves when they're installed and not
+   *  running. Ollama: whenever models are looked for. Strata: with the app, the model it ran last. */
+  autoStart: { ollama: boolean; strata: boolean };
+  /** The model Strata ran last, as "family/size" ("" = none yet). */
+  strataModel: string;
   tune: Tune;
   app: AppPrefs;
 }
@@ -187,6 +192,7 @@ function cleanTune(t: Partial<Tune> = {}, base: Tune = TUNE_DEFAULTS): Tune {
 
 const FILE = path.join(ROOT, "settings.json");
 const CTX = [0, 16384, 32768, 65536, 131072, 196608, 262144];
+const isStrataModel = (v: unknown): v is string => typeof v === "string" && /^[\w.\-]{0,60}\/[\w.\-]{1,60}$/.test(v);
 const isVersion = (v: unknown): v is string => typeof v === "string" && /^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(v);
 export const newToken = () => crypto.randomBytes(18).toString("base64url");
 
@@ -207,6 +213,9 @@ export function readSettings(): Settings {
     quickstartSeen: saved.quickstartSeen === true,
     seenVersion: isVersion(saved.seenVersion) ? saved.seenVersion : "",
     linesDir: typeof saved.linesDir === "string" ? saved.linesDir : "",
+    // (Ollama was always started when it wasn't running, so that stays on until it's switched off.)
+    autoStart: { ollama: saved.autoStart?.ollama !== false, strata: saved.autoStart?.strata === true },
+    strataModel: isStrataModel(saved.strataModel) ? saved.strataModel : "",
     tune: cleanTune(saved.tune),
     app: cleanApp(saved.app),
   };
@@ -215,7 +224,7 @@ export function readSettings(): Settings {
 /** The planning options in effect. */
 export const tune = () => readSettings().tune;
 
-export function writeSettings(next: Partial<Omit<Settings, "tune" | "app">> & { tune?: Partial<Tune>; app?: Partial<AppPrefs> }) {
+export function writeSettings(next: Partial<Omit<Settings, "tune" | "app" | "autoStart">> & { autoStart?: Partial<Settings["autoStart"]>; tune?: Partial<Tune>; app?: Partial<AppPrefs> }) {
   const now = readSettings();
   const s: Settings = {
     window: next.window === "app" || next.window === "browser" ? next.window : now.window,
@@ -232,6 +241,8 @@ export function writeSettings(next: Partial<Omit<Settings, "tune" | "app">> & { 
     seenVersion: isVersion(next.seenVersion) ? next.seenVersion : now.seenVersion,
     // Set only through the lines' own call (it moves what's there first), never from the settings form.
     linesDir: typeof next.linesDir === "string" ? next.linesDir : now.linesDir,
+    autoStart: { ollama: typeof next.autoStart?.ollama === "boolean" ? next.autoStart.ollama : now.autoStart.ollama, strata: typeof next.autoStart?.strata === "boolean" ? next.autoStart.strata : now.autoStart.strata },
+    strataModel: isStrataModel(next.strataModel) ? next.strataModel : now.strataModel,
     tune: next.tune ? cleanTune(next.tune, now.tune) : now.tune,
     app: next.app ? cleanApp({ ...now.app, ...next.app, newTrip: { ...now.app.newTrip, ...(next.app.newTrip || {}) } }, now.app) : now.app,
   };

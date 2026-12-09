@@ -30,6 +30,7 @@ import { handleHistory, handleRescue, handleSaves } from "./routes/saves";
 import { tripCards } from "./routes/trips";
 import { handleLan, handleSettings } from "./routes/settings";
 import { handleOllama } from "./routes/ollama";
+import { ensureStrata, handleStrata } from "./routes/strata";
 import { handleSearxng, searxngInfo, startSearxngIfChosen } from "./routes/searxng";
 import { readSettings } from "./settings";
 import { handleCurrent } from "./routes/current";
@@ -63,6 +64,8 @@ export function startup() {
   console.log(`Place lists: ${listSummaries().map((l) => `${l.name} (${l.count})`).join(", ") || "none yet"}`);
   // Looking for the CLI starts a process, so it's done after the server is up rather than delaying it.
   setTimeout(() => console.log(`Claude CLI: ${findClaude() || "NOT FOUND (set CLAUDE_BIN)"}`), 1500);
+  // Strata, when Settings → Local models says it starts by itself: the model it ran last.
+  setTimeout(() => { if (readSettings().autoStart.strata) void ensureStrata(); }, 2500);
   // Research goes to SearXNG on this computer: have Docker and it running by the time it's needed.
   setTimeout(startSearxngIfChosen, 4000);
   // Trips synced with Drive folders (only when signed in): a look a little after start, then every few minutes.
@@ -104,6 +107,7 @@ async function handle(req: Req, res: Res): Promise<boolean> {
     if (path === "/api/settings") { await handleSettings(req, res); return true; }
     if (path === "/api/lan" || path.startsWith("/api/lan/")) { await handleLan(req, res, path); return true; }
     if (path === "/api/ollama" || path.startsWith("/api/ollama/")) { await handleOllama(req, res, path); return true; }
+    if (path === "/api/strata" || path.startsWith("/api/strata/")) { await handleStrata(req, res, path); return true; }
     if (path === "/api/searxng" || path.startsWith("/api/searxng/")) { await handleSearxng(req, res, path); return true; }
     // An email attached in the chat (or kept with the trip), made ready to show: { data } (base64 of the .eml).
     if (method === "POST" && path === "/api/mail/view") {
@@ -255,7 +259,7 @@ async function handle(req: Req, res: Res): Promise<boolean> {
       sendJson(res, 202, { warming: warmNearby(Array.isArray(body?.stays) ? body.stays : []) });
     }
     else if (method === "GET" && path === "/api/models") {
-      const ollamaUp = await ensureOllama(); // starts an installed Ollama that isn't running
+      const ollamaUp = await ensureOllama(true); // starts an installed Ollama that isn't running (unless Settings says not to)
       const [local, cloud] = await Promise.all([detectLocalModels(), cloudModels()]);
       sendJson(res, 200, { claude: !!findClaude(), local, cloud: cloud.models, errors: cloud.errors, keys: keyStatus(),
         ollama: { installed: ollamaInstalled(), running: ollamaUp } });
@@ -263,7 +267,7 @@ async function handle(req: Req, res: Res): Promise<boolean> {
     // The quick-start guide: what's there to plan with (Claude Code, API keys, Ollama and its models) and to research
     // with (the search engine, a Brave key, Docker and SearXNG).
     else if (method === "GET" && path === "/api/setup") {
-      const s = readSettings(), ollamaUp = await ensureOllama();
+      const s = readSettings(), ollamaUp = await ensureOllama(true);
       const [local, searxng] = await Promise.all([detectLocalModels(), searxngInfo()]);
       sendJson(res, 200, {
         claude: !!findClaude(), keys: keyStatus(),

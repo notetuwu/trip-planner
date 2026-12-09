@@ -78,7 +78,7 @@ export async function handleOllama(req: Req, res: Res, path: string) {
   const body = req.method === "GET" ? null : await readJson(req);
   const name = String(body?.name || "").trim();
   if (req.method === "GET" && path === "/api/ollama") {
-    const running = await ensureOllama();
+    const running = await ensureOllama(true);
     const [version, tags, ps, gpu]: [string, any, any, Awaited<ReturnType<typeof gpuInfo>>] = await Promise.all([
       running ? ollama("/api/version").then((r) => r.json()).then((j: any) => String(j.version || "")).catch(() => "") : "",
       running ? ollama("/api/tags").then((r) => r.json()).catch(() => ({ models: [] })) : { models: [] },
@@ -102,6 +102,12 @@ export async function handleOllama(req: Req, res: Res, path: string) {
       installOllama();
     }
     sendJson(res, 200, { ...install, command: INSTALL_COMMAND, canRun: process.platform === "win32" });
+    return;
+  }
+  // Started by hand (for when Settings says it doesn't start by itself).
+  if (req.method === "POST" && path === "/api/ollama/start") {
+    if (await ensureOllama()) sendJson(res, 200, { ok: true });
+    else sendJson(res, 409, { error: ollamaInstalled() ? "Ollama didn't answer after it was started. Try again in a moment." : "Ollama isn't installed here." });
     return;
   }
   if (req.method === "GET" && path === "/api/ollama/pulls") { sendJson(res, 200, [...pulls.values()].map(pullView)); return; }

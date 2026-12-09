@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { GpuInfo } from "../../shared/types";
+import { readSettings } from "../settings";
 import { getJson } from "../util/http";
 import { OLLAMA_URL } from "./local-models";
 
@@ -33,14 +34,17 @@ const running = () => getJson(`${OLLAMA_URL}/api/tags`, 800).then(() => true, ()
 
 let starting: Promise<boolean> | null = null, lastTry = 0;
 
-/** Makes sure Ollama answers: starts it if it's installed but not running (at most every 2 minutes). Waits up to ~15 s. */
-export function ensureOllama(): Promise<boolean> {
+/** Makes sure Ollama answers: starts it if it's installed but not running (at most every 2 minutes). Waits up to ~15 s.
+ *  `byItself`: nobody asked for Ollama just now (the models are only being listed), so it is started only when
+ *  Settings → Local models says it starts by itself. */
+export function ensureOllama(byItself = false): Promise<boolean> {
   if (starting) return starting;
   starting = (async () => {
     if (await running()) return true;
+    if (byItself && !readSettings().autoStart.ollama) return false;
     // Only the default local address: a custom OLLAMA_URL may be another machine.
     const launcher = /^http:\/\/(127\.0\.0\.1|localhost):11434$/.test(OLLAMA_URL) ? ollamaLauncher() : null;
-    if (!launcher || Date.now() - lastTry < 120_000) return false;
+    if (!launcher || (byItself && Date.now() - lastTry < 120_000)) return false;
     lastTry = Date.now();
     console.log("Ollama is installed but not running; starting it.");
     try {

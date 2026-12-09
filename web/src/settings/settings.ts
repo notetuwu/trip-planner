@@ -39,11 +39,21 @@ import { markNewSince, setRollback, updateLog } from "./update-log";
 
 interface Tune { language: string; detail: string; places: string; lookups: number; fixRounds: number; thinking: string; temperature: number; keepAlive: string; pages: string; search: string; localPlan: string; planner: string; researchModel: string }
 export type ServiceKey = "brave" | "geoapify" | "google";
-interface Settings { window: "app" | "browser"; numCtx: number; checkUpdates: boolean; serviceKeys?: Record<ServiceKey, KeyStatus>; braveKeySet: boolean; geoapifyKeySet: boolean; googleKeySet: boolean; searxngUrl: string; /** Open inside a portal that has SearXNG set up: research searches through that one. */ portalSearxng?: { name: string; url: string } | null; lan: boolean; packaged: boolean; appWindow: boolean; dataDir: string; version: string; tune: Tune; app?: AppPrefs }
+interface Settings { window: "app" | "browser"; numCtx: number; checkUpdates: boolean; serviceKeys?: Record<ServiceKey, KeyStatus>; braveKeySet: boolean; geoapifyKeySet: boolean; googleKeySet: boolean; searxngUrl: string; /** Open inside a portal that has SearXNG set up: research searches through that one. */ portalSearxng?: { name: string; url: string } | null; lan: boolean; /** Which local model programs start by themselves, and the model Strata ran last ("family/size"). */ autoStart: { ollama: boolean; strata: boolean }; strataModel: string; packaged: boolean; appWindow: boolean; dataDir: string; version: string; tune: Tune; app?: AppPrefs }
 interface Pull { name: string; status: string; total: number; completed: number; error?: string; done: boolean; started: number }
 interface OllamaModel { name: string; size: number; params: string; quant: string; loaded: boolean }
 interface OllamaInfo { installed: boolean; running: boolean; version: string; gpu: GpuInfo | null; models: OllamaModel[]; pulls: Pull[] }
 interface OllamaInstall { phase: "idle" | "running" | "done" | "error"; log: string[]; error: string; started: number; command: string; canRun: boolean }
+interface StrataModel { family: string; familyTitle: string; model: string; id: string; about: string; sizeGb: number; /** Strata's word for this computer: fits, tight, slower, disk. */ fit: string; fitWords: string; installed: boolean; recommended: boolean; experimental: boolean }
+interface StrataJob { family: string; model: string; phase: "running" | "done" | "error"; line: string; pct: number | null; /** The file downloading now, its bytes here and in all, and bytes a second. */ file: string; done: number; total: number; rate: number; log: string[]; error: string }
+interface StrataInfo {
+  installed: boolean; version: string; running: boolean; serving: string[]; url: string; managed: boolean; gpu: GpuInfo | null; last: string;
+  models: { id: string; problem: string; family: string; model: string }[];
+  /** Strata's catalog, sized up for this computer; catalogWhole false: it couldn't be read, only Qwen4's builds are here. */
+  catalog: StrataModel[]; catalogWhole: boolean;
+  job: StrataJob | null; install: OllamaInstall;
+}
+interface StrataPlan { family: string; model: string; title: string; sizeGb: number; download: string; warnings: string[] }
 interface LanStatus { running: boolean; port: number; since: number; error: string; urls: string[]; awayUrls?: string[]; tailscale?: boolean; platform?: string }
 interface LibModel { name: string; description: string; caps: string[]; sizes: string[]; downloads: number; context: string; updated: string; cloudOnly: boolean }
 interface LibTag { name: string; sizeGb: number; context: string; inputs: string }
@@ -69,6 +79,9 @@ const KEY_TABS: Tab[] = ["ai", "search", "photos"];
 /** AI models: the provider whose page is open ("" = the list of them). */
 type Provider = CloudProvider | "claude";
 let aiOpen: Provider | "" = "";
+/** Local models: the page that's open ("" = the list): a program that runs them, or how they plan. */
+type LocalPage = "ollama" | "strata" | "plan";
+let localOpen: LocalPage | "" = "";
 let tab: Tab = "general", settings: Settings | null = null, ollama: OllamaInfo | null = null, lan: LanStatus | null = null;
 /** The search box's text; while it has some, the page shows the settings that match instead of a tab. */
 let find = "";
@@ -84,6 +97,11 @@ let updates: UpdateState | null = null, checking = false;
 /** Set while Settings shows what an update brought: the version it came from ("" = not known). */
 let updatedFrom: string | null = null;
 let setup: OllamaInstall | null = null, setupPoll: number | undefined;
+// Strata (the card under Ollama's): how it stands, the name typed for another model and what Strata said about it.
+/** What's typed into Strata's model browser, and the families open in it. */
+let strataFilter = "";
+const strataOpen = new Set<string>(["qwen4-35b-a3b"]);
+let strata: StrataInfo | null = null, strataPoll: number | undefined, strataQuery = "", strataPlan: StrataPlan | "loading" | null = null, strataNote = "";
 
 const gb = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(bytes > 10 * 1024 ** 3 ? 0 : 1)} GB`;
 const count = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}K` : String(n));
@@ -92,7 +110,7 @@ const dialog = () => $<HTMLDialogElement>("#settingsDialog");
 /** Opens Settings at a tab; onKeyChange runs when it closes, if an AI key was added or removed meanwhile. */
 export async function openSettings(which: Tab = tab, onKeyChange?: () => void, provider: Provider | "" = "") {
   if (!offered(which)) { openPortalSettings(); return; }
-  tab = which; find = ""; aiOpen = "";
+  tab = which; find = ""; aiOpen = ""; localOpen = "";
   updatedFrom = null;
   keysChanged = false; onKeysClosed = onKeyChange || null;
   aiOpen = provider; aiModels = null;
@@ -131,6 +149,7 @@ async function loadUpdates() {
 
 function loadModelsTab() {
   loadOllama();
+  loadStrata();
   if (!recs && !recsError) loadRecs();
   if (!results && !searching) search();
 }
@@ -140,6 +159,48 @@ async function loadOllama() {
   if (ollama && !ollama.installed && !setup) setup = await api<OllamaInstall>("/api/ollama/install").catch(() => null);
   renderModels();
   watchPulls();
+}
+
+/** Strata's state; while it installs, or gets or starts a model (and the settings are open), looked at every second. */
+async function loadStrata() {
+  const was = strata?.job?.phase === "running" || strata?.install.phase === "running";
+  strata = await api<StrataInfo>("/api/strata").catch(() => strata);
+  const busy = strata?.job?.phase === "running" || strata?.install.phase === "running";
+  if (was && !busy) refreshModels(); // a model started (or stopped): the model menu shows it too
+  // While a download goes on, only its figures are changed where they stand: drawing the page again every second
+  // would start the bar's and the arrow's animations over each time, and take the cursor out of a field. Ollama's
+  // page isn't touched at all by Strata's progress.
+  const box = document.querySelector<HTMLElement>("#setMain [data-strata-job]"), job = strata?.job;
+  if (was && busy && job && box?.dataset.strataJob === `${job.family}/${job.model}`) {
+    const p = strataProgress(job), bar = box.querySelector<HTMLElement>(".bar")!;
+    box.querySelector<HTMLElement>("[data-sj=status]")!.textContent = p.status;
+    box.querySelector<HTMLElement>("[data-sj=pct]")!.textContent = p.pct;
+    box.querySelector<HTMLElement>("[data-sj=foot]")!.textContent = p.foot;
+    box.querySelector<HTMLElement>(".pull-status")!.title = job.line;
+    bar.classList.toggle("indeterminate", job.pct == null);
+    bar.querySelector<HTMLElement>("i")!.style.width = `${job.pct != null ? Math.max(job.pct, 1) : 35}%`;
+  } else if (!(was && busy && localOpen === "ollama") && localOpen !== "plan") renderModels();
+  clearTimeout(strataPoll);
+  if (busy && dialog().open) strataPoll = window.setTimeout(loadStrata, 1000);
+}
+
+/** A job's progress in words: what it's doing, how far, and of what. */
+function strataProgress(job: StrataJob) {
+  const gbs = (n: number) => (n / 1e9).toFixed(n >= 1e10 ? 1 : 2);
+  return {
+    status: job.file || /download/i.test(job.line) ? "Downloading…" : /load|start/i.test(job.line) ? "Starting the model…" : job.line.replace(/[.…]+$/, "").slice(0, 44) + "…",
+    pct: job.pct != null ? `${job.pct < 10 ? job.pct.toFixed(1) : Math.round(job.pct)}%` : "",
+    foot: job.file ? `${gbs(job.done)} of ${gbs(job.total)} GB${job.rate ? ` · ${(job.rate / 1e6).toFixed(0)} MB/s · ${strataLeft((job.total - job.done) / job.rate)} left` : ""} · ${job.file}` : job.line.match(/[\d.]+ of [\d.]+ GB/)?.[0] || "",
+  };
+}
+const strataLeft = (secs: number) => (secs >= 5400 ? `${Math.floor(secs / 3600)} h ${Math.round((secs % 3600) / 60)} min` : secs >= 90 ? `${Math.round(secs / 60)} min` : "about a minute");
+
+async function strataDo(path: string, body: object = {}) {
+  strataNote = "";
+  try { await api(path, { method: "POST", body: JSON.stringify(body) }); }
+  catch (e) { strataNote = (e as Error).message; }
+  await loadStrata();
+  refreshModels();
 }
 
 async function loadRecs() {
@@ -265,7 +326,7 @@ function loadAccountTab() {
 
 function showTab(t: Tab) {
   if (!offered(t)) { dialog().close(); openPortalSettings(); return; }
-  tab = t; find = ""; aiOpen = "";
+  tab = t; find = ""; aiOpen = ""; localOpen = "";
   render();
   $("#setMain").scrollTop = 0;
   if (tab === "models") loadModelsTab();
@@ -276,16 +337,20 @@ function showTab(t: Tab) {
 // ---- Search ----
 
 /** more: the rest of the row's words (its choices, "Miles, °F"), searched but not shown. */
-interface Hit { tab: Tab; title: string; hint: string; more?: string; open?: Provider }
+interface Hit { tab: Tab; title: string; hint: string; more?: string; open?: Provider; /** The page of Local models it's on. */ local?: LocalPage }
 
 /** Settings on the tabs that are drawn from live state (models, phone, updates), so the search finds them too. */
 const LIVE_HITS: Hit[] = [
   { tab: "models", title: "Ollama", hint: "Install or start Ollama, which runs AI models on your own computer." },
+  { tab: "models", local: "ollama", title: "Start Ollama by itself", hint: "Whether Ollama is started without you asking when it isn't running." },
   { tab: "models", title: "Graphics card", hint: "The GPU the models run on, and how much memory it has." },
-  { tab: "models", title: "Installed", hint: "The models on this computer; delete one to free space." },
-  { tab: "models", title: "Recommended", hint: "Models from ollama.com that fit your graphics card." },
-  { tab: "models", title: "Find models", hint: "Search the ollama.com library, or install a model by its exact name." },
-  { tab: "models", title: "Context size", hint: "How much a local model can read and write at once." },
+  { tab: "models", local: "ollama", title: "Installed", hint: "The models on this computer; delete one to free space." },
+  { tab: "models", local: "ollama", title: "Recommended", hint: "Models from ollama.com that fit your graphics card." },
+  { tab: "models", local: "ollama", title: "Find models", hint: "Search the ollama.com library, or install a model by its exact name." },
+  { tab: "models", title: "Strata", hint: "Install Strata, another way to run models on your own computer (it runs Qwen4), get a model and run it." },
+  { tab: "models", local: "strata", title: "Start its last model with the planner", hint: "Whether Strata's last model is started without you asking when the planner starts." },
+  { tab: "models", title: "How local models plan", hint: "In one go or step by step, thinking, creativity, how long a model stays loaded, and the context size." },
+  { tab: "models", local: "plan", title: "Context size", hint: "How much a local model can read and write at once." },
   { tab: "ai", open: "gemini", title: "Tier", hint: "Whether the Gemini key is on Google's free tier or has billing on." },
   { tab: "ai", open: "gemini", title: "Today", hint: "Gemini requests sent today per model, against their daily limits, and when they reset." },
   { tab: "ai", open: "gemini", title: "Your project's limits", hint: "Exact limits: read the Gemini key's limits from its Google Cloud project: no test requests spent." },
@@ -352,6 +417,7 @@ function jumpTo(h: Hit) {
   showTab(h.tab);
   // Something on a provider's own page (Gemini's tier, usage or limits): open it. A provider's row stays in the list.
   if (h.open && !PROVIDER_ROWS.some((p) => p.name === h.title)) { aiOpen = h.open; render(); }
+  if (h.local) { localOpen = h.local; render(); }
   // Some tabs draw after loading: look for the row a few times.
   let tries = 0;
   const look = () => {
@@ -609,7 +675,6 @@ function localPlanHtml() {
   if (!t) return "";
   const seg = tuneSeg(t), opt = tuneOpt;
   return `<div class="set-card">
-      <b class="card-title">How local models plan</b>
       <div class="set-row"><div><b>How they plan</b><div class="hint">In one go: the whole trip in one big request. Step by step: first an outline (which day goes where, with which of your places), then research for exactly those days, then each day on its own with only its places. Experimental: in tests with a 27B model, planning in one go gave better plans; try step by step if one go gets cut off or a smaller model can't manage the whole trip. Re-planning a day and fixes are always one request.</div></div>
         <div class="segs">${seg("localPlan", "whole", "In one go")}${seg("localPlan", "steps", "Step by step (experimental)")}</div></div>
       <div class="set-row"><div><b>Thinking</b><div class="hint">Models that can think first plan more carefully; off answers straight away (much faster, sometimes sloppier).</div></div>
@@ -866,6 +931,148 @@ async function installOllama() {
   }, 1500);
 }
 
+/** Strata, under Ollama's cards: its state, installing it, the models it has (one runs at a time), Qwen4's builds and
+ *  any other model by its name. */
+function strataHtml() {
+  const st = strata;
+  if (!st) return "";
+  const job = st.job, working = job?.phase === "running";
+  const isJob = (family: string, model: string) => !!job && job.model.toLowerCase() === model.toLowerCase() && (!family || !job.family || job.family === family);
+  const act = (family: string, model: string, have: boolean) => working && isJob(family, model)
+    ? `<div class="pull strata-pull" data-strata-job="${esc(`${job!.family}/${job!.model}`)}">
+        <div class="pull-head"><span class="pull-status" title="${esc(job!.line)}"><span class="dl-arrow">${icon("download")}</span><span data-sj="status">${esc(strataProgress(job!).status)}</span></span><b data-sj="pct">${strataProgress(job!).pct}</b></div>
+        <div class="bar${job!.pct != null ? "" : " indeterminate"}"><i style="width:${job!.pct != null ? Math.max(job!.pct, 1) : 35}%"></i></div>
+        <div class="pull-foot"><span data-sj="foot">${esc(strataProgress(job!).foot)}</span><button type="button" class="link-btn" data-strata-stop title="What was downloaded is kept; it goes on from there next time">Cancel</button></div></div>`
+    : `<button type="button" class="btn" data-strata-run="${esc(`${family}/${model}`)}" ${working || !st.managed ? "disabled" : ""} title="${have ? "Start this model. Strata runs one at a time: the one running now stops." : "Download this model, then start it"}">${icon(have ? "play" : "download")} ${have ? "Run" : "Get and run"}</button>`;
+  // The one running: the model last started from here, or the one whose name the server gives.
+  const named = (id: string) => st.serving.some((n) => n.toLowerCase() === id.toLowerCase());
+  const isOn = (m: { id: string; family: string; model: string }) => st.running && (named(m.id) || (!st.models.some((x) => named(x.id)) && st.last.toLowerCase() === `${m.family}/${m.model}`.toLowerCase()));
+  const stopBtn = `<button type="button" class="icon-btn" data-strata-stop title="Stop it (frees the graphics memory)" ${st.managed ? "" : "disabled"}>${icon("stop")}</button>`;
+  const status = st.running ? `<span class="dot ok"></span> Strata is running ${esc(st.serving[0] || "a model")}`
+    : working ? `<span class="dot warn"></span> Strata is starting ${esc(job!.model)}`
+    : st.installed ? `<span class="dot warn"></span> Strata is installed, with no model running`
+    : `<span class="dot off"></span> Strata isn't installed`;
+  const i = st.install;
+  const installRows = st.installed ? "" : !i.canRun ? `<div class="set-row"><div><b>Install from a terminal</b><div class="hint">Run Strata's installer in Terminal, then come back:</div>
+        <code class="set-path">${esc(i.command)}</code></div><button type="button" class="btn" id="strataCopyCmd">${icon("copy")} Copy</button></div>`
+    : i.phase === "running" ? `<div class="set-row"><div class="pull"><div class="bar indeterminate"><i></i></div><div class="hint">Installing Strata… ${esc(i.log.at(-1) || "downloading it")}</div></div></div>`
+    : i.phase === "error" ? `<div class="set-row"><div class="pull err">${icon("warn")} ${esc(i.error)}</div><a class="btn" href="https://github.com/Niko1221/Strata/releases/latest" target="_blank" rel="noopener">Strata's releases${ext()}</a></div>`
+    : `<div class="set-row"><div class="hint">Runs Strata's own install command (<code>${esc(i.command)}</code>). It installs into your own user folder, without administrator rights.</div></div>`;
+  const mine = st.models.map((m) => `
+    <div class="model-row">
+      <div class="m-name"><code>${esc(m.id)}</code>${isOn(m) ? ` <span class="fit ok">running</span>` : ""}${m.problem ? `<div class="hint">${icon("warn")} ${esc(m.problem)}</div>` : ""}</div>
+      <div class="m-act">${isOn(m) ? stopBtn : act(m.family, m.model, true)}</div>
+    </div>`).join("")
+    + (st.running && !st.models.some(isOn) ? `<div class="model-row"><div class="m-name"><code>${esc(st.serving[0] || "A model")}</code> <span class="fit ok">running</span><div class="hint">Started outside these settings</div></div><div class="m-act">${stopBtn}</div></div>` : "");
+  // The browser: Strata's catalog, a family at a time (open one to see its sizes), narrowed by what's typed.
+  const words = strataFilter.toLowerCase().split(/\s+/).filter(Boolean);
+  const matches = (m: StrataModel) => words.every((w) => `${m.familyTitle} ${m.family} ${m.model} ${m.about}`.toLowerCase().includes(w));
+  // Strata's own "fits" only means the model runs here, with whatever the graphics card can't hold kept in RAM
+  // (slower). So the badge goes by the card the model was made for, which its description names, against this
+  // computer's; without one it says only that the model runs.
+  const fitBadge = (m: StrataModel) => {
+    if (m.fit === "disk") return `<span class="fit bad">Not enough disk space</span>`;
+    const card = strataCard(m.about), mine = st.gpu?.memGb || 0;
+    if (card && mine && card.min > mine) return `<span class="fit warn" title="Your graphics card has ${mine} GB. The model still runs, with the rest kept in RAM, which is slower.">Made for ${card.min} GB cards: slower on yours</span>`;
+    if (m.fit === "tight") return `<span class="fit warn">Tight</span>`;
+    if (m.fit === "slower") return `<span class="fit warn">May run slower</span>`;
+    if (m.fit !== "fits") return m.fitWords ? `<span class="fit warn">${esc(m.fitWords)}</span>` : "";
+    if (card && mine) return `<span class="fit ok">${card.max >= mine ? "Made for your GPU" : "Fits your GPU"}</span>`;
+    return `<span class="cap" title="Strata says it runs on this computer. It doesn't say for which graphics card it was made: part of it may be kept in RAM, which is slower.">Runs on this PC</span>`;
+  };
+  // First the family being got now, then those with a model installed, then Qwen4 (the newest), then Strata's order.
+  const rank = (list: StrataModel[]) => (working && job!.family === list[0].family ? 0 : list.some((m) => m.installed) ? 1 : list[0].family.startsWith("qwen4") ? 2 : 3);
+  const families = [...new Set(st.catalog.map((m) => m.family))].map((f) => st.catalog.filter((m) => m.family === f)).filter((list) => list.some(matches)).sort((a, b) => rank(a) - rank(b));
+  const browser = families.map((list) => {
+    const f = list[0], shown = list.filter(matches), open = strataOpen.has(f.family) || words.length > 0 || (working && job!.family === f.family), sizes = list.map((m) => m.sizeGb).filter(Boolean);
+    return `<div class="lib-model${open ? " open" : ""}">
+      <button type="button" class="lib-head" data-strata-family="${esc(f.family)}">
+        <div class="m-name"><code>${esc(f.familyTitle)}</code>${list.some((m) => m.installed) ? ` <span class="fit ok">installed</span>` : ""}
+          <div class="hint">${list.length} size${list.length === 1 ? "" : "s"}${sizes.length ? ` · ${Math.min(...sizes).toFixed(0)}${sizes.length > 1 ? ` to ${Math.max(...sizes).toFixed(0)}` : ""} GB download` : ""}</div></div>
+        <span class="chev">${open ? "−" : "+"}</span>
+      </button>
+      ${open ? `<div class="lib-tags">${shown.map((m) => `
+        <div class="tag-row"><div><code>${esc(m.model)}</code> ${m.recommended ? `<span class="pick-badge">Strata's pick for this PC</span> ` : ""}${fitBadge(m)}${m.experimental ? ` <span class="cap">experimental</span>` : ""}
+            <div class="hint">${esc(m.about)}</div><div class="hint">${m.sizeGb ? `${m.sizeGb.toFixed(1)} GB download in all` : ""}</div></div>
+          <div class="m-act">${m.installed && !(working && isJob(m.family, m.model)) ? `<span class="ok-text">${icon("check")} Installed</span>` : act(m.family, m.model, false)}</div></div>`).join("")}</div>` : ""}
+    </div>`;
+  }).join("");
+  const builds = `<div class="lib-search strata-find"><span class="lib-search-icon">${icon("search")}</span>
+      <input id="strataFilter" type="search" placeholder="Find a model Strata runs: qwen4, coder, 4-bit…" value="${esc(strataFilter)}"></div>
+    ${browser || `<p class="hint">Nothing in Strata's list matches.</p>`}`;
+  const plan = strataPlan === "loading" ? `<p class="hint">Asking Strata…</p>` : strataPlan ? `
+    <div class="model-row"><div class="m-name"><code>${esc(strataPlan.title)}</code>
+        <div class="hint">${esc([strataPlan.sizeGb ? `${strataPlan.sizeGb.toFixed(1)} GB` : "", strataPlan.download].filter(Boolean).join(" · "))}</div>
+        ${strataPlan.warnings.map((w) => `<div class="hint">${icon("warn")} ${esc(w)}</div>`).join("")}</div>
+      <div class="m-act">${act(strataPlan.family, strataPlan.model, false)}</div></div>` : "";
+  return `<div class="set-card">
+      <div class="set-row"><div><b class="status">${status}${st.installed && /^\d+(\.\d+)+$/.test(st.version) ? ` <span class="hint">· version ${esc(st.version)}</span>` : ""}</b>
+        <div class="hint">${st.installed ? "It runs one model at a time, which stays in graphics memory until you stop it. A running model is in the Model menu, under Strata." : "Another program that runs AI models on your own computer. It runs Qwen4. Install it, then get a model here."}</div></div>
+        ${!st.installed && i.canRun && i.phase !== "running" ? `<button type="button" class="btn solid" id="strataInstall">${icon("download")} Install Strata</button>` : ""}</div>
+      ${installRows}
+      ${st.installed ? `<div class="set-row"><div><label class="inline-check"><input type="checkbox" id="autoStrata" ${settings?.autoStart.strata ? "checked" : ""}> <b>Start its last model with the planner</b></label>
+        <div class="hint">${settings?.strataModel ? `When the planner starts and Strata runs nothing, it starts ${esc(settings.strataModel.split("/")[1])}. ` : "Once you've run a model here, the planner starts it again when it starts. "}Off: a model only runs when you press Run.</div></div></div>` : ""}
+      ${job?.phase === "error" && job.error !== "Cancelled" ? `<div class="set-row"><div class="pull err">${icon("warn")} ${esc(job.model)} didn't start: ${esc(job.error)}</div></div>` : ""}
+      ${strataNote ? `<div class="set-row"><div class="pull err">${icon("warn")} ${esc(strataNote)}</div></div>` : ""}
+      ${st.installed ? mine : ""}
+    </div>
+    ${st.installed ? `<div class="set-card">
+      <b class="card-title">Models</b>
+      <p class="hint">${st.catalogWhole ? "Everything Strata offers, judged by Strata for this computer. Open a family to see its sizes. The download size is everything the model needs, not only its main file." : "Strata's full list couldn't be read, so only Qwen4's builds are here. Any other model can be got by its name below."}</p>
+      ${builds}
+      ${st.catalogWhole ? "" : `<div class="pull-other"><input id="strataQuery" placeholder="Another model Strata runs, by its size (q2_0), with its family first if several have it (qwen q2_0)" value="${esc(strataQuery)}"><button type="button" class="btn" id="strataCheck">${icon("search")} Check</button></div>
+      ${plan}`}
+    </div>` : ""}`;
+}
+
+/** The graphics card a Strata model's description says it is made for, in GB: "for a 12 to 16 GB graphics card",
+ *  "for a card of 32 GB or more", "on 20+ GiB cards", "an NVIDIA card with 16 GB or more". max is Infinity for
+ *  "or more". null when the description names none. */
+export function strataCard(about: string): { min: number; max: number } | null {
+  const noun = "(?:graphics cards?|cards?|GPUs?)", gb = "\\s*Gi?B";
+  const m = about.match(new RegExp(`(\\d+)(\\+)?(?:\\s*(?:to|-|–)\\s*(\\d+))?${gb}\\s+${noun}(\\s+or more)?`, "i"))
+    || about.match(new RegExp(`${noun} (?:of|with) (\\d+)()()${gb}(\\s+or more)?`, "i"));
+  // ("16% slower than Q2_0 on 12 GB cards" compares; it doesn't say what the model is made for.)
+  if (!m || /\bthan\b[^;.]*$/i.test(about.slice(0, m.index))) return null;
+  const min = Number(m[1]);
+  return { min, max: m[2] || m[4] ? Infinity : Number(m[3]) || min };
+}
+
+function wireStrata() {
+  document.querySelector<HTMLButtonElement>("#strataInstall")?.addEventListener("click", async () => {
+    if (!strata || !await askConfirm({ title: "Install Strata now?", text: `This runs the command from Strata's page:\n${strata.install.command}\n\nIt downloads Strata and installs it for your user. Models are separate, large downloads.`, ok: "Install" })) return;
+    strataDo("/api/strata/install");
+  });
+  document.querySelector<HTMLButtonElement>("#strataCopyCmd")?.addEventListener("click", () => navigator.clipboard.writeText(strata?.install.command || "").then(() => toast("Copied the command")));
+  $$<HTMLButtonElement>("#setMain [data-strata-run]").forEach((b) => { b.onclick = () => { const [family, model] = b.dataset.strataRun!.split("/"); strataPlan = null; strataDo("/api/strata/run", { family, model }); }; });
+  $$<HTMLButtonElement>("#setMain [data-strata-stop]").forEach((b) => { b.onclick = () => strataDo("/api/strata/stop"); });
+  const auto = (id: string, which: "ollama" | "strata") => {
+    const box = document.querySelector<HTMLInputElement>(id);
+    if (box) box.onchange = async () => { settings = await api<Settings>("/api/settings", { method: "POST", body: JSON.stringify({ autoStart: { [which]: box.checked } }) }); toast("Saved"); };
+  };
+  auto("#autoOllama", "ollama");
+  auto("#autoStrata", "strata");
+  $$<HTMLButtonElement>("#setMain [data-strata-family]").forEach((b) => { b.onclick = () => { const f = b.dataset.strataFamily!; if (strataOpen.has(f)) strataOpen.delete(f); else strataOpen.add(f); renderModels(); }; });
+  const filter = document.querySelector<HTMLInputElement>("#strataFilter");
+  if (filter) {
+    let typing: number | undefined;
+    filter.oninput = () => { clearTimeout(typing); typing = window.setTimeout(() => { strataFilter = filter.value.trim(); renderModels(); }, 250); };
+  }
+  const q = document.querySelector<HTMLInputElement>("#strataQuery");
+  if (!q) return;
+  const check = async () => {
+    const words = q.value.trim().split(/\s+/).filter(Boolean);
+    if (!words.length) return;
+    strataQuery = q.value.trim(); strataNote = ""; strataPlan = "loading"; renderModels();
+    try { strataPlan = await api<StrataPlan>("/api/strata/plan", { method: "POST", body: JSON.stringify(words.length > 1 ? { family: words[0], model: words[1] } : { model: words[0] }) }); }
+    catch (e) { strataPlan = null; strataNote = (e as Error).message; }
+    renderModels();
+  };
+  q.oninput = () => { strataQuery = q.value; };
+  q.onkeydown = (e) => { if (e.key === "Enter") check(); };
+  $("#strataCheck").onclick = check;
+}
+
 function renderModels() {
   const main = document.querySelector<HTMLElement>("#setMain");
   if (!main || tab !== "models" || find) return;
@@ -954,16 +1161,30 @@ function renderModels() {
       <div class="m-act"><button type="button" class="icon-btn" data-delete="${esc(m.name)}" title="Delete this model (frees ${gb(m.size)})">${icon("trash")}</button></div>
     </div>`).join("");
   const ctxOpts = [[0, "Automatic (as much as the trip needs)"], [16384, "16k tokens"], [32768, "32k tokens"], [65536, "64k tokens"], [131072, "128k tokens"], [196608, "192k tokens"], [262144, "256k tokens"]] as const;
-  const searchFocused = document.activeElement?.id === "libQuery";
-  main.innerHTML = `
-    <h3>Local models <button type="button" class="icon-btn" id="setRefresh" title="Check again">${icon("refresh")}</button></h3>
+  const searchFocused = document.activeElement?.id === "libQuery", strataFocused = ["strataQuery", "strataFilter"].includes(document.activeElement?.id || "") ? document.activeElement!.id : "";
+  // The tab is a list of three rows (as AI models is): the two programs that run models, and how local models plan.
+  // A row opens its own page, with the way back above it.
+  const refresh = `<button type="button" class="icon-btn" id="setRefresh" title="Check again">${icon("refresh")}</button>`;
+  const crumbs = (name: string) => `<h3 class="crumbs"><button type="button" class="ai-back">Local models</button><span class="crumb-sep" aria-hidden="true">›</span><span aria-current="page">${name}</span> ${refresh}</h3>`;
+  const st = strata, t = settings?.tune;
+  const rows: [LocalPage, string, string, string, string][] = [
+    ["ollama", "Ollama", "Runs many models, one loaded when it's asked. Install it, add and remove models.",
+      !o ? "" : o.running ? "ok" : o.installed ? "warn" : "off", !o ? "Checking…" : o.running ? `Running · ${o.models.length} model${o.models.length === 1 ? "" : "s"}` : o.installed ? "Not running" : "Not installed"],
+    ["strata", "Strata", "Runs Qwen4. One model at a time, which stays loaded until you stop it.",
+      !st ? "" : st.running ? "ok" : st.job?.phase === "running" ? "warn" : "off", !st ? "Checking…" : st.running ? `Running ${st.serving[0] || "a model"}` : st.job?.phase === "running" ? `Starting ${st.job.model}…` : st.installed ? "No model running" : "Not installed"],
+    ["plan", "How local models plan", "In one go or step by step, thinking, creativity, how long a model stays loaded, the context size.",
+      "", t ? `${t.localPlan === "steps" ? "Step by step" : "In one go"} · thinking ${t.thinking}` : ""],
+  ];
+  main.innerHTML = localOpen === "ollama" ? `${crumbs("Ollama")}
     <div class="set-card">
       <div class="set-row"><div><b class="status">${status}</b>
-        <div class="hint">${o?.running ? "Models run on your own computer: free and private." : o?.installed ? "The planner tries to start it; you can also open Ollama from the Start menu (or Applications on a Mac)." : "Ollama runs AI models on your own computer. Install it, then come back here to add a model."}</div></div>
+        <div class="hint">${o?.running ? "Models run on your own computer: free and private." : o?.installed ? (settings?.autoStart.ollama ? "The planner tries to start it; you can also open Ollama from the Start menu (or Applications on a Mac)." : "It doesn't start by itself (see below): press Start, or open Ollama from the Start menu (or Applications on a Mac).") : "Ollama runs AI models on your own computer. Install it, then come back here to add a model."}</div></div>
         ${o && !o.installed && !setup?.canRun ? `<a class="btn solid" href="https://ollama.com/download" target="_blank" rel="noopener">Download Ollama${ext()}</a>` : ""}
-        ${o && !o.installed && setup?.canRun && setup.phase !== "running" ? `<button type="button" class="btn solid" id="setInstallOllama">${icon("download")} Install Ollama</button>` : ""}</div>
+        ${o && !o.installed && setup?.canRun && setup.phase !== "running" ? `<button type="button" class="btn solid" id="setInstallOllama">${icon("download")} Install Ollama</button>` : ""}
+        ${o?.installed && !o.running ? `<button type="button" class="btn solid" id="setStartOllama">${icon("play")} Start Ollama</button>` : ""}</div>
+      ${o?.installed ? `<div class="set-row"><div><label class="inline-check"><input type="checkbox" id="autoOllama" ${settings?.autoStart.ollama ? "checked" : ""}> <b>Start Ollama by itself</b></label>
+        <div class="hint">When it's installed and not running, the planner starts it whenever it looks for models. Off: it only runs when you start it, or plan with one of its models.</div></div></div>` : ""}
       ${o && !o.installed && setup ? installRow(setup) : ""}
-      <div class="set-row"><div><b>${icon("cpu")} Graphics card</b><div class="hint">${gpu ? `${esc(gpu.name)} · ${gpu.memGb} GB${gpu.unified ? " shared memory" : ""}` : "Not detected (an NVIDIA card is read with nvidia-smi). Models still run, more slowly, on the processor."}</div></div></div>
     </div>
     ${o?.models.length ? `<div class="set-card"><b class="card-title">Installed</b>${mine}</div>` : ""}
     <div class="set-card">
@@ -985,16 +1206,36 @@ function renderModels() {
       <div class="pull-other"><input id="setPullName" placeholder="Or a model by its exact name, e.g. llama3.3:70b or hf.co/user/repo"><button type="button" class="btn" id="setPullGo" ${o?.running ? "" : "disabled"}>${icon("download")} Install</button></div>
       ${others.map((p) => `<div class="model-row"><div class="m-name"><code>${esc(p.name)}</code></div><div class="m-act">${action(p.name)}</div></div>`).join("")}
     </div>
+`
+    : localOpen === "strata" ? `${crumbs("Strata")}
+    ${strataHtml()}`
+    : localOpen === "plan" ? `${crumbs("How local models plan")}
     ${localPlanHtml()}
     <div class="set-card">
       <div class="set-row"><div><b>Context size</b><div class="hint">How much a local model can read and write at once. Automatic sizes it for each trip; a fixed size uses that much every time (more needs more graphics memory, and the model's own limit still applies).</div></div>
         <select id="setCtx">${ctxOpts.map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select></div>
+    </div>`
+    : `<h3>Local models ${refresh}</h3>
+    <p class="hint set-intro">Models that run on your own graphics card: free and private. Open a row to set it up. A running model is in the Model menu under Planning.</p>
+    <div class="set-card ai-list">${rows.map(([id, name, what, dot, text]) => `<button type="button" class="set-row ai-row" data-local="${id}">
+      <span><b>${name}</b><span class="hint">${what}</span></span><span class="ai-state">${text ? `<span class="dot ${dot}"></span> ${esc(text)}` : ""}</span><span class="ai-go">${icon("chevronDown")}</span></button>`).join("")}</div>
+    <div class="set-card">
+      <div class="set-row"><div><b>${icon("cpu")} Graphics card</b><div class="hint">${gpu ? `${esc(gpu.name)} · ${gpu.memGb} GB${gpu.unified ? " shared memory" : ""}` : "Not detected (an NVIDIA card is read with nvidia-smi). Models still run, more slowly, on the processor."}</div></div></div>
     </div>`;
-  $("#setRefresh").onclick = () => { recs = null; recsError = ""; loadOllama(); loadRecs(); };
-  const ctx = $<HTMLSelectElement>("#setCtx");
-  ctx.value = String(settings?.numCtx || 0);
-  ctx.onchange = async () => { settings = await api<Settings>("/api/settings", { method: "POST", body: JSON.stringify({ numCtx: +ctx.value }) }); toast("Saved: used for the next plan"); };
+  main.querySelector<HTMLButtonElement>(".ai-back")?.addEventListener("click", () => { localOpen = ""; renderModels(); main.scrollTop = 0; });
+  main.querySelectorAll<HTMLButtonElement>("[data-local]").forEach((b) => { b.onclick = () => { localOpen = b.dataset.local as LocalPage; renderModels(); main.scrollTop = 0; }; });
+  $("#setRefresh").onclick = () => { recs = null; recsError = ""; loadOllama(); loadStrata(); loadRecs(); };
+  wireStrata();
+  if (strataFocused) { const sq = document.querySelector<HTMLInputElement>("#" + strataFocused); sq?.focus(); sq?.setSelectionRange(sq.value.length, sq.value.length); }
+  document.querySelector<HTMLButtonElement>("#setStartOllama")?.addEventListener("click", async () => {
+    try { await api("/api/ollama/start", { method: "POST" }); } catch (e) { toast((e as Error).message); }
+    await loadOllama(); refreshModels();
+  });
+  const ctx = document.querySelector<HTMLSelectElement>("#setCtx");
+  if (ctx) ctx.value = String(settings?.numCtx || 0);
+  if (ctx) ctx.onchange = async () => { settings = await api<Settings>("/api/settings", { method: "POST", body: JSON.stringify({ numCtx: +ctx.value }) }); toast("Saved: used for the next plan"); };
   wireTune(renderModels);
+  if (localOpen !== "ollama") return; // the rest is Ollama's page
   const startPull = async (name: string) => {
     try { await api("/api/ollama/pull", { method: "POST", body: JSON.stringify({ name }) }); await loadOllama(); }
     catch (e) { toast((e as Error).message); }

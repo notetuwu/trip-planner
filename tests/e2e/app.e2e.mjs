@@ -963,7 +963,16 @@ test("settings open with their tabs: general, local models, phone", async () => 
   await page.eval(`document.querySelector('[data-tab="phone"]').click()`);
   assert.match(await page.eval(`document.querySelector("#setMain").textContent`), /Phone access is off/);
   await page.eval(`document.querySelector('[data-tab="models"]').click()`);
-  await page.waitFor(`/Ollama/.test(document.querySelector("#setMain .status")?.textContent || "")`, 20000, "local models tab");
+  // Local models is a list (Ollama, Strata, how they plan); a row opens its own page, with the way back above it.
+  await page.waitFor(`document.querySelectorAll("#setMain [data-local]").length === 3`, 20000, "local models: a row each");
+  await page.eval(`document.querySelector('[data-local="ollama"]').click()`);
+  await page.waitFor(`/Ollama/.test(document.querySelector("#setMain .status")?.textContent || "")`, 20000, "Ollama's page");
+  await page.eval(`document.querySelector("#setMain .ai-back").click()`);
+  await page.eval(`document.querySelector('[data-local="strata"]').click()`);
+  await page.waitFor(`/Strata/.test(document.querySelector("#setMain .status")?.textContent || "")`, 20000, "Strata's page");
+  await page.eval(`document.querySelector("#setMain .ai-back").click()`);
+  await page.eval(`document.querySelector('[data-local="plan"]').click()`);
+  await page.waitFor(`!!document.querySelector("#setMain #setCtx")`, 20000, "how local models plan, with the context size");
   await page.eval(`document.querySelector('[data-theme-choice="system"]')?.click(); localStorage.removeItem("trip-planner-theme")`);
 });
 

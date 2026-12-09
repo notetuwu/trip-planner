@@ -9,6 +9,7 @@ Everything has a setting in the app; these environment variables are optional:
 | `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY` | API keys (or add them in the app); also read from a `.env` file |
 | `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`, `OPENROUTER_BASE_URL`, `GEMINI_BASE_URL` | Send API requests through a proxy or compatible endpoint |
 | `OLLAMA_URL` | Ollama's address (default `http://127.0.0.1:11434`) |
+| `STRATA_URL` | Strata's address (default `http://127.0.0.1:8080`); Settings → Local models starts and stops models only at a local one |
 | `LOCAL_LLM_URLS` | More OpenAI-compatible servers to look for, comma-separated |
 | `OLLAMA_NUM_CTX` | The most context Ollama is given (default 128k; Settings → Local models can fix it) |
 | `BRAVE_API_KEY`, `SEARXNG_URL` | Search for local models' research (also in Settings → Search & places) |
