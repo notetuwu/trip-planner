@@ -12,7 +12,7 @@ import {
 } from "./portal-trip";
 import { clock, dayLabel, dayText, daysOf, findItem, freshLeg, insertAt, isPlanned, lengthFor, lengthOf, matchPlaces, matchedText, minutes, newItem, costOf, parseTime, planDays, recalled, relink, remember, shiftFrom, whichDay, fixGaps } from "./portal-days";
 import { planKind } from "../shared/agreed";
-import { SETTING_PARAMS, applySettings, newTripDefaults } from "./portal-settings";
+import { SETTING_PARAMS, SETUP_DONE, applySettings, newTripDefaults, setupQuestion } from "./portal-settings";
 import { summary } from "./routes/money";
 import { type RoutePlan, planRoute } from "./trip/route-plan";
 import { keepRescue } from "./util/versions";
@@ -160,6 +160,7 @@ export function liveTools(h: Helpers): Tool[] {
         max_hours: { type: "number", description: "Most hours of travel on a travel day, if they said. Default 4." },
         description: { type: "string", description: "What kind of trip they want, in their words: region, sights, pace, kind of stays. \"anything\" if they leave it open." },
         answer: { type: "string", description: "The user's answer to the question this tool asked last (the planner's own question about the route)." },
+        setup_done: SETUP_DONE,
         confirm: { type: "string", description: "Only the code this tool gave, after the user said yes to replacing a trip whose days are planned." },
         change: { type: "string", description: "Only when this chat showed the route as a card (no planner open): what the user wants changed in that card's route." },
       },
@@ -173,6 +174,9 @@ export function liveTools(h: Helpers): Tool[] {
       const a: Record<string, unknown> = { ...kept, ...Object.fromEntries(Object.entries(args).filter(([, v]) => v !== undefined && v !== null && v !== "")) };
       const t = front() && !text(a.trip) ? front() : text(a.trip) ? await pickTrip(bare(a.trip), chat) : null;
       if (!t) return { text: "There's no trip open in the planner. Ask the user what to call the new trip, create it with trip_new_trip, then plan its route." };
+      // (Who it's for, what it may cost, the pace and what they like: asked once, before anything is planned.)
+      const setup = setupQuestion(t, a);
+      if (setup) { routeTalk.set(chat, { at: Date.now(), args: a }); return { text: setup }; }
       // How long: days, or the dates.
       let days = Math.round(Number(a.days)) || 0;
       if (!days && ISO.test(text(a.start_date)) && ISO.test(text(a.end_date))) days = Math.round((Date.parse(text(a.end_date)) - Date.parse(text(a.start_date))) / 864e5) + 1;
@@ -561,13 +565,15 @@ export function liveTools(h: Helpers): Tool[] {
   const planDaysTool: Tool = {
     name: "plan_days", label: "Planning the days", saying: "Planning the days that are still empty.", slow: true,
     description: "Plans the days of the trip in front that have no plan yet (\"plan the remaining days\", \"plan the days in Salzburg\"), with the Trip planner's own day planner, and writes each into the planner as it's done, where the user sees them appear (trip_undo takes them all back). Days that already have a plan, planned by hand, described by the user or planned before, are left exactly as they are. Can take a few minutes.",
-    parameters: { type: "object", properties: { trip: DAY_ARGS.trip, stop: { type: "string", description: "Only the empty days in this town. Leave out for all of them." }, wishes: { type: "string", description: "Anything the user asked for these days in general (\"take it easy\", \"lots of hiking\")." } } },
+    parameters: { type: "object", properties: { trip: DAY_ARGS.trip, stop: { type: "string", description: "Only the empty days in this town. Leave out for all of them." }, wishes: { type: "string", description: "Anything the user asked for these days in general (\"take it easy\", \"lots of hiking\")." }, setup_done: SETUP_DONE } },
     async run(args, run) {
       const { ctx } = run, chat = text(ctx.chat, 80), t = await pickTrip(bare(args.trip), chat);
       if (!daysOf(t).length) settle(t);
       const days = daysOf(t), only = norm(bare(args.stop));
       if (!days.length) throw new Error(`"${t.saveName}" has no days yet: its route needs dates first (trip_plan_route).`);
       const empty = days.map((d, i) => ({ d, i })).filter(({ d }) => !isPlanned(d) && (!only || norm(d.city).startsWith(only) || only.startsWith(norm(d.city))));
+      const setup = empty.length ? setupQuestion(t, args) : "";
+      if (setup) return { text: setup };
       if (!empty.length) return { text: `${only ? `Every day in ${bare(args.stop)}` : `Every day of "${t.saveName}"`} already has a plan: nothing to plan. (To plan one again, describe it with trip_plan_day, or change it with trip_change_day.)` };
       // A few days of one town at a time: each lands in the page as it's done.
       const chunks: number[][] = [];

@@ -54,6 +54,20 @@ export function newTripDefaults() {
   return { dailyBudget: n.dailyBudget, budgetPer: "person" as const, currency: n.currency, travelers: n.travelers, pace: n.pace, fitness: "average", dayStart: "", breakfast: "", model: "default", interests: "", wishes: "", notes: "" };
 }
 
+/** The description of `setup_done`, for the tools that plan. */
+export const SETUP_DONE = { type: "boolean", description: "true only once the user has told you who travels, the budget, the pace and what they like, or has said to go ahead with the defaults. Never set it by yourself." } as const;
+
+/** What to ask before planning, when the trip still has only what a new trip starts with (nobody said who travels,
+ *  what it may cost, the pace or what they like): "" once any of that was set, or the user said to go ahead. */
+export function setupQuestion(t: Trip, args: Record<string, unknown>): string {
+  if (args.setup_done === true) return "";
+  const d = newTripDefaults(), x = t as unknown as Record<string, unknown>;
+  const said = String(x.interests || "").trim() || String(x.wishes || "").trim() || (Array.isArray(x.people) && x.people.length)
+    || Number(x.dailyBudget) !== Number(d.dailyBudget) || x.currency !== d.currency || x.pace !== d.pace || Number(x.travelers) !== Number(d.travelers);
+  if (said) return "";
+  return `Not planned yet: the planner doesn't know who this trip is for. Ask the user, in one or two short questions, for what they haven't said: who travels (how many, and their names), the budget a day per person and the currency, the pace (relaxed, balanced or packed), what they like and what they'd rather avoid, and anything about food or how they get around. Set what they say with trip_settings (places they must see with trip_places), then call this again with the same arguments. If they'd rather not say, call it again with setup_done: true and tell them what is used instead: ${settingsText(t)}.`;
+}
+
 /** The trip's settings in words, for an answer. */
 export function settingsText(t: Trip) {
   const pick = (k: string) => { const c = CHOICES[k], v = String(t[c.field] ?? ""); return c.said[v] ?? v; };

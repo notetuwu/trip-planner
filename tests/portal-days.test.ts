@@ -133,6 +133,21 @@ describe("planning a day from a description", () => {
 });
 
 describe("planning the remaining days", () => {
+  it("asks who the trip is for before planning one that has only a new trip's defaults", async () => {
+    const t = trip();
+    Object.assign(t, { travelers: 1, dailyBudget: 100, currency: "EUR", pace: "balanced: 3-5 stops, some downtime", interests: "", wishes: "" });
+    const d = (await import("../server/portal-settings")).newTripDefaults();
+    Object.assign(t, { travelers: d.travelers, dailyBudget: d.dailyBudget, currency: d.currency, pace: d.pace });
+    writeCurrent(t);
+    const before = calls.length;
+    const r = await call("plan_days", {});
+    expect(r.text).toMatch(/^Not planned yet/);
+    expect(r.text).toMatch(/who travels/);
+    expect(calls.length).toBe(before);
+    expect(front()!.itinerary.days.every((x: any) => !x.items?.length)).toBe(true);
+    const go = await call("plan_days", { setup_done: true });
+    expect(go.text).toMatch(/Planned \d+ days/);
+  });
   it("plans only the empty days and leaves the planned ones exactly as they are", async () => {
     const t = trip();
     const mine = { time: "09:00", place: "Pilatus by hand", description: "ours" };
