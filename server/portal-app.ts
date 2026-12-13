@@ -20,7 +20,8 @@ import { geocodeBatch } from "./geo/geocode";
 import { portal } from "./portal";
 import { moreTools } from "./portal-more";
 import { liveTools } from "./portal-tools";
-import { blankTrip, commit, front, routeIntoTrip, savedNames, undo } from "./portal-trip";
+import { pageFile, pageFileDone, pageJobs, photosReported, voiceTools } from "./portal-voice";
+import { blankTrip, commit, findSave, front, pickTrip, routeIntoTrip, savedNames, undo } from "./portal-trip";
 import { newTripDefaults } from "./portal-settings";
 import { itineraryIcs } from "../web/src/export/ics";
 import { restart } from "./restart";
@@ -64,16 +65,18 @@ const own = async <T>(p: string, init: RequestInit = {}): Promise<T> => {
   return data as T;
 };
 
-/** The saved trip they mean: by its name, else the one whose name, title or towns contain what they said; nothing
- *  said: the one the chat is about ("Ask about this trip"), else the one open in the planner (the trip in front). */
+/** The saved trip they mean: by its name, part of its name or towns, or a reference ("the other trip", "the one
+ *  before", "my Japan trip": portal-trip.ts findSave); nothing said: the one the chat is about ("Ask about this trip"),
+ *  else the one open in the planner (the trip in front). */
 function findTrip(said: unknown, ctx: Context): string {
-  const q = (text(said, 80).replace(/^trip:/i, "") || text(ctx.focus?.trip, 80) || text(front()?.saveName, 80)).toLowerCase(), all = tripCards();
+  const q = text(said, 80).replace(/^trip:/i, ""), chat = text(ctx.chat, 80);
+  if (q) return findSave(q, chat);
+  const focus = text(ctx.focus?.trip, 80) || text(front()?.saveName, 80);
+  if (focus) return findSave(focus, chat);
+  const all = tripCards();
   if (!all.length) throw new Error("There are no saved trips yet.");
-  const exact = all.find((t) => t.name.toLowerCase() === q);
-  if (exact) return exact.name;
-  const hits = q ? all.filter((t) => [t.name, t.title, ...t.cities].join(" ").toLowerCase().includes(q)) : all;
-  if (hits.length === 1) return hits[0].name;
-  throw new Error(`${hits.length ? "More than one trip matches" : `No trip matches "${q}"`}. The saved trips are: ${(hits.length ? hits : all).map((t) => `"${t.name}"`).join(", ")}. Ask the user which one, or use the exact name.`);
+  if (all.length === 1) return all[0].name;
+  throw new Error(`No trip is open in the planner. The saved trips are: ${all.map((t) => `"${t.name}"`).join(", ")}. Ask the user which one.`);
 }
 const tripActions = (name: string): Action[] => [{ do: "ask", label: "Ask about this trip", focus: { label: name, value: { trip: name } } }, { do: "open", label: "Open in planner", target: { save: name } }];
 
@@ -307,7 +310,7 @@ const detailsTool: Tool = {
   parameters: {
     type: "object",
     properties: {
-      trip: { type: "string", description: "The trip's name, or part of its name or towns. Leave out when the chat is about one trip already." },
+      trip: { type: "string", description: "The trip's name or part of its name or towns, or \"the other trip\", \"the one before\", \"my Japan trip\". Leave out when the chat is about one trip already." },
       part: { type: "string", enum: ["overview", "day", "all_days", "bookings", "notes"], description: "overview: stays, dates, one line per day. day: one day in full. all_days: every day in full (long). bookings: bookings, their files, and what to book ahead. notes: wishes, notes, ideas, packing, tips." },
       day: { type: "string", description: "For part=day: the day's number (1 is the first) or its date YYYY-MM-DD." },
     },
@@ -345,7 +348,7 @@ const detailsTool: Tool = {
 const documentTool: Tool = {
   name: "read_document", label: "Reading a kept file", saying: "Reading that file.",
   description: "Reads one of the files kept with a trip's bookings (a confirmation as PDF, an email, a text file) as text, to answer from it: a reservation number, a check-in time, an address. The file names come from details with part=bookings.",
-  parameters: { type: "object", properties: { trip: { type: "string", description: "The trip's name, or part of it. Leave out when the chat is about one trip already." }, file: { type: "string", description: "The file's name, as details lists it." } }, required: ["file"] },
+  parameters: { type: "object", properties: { trip: { type: "string", description: "The trip's name or part of its name or towns, or \"the other trip\", \"the one before\", \"my Japan trip\". Leave out when the chat is about one trip already." }, file: { type: "string", description: "The file's name, as details lists it." } }, required: ["file"] },
   async run(args, { ctx }) {
     const found = readTrip(findTrip(args.trip, ctx))!, file = docName(args.file);
     // Only files the trip's bookings name: the docs folder on this computer is shared by every trip that isn't synced.
@@ -392,7 +395,7 @@ const moneyOf = (name: string) => { const f = readTrip(name)!; return summary(f.
 const moneyTool: Tool = {
   name: "money", label: "Looking at the trip's money", saying: "Looking at the money.",
   description: "A saved trip's finances: the plan's estimated cost against the budget, what was really spent (by kind), each traveler's share, who owes whom, and every expense with its id. Shown to the user as a card. Use it for any question about a trip's costs, spending, budget or debts (never work such numbers out yourself), and before changing an expense (to get its id).",
-  parameters: { type: "object", properties: { trip: { type: "string", description: "The trip's name, or part of its name or towns. Leave out when the chat is about one trip already." } } },
+  parameters: { type: "object", properties: { trip: { type: "string", description: "The trip's name or part of its name or towns, or \"the other trip\", \"the one before\", \"my Japan trip\". Leave out when the chat is about one trip already." } } },
   async run(args, { ctx }) { const m = await moneyOf(findTrip(args.trip, ctx)); return { card: moneyCard(m), text: moneyText(m) }; },
 };
 
@@ -405,7 +408,7 @@ const changeTool: Tool = {
   parameters: {
     type: "object",
     properties: {
-      trip: { type: "string", description: "The trip's name, or part of it. Leave out when the chat is about one trip already." },
+      trip: { type: "string", description: "The trip's name or part of its name or towns, or \"the other trip\", \"the one before\", \"my Japan trip\". Leave out when the chat is about one trip already." },
       action: { type: "string", enum: ["add", "update", "remove"] },
       expense_id: { type: "string", description: "For update and remove: the expense's id from money." },
       what: { type: "string", description: "What it was, e.g. \"Dinner at Ichiran\"." },
@@ -484,44 +487,69 @@ export function exportDir() {
 /** A file name that isn't taken in `dir` yet ("Alps expenses.csv", "Alps expenses (2).csv"). */
 const freeName = (dir: string, base: string, ext: string) => { let n = 1, f = `${base}${ext}`; while (fs.existsSync(path.join(dir, f))) f = `${base} (${++n})${ext}`; return f; };
 
+/** The files only the page builds (from what its window has: the itinerary as drawn, the routes on its map). */
+const PAGE_FILES: Record<string, { title: string; line: string; ext: string; type: string }> = {
+  phone: { title: "Phone file", line: "The whole plan in one file that works offline on a phone", ext: ".html", type: "phone" },
+  kml: { title: "Map file (KML)", line: "For Google My Maps, Google Earth and Organic Maps", ext: ".kml", type: "kml" },
+  gpx: { title: "Map file (GPX)", line: "For Garmin, OsmAnd, Komoot and Organic Maps", ext: ".gpx", type: "gpx" },
+};
 const exportTool: Tool = {
   name: "export", label: "Getting the files ready", saying: "Getting the files ready.",
-  description: "A saved trip's files: its expenses as a spreadsheet (CSV), its days as a calendar file (for Google, Apple or Outlook calendars), and the whole trip as a trip file another Trip planner can import. Shown as a card with download buttons. When the user can't click (by voice, or they ask to save them), set save: the files are saved straight into the Downloads folder of this computer and the answer says where. (The printout and the phone file are made in the planner itself: trip_show the trip.)",
-  parameters: { type: "object", properties: { trip: { type: "string", description: "The trip's name, or part of it. Leave out when the chat is about one trip already." }, save: { type: "boolean", description: "true: save the files into the Downloads folder now (by voice, or when they ask to save them)." }, files: { type: "array", items: { type: "string", enum: ["expenses", "calendar", "trip"] }, description: "Which files; leave out for all there are." } } },
+  description: "A saved trip's files: its expenses as a spreadsheet (CSV), its days as a calendar file (for Google, Apple or Outlook calendars), the whole trip as a trip file another Trip planner can import, and, made by the planner's page while it's open, the phone file (the whole plan in one file that works offline) and the map files (KML, GPX). Shown as a card with download buttons. When the user can't click (by voice, or they ask to save them), set save: the files are saved straight into the Downloads folder of this computer and the answer says where (the phone and map files are always saved, as there's no button for them). The printout can't be made without a click: it goes through the browser's print dialog (offer the phone file instead, which prints cleanly).",
+  parameters: { type: "object", properties: { trip: { type: "string", description: "The trip's name or part of it, or \"the other trip\", \"the one before\", \"my Japan trip\". Leave out when the chat is about one trip already." }, save: { type: "boolean", description: "true: save the files into the Downloads folder now (by voice, or when they ask to save them)." }, files: { type: "array", items: { type: "string", enum: ["expenses", "calendar", "trip", "phone", "kml", "gpx", "printout"] }, description: "Which files; leave out for expenses, calendar and trip file (the phone and map files only when asked for)." } } },
   async run(args, { ctx }) {
     const name = findTrip(args.trip, ctx), m = await moneyOf(name), at = encodeURIComponent(name), days = readTrip(name)?.trip?.itinerary?.days?.length || 0;
-    const want = (f: string) => !Array.isArray(args.files) || !args.files.length || args.files.includes(f);
+    const asked = Array.isArray(args.files) ? args.files.map((f) => text(f, 20)) : [];
+    const want = (f: string) => !asked.length || asked.includes(f);
+    if (asked.length === 1 && asked[0] === "printout") return { text: "The printout can't be made without a click: the planner makes it through the browser's print dialog (Export → Print / PDF in the itinerary), which needs someone at the screen. Offer the phone file instead (trip_export with files [\"phone\"]): it's the whole plan in one file, and prints cleanly from a browser." };
     const files = [
       ...(m.expenses.length && want("expenses") ? [{ title: "Expenses (CSV)", line: `${m.expenses.length} expenses, for Excel or Sheets`, path: `/api/saves/${at}/expenses.csv`, base: `${name} expenses`, ext: ".csv" }] : []),
       ...(days && want("calendar") ? [{ title: "Calendar (.ics)", line: `${days} days with their stops, for any calendar`, path: `/api/portal/calendar?trip=${at}`, base: `${name} calendar`, ext: ".ics" }] : []),
       ...(want("trip") ? [{ title: "Trip file", line: "The whole trip, to import into another Trip planner", path: `/api/portal/trip-file?trip=${at}`, base: name, ext: ".trip.json" }] : []),
     ];
-    if (!files.length) throw new Error(`"${name}" has none of those files yet (no expenses${days ? "" : ", no planned days"}).`);
-    const saved: string[] = [];
-    if (args.save === true) {
-      const dir = exportDir();
-      for (const f of files) {
+    const fromPage = asked.filter((f) => PAGE_FILES[f]);
+    if (!files.length && !fromPage.length) throw new Error(`"${name}" has none of those files yet (no expenses${days ? "" : ", no planned days"}).`);
+    const saved: { title: string; file: string }[] = [], dir = () => exportDir(), notMade: string[] = [];
+    if (fromPage.length) {
+      if (!days) throw new Error(`"${name}" has no planned days, so there's no phone or map file to make. Nothing was saved.`);
+      if (!ctx.view) notMade.push(`${fromPage.map((f) => PAGE_FILES[f].title).join(" and ")}: made by the planner's page, which isn't open in this window (show the trip with trip_show, then ask again)`);
+      else {
+        // The page makes them from the trip in front: this one, brought there first.
+        if (front()?.saveName !== name) await pickTrip(name, text(ctx.chat, 80));
+        for (const f of fromPage) {
+          try {
+            const got = await pageFile(PAGE_FILES[f].type, name);
+            const file = freeName(dir(), name.replace(/[<>:"/\\|?*]+/g, "_") + (f === "phone" ? " phone" : ""), PAGE_FILES[f].ext);
+            fs.writeFileSync(path.join(dir(), file), got.body);
+            saved.push({ title: PAGE_FILES[f].title, file });
+          } catch (e) { notMade.push(`${PAGE_FILES[f].title}: ${errMsg(e)}`); }
+        }
+      }
+    }
+    if (args.save === true || (fromPage.length && !files.length)) {
+      for (const f of args.save === true ? files : []) {
         const res = await fetch(`http://127.0.0.1:${PORT}${f.path}`, { signal: AbortSignal.timeout(20000) });
         if (!res.ok) throw new Error(`The ${f.title} couldn't be made (${res.status}).`);
-        const file = freeName(dir, f.base.replace(/[<>:"/\\|?*]+/g, "_"), f.ext);
-        fs.writeFileSync(path.join(dir, file), Buffer.from(await res.arrayBuffer()));
-        saved.push(file);
+        const file = freeName(dir(), f.base.replace(/[<>:"/\\|?*]+/g, "_"), f.ext);
+        fs.writeFileSync(path.join(dir(), file), Buffer.from(await res.arrayBuffer()));
+        saved.push({ title: f.title, file });
       }
       return {
-        card: { kicker: "Files", title: name, rows: files.map((f, k) => ({ title: f.title, lines: [f.line, `Saved as ${saved[k]}`], chips: [{ text: "saved", tone: "ok" as const }] })), note: `In ${exportDir()}`, actions: [{ do: "open", target: { save: name }, label: "Open the trip" }] },
-        text: `Saved into ${exportDir()} on this computer: ${saved.join(", ")}. Say so in a sentence (the folder by its name, e.g. "your Downloads folder").`,
+        card: { kicker: "Files", title: name, rows: saved.map(({ title, file }) => ({ title, lines: [`Saved as ${file}`], chips: [{ text: "saved", tone: "ok" as const }] })), ...(notMade.length ? { text: `Not made: ${notMade.join("; ")}` } : {}), note: `In ${dir()}`, actions: [{ do: "open", target: { save: name }, label: "Open the trip" }] },
+        text: [saved.length ? `Saved into ${dir()} on this computer: ${saved.map((x) => x.file).join(", ")}.` : "Nothing was saved.", notMade.length ? `Not made: ${notMade.join("; ")}.` : "", "Say so in a sentence (the folder by its name, e.g. \"your Downloads folder\")."].filter(Boolean).join(" "),
       };
     }
     return {
       card: { kicker: "Files", title: name, rows: files.map((f) => ({ title: f.title, lines: [f.line], actions: [{ do: "download" as const, path: f.path, label: "Download" }] })), actions: [{ do: "open", target: { save: name }, label: "Open the trip" }] },
-      text: `Download buttons for "${name}" are shown to the user as a card (${files.map((f) => f.title).join(", ")}). Say so in one sentence, and that by voice you can save them into their Downloads folder instead (trip_export with save).`,
+      text: `Download buttons for "${name}" are shown to the user as a card (${files.map((f) => f.title).join(", ")}). Say so in one sentence, and that by voice you can save them into their Downloads folder instead (trip_export with save).${saved.length ? ` Saved into ${dir()} already: ${saved.map((x) => x.file).join(", ")}.` : ""}${notMade.length ? ` Not made: ${notMade.join("; ")}.` : ""}`,
     };
   },
 };
 
 // (The route as a card is plan_route's own way where there's no page; a change to such a card's route goes through it.)
 const LIVE = liveTools({ modelId, routeCard: (args, run) => planTool.run(args, run) });
-export const TOOLS: Tool[] = [...LIVE, ...moreTools({ modelId }), acceptTool, listTool, fetchTool, detailsTool, documentTool, moneyTool, changeTool, applyTool, dismissTool, exportTool];
+const callTool = (name: string, args: Record<string, unknown>, run: Run) => TOOLS.find((t) => t.name === name)!.run(args, run);
+export const TOOLS: Tool[] = [...LIVE, ...moreTools({ modelId }), ...voiceTools({ call: callTool }), acceptTool, listTool, fetchTool, detailsTool, documentTool, moneyTool, changeTool, applyTool, dismissTool, exportTool];
 
 /** How this copy was started, so a portal can offer to start the planner when it isn't running: the command and its
  *  folder. Not with hot reload (npm run dev), nor with a port or data folder of its own, which a plain command wouldn't
@@ -536,7 +564,7 @@ function launch(): { cwd: string; command: string } | undefined {
 const MANIFEST = {
   protocol: 1, id: "trip", name: "Trip planner", version: VERSION, icon: "map", page: "/", restart: true,
   description: "Plans trips day by day on a map: routes, stays, costs and bookings.",
-  guide: "For anything about travel. Everything works on the trip in front (the one open in the planner) unless another is named, and changes are made in the planner at once, never offered as cards: trip_show shows a place in the planner (the trips, a trip, a day, the map, a stop); trip_new_trip starts a trip (it needs a name; offer briefly to set it up: travelers and names, budget and currency, pace, interests); trip_settings reads or changes the trip's settings (budget, currency, travelers and their names, pace, fitness, when days start, breakfast, getting around, sights or hidden gems, meals, interests, notes, the planning model, the checks, the car, its name); trip_plan_route plans its route (it needs the days or dates, start, end or loop, travelers, transport and what kind of trip: it says what to ask; never assume them); trip_edit_trip changes stops, nights, dates, travelers or transport, all the user said in one call; trip_change_route re-plans for a change in words; the days are planned here too, with the planner's own day planner: trip_plan_day plans a day exactly as the user describes it (their stops, order, meals and transport kept; names heard aloud matched to real places), trip_plan_days plans the days still empty and leaves planned ones alone, trip_change_day changes a planned day by an instruction that needs judgement, and trip_edit_day makes small exact changes at once (a stop added at a time or where it fits best, taken out, moved, swapped, longer, another place or way, a later start, a cost); trip_bookings lists, adds, changes and removes bookings (hotels, rides, tickets, with times, prices and confirmation numbers) and ticks what's booked in Book ahead (removing asks first); trip_places adds, marks (must-see, skip) and removes the places they want to see, which day and route planning take in; trip_undo takes changes back; trip_about answers about the drives, nights, a stop, what a day holds (with times) or the cost in a sentence; trip_delete_trip and replacing a day's plan ask first. \"This day\" and \"that stop\" may be left out: the day shown in the planner and the place talked about last are used. trip_list_trips lists their saved trips and lets them open one. trip_details reads one trip to answer questions about it (stays, a day's plan, bookings, what to book ahead, notes); trip_read_document reads a booking confirmation kept with it. trip_money answers anything about a trip's costs, spending, budget and who owes whom. trip_change_expense offers to add, change or remove an expense (applied on Apply, or on the user's spoken yes). trip_export offers a trip's files (expenses, calendar, trip file) to download, or by voice saves them into the Downloads folder (save). A route shown as a card (no planner open) is taken on the user's spoken yes with trip_accept_route.",
+  guide: "For anything about travel. Everything works on the trip in front (the one open in the planner) unless another is named, and changes are made in the planner at once, never offered as cards: trip_show shows a place in the planner (the trips, a trip, a day, the map, a stop); trip_new_trip starts a trip (it needs a name; offer briefly to set it up: travelers and names, budget and currency, pace, interests); trip_settings reads or changes the trip's settings (budget, currency, travelers and their names, pace, fitness, when days start, breakfast, getting around, sights or hidden gems, meals, interests, notes, the planning model, the checks, the car, its name); trip_plan_route plans its route (it needs the days or dates, start, end or loop, travelers, transport and what kind of trip: it says what to ask; never assume them); trip_edit_trip changes stops, nights, dates, travelers or transport, all the user said in one call; trip_change_route re-plans for a change in words; the days are planned here too, with the planner's own day planner: trip_plan_day plans a day exactly as the user describes it (their stops, order, meals and transport kept; names heard aloud matched to real places), trip_plan_days plans the days still empty and leaves planned ones alone, trip_change_day changes a planned day by an instruction that needs judgement, and trip_edit_day makes small exact changes at once (a stop added at a time or where it fits best, taken out, moved, swapped, longer, another place or way, a later start, a cost); trip_bookings lists, adds, changes and removes bookings (hotels, rides, tickets, with times, prices and confirmation numbers) and ticks what's booked in Book ahead (removing asks first); trip_places adds, marks (must-see, skip) and removes the places they want to see, which day and route planning take in; trip_undo takes changes back; trip_about answers about the drives, nights, a stop, what a day holds (with times) or the cost in a sentence; trip_delete_trip and replacing a day's plan ask first. \"This day\" and \"that stop\" may be left out: the day shown in the planner and the place talked about last are used. trip_list_trips lists their saved trips and lets them open one. trip_details reads one trip to answer questions about it (stays, a day's plan, bookings, what to book ahead, notes); trip_read_document reads a booking confirmation kept with it. trip_money answers anything about a trip's costs, spending, budget and who owes whom. trip_change_expense offers to add, change or remove an expense (applied on Apply, or on the user's spoken yes). trip_export offers a trip's files (expenses, calendar, trip file) to download, or by voice saves them into the Downloads folder (save). A route shown as a card (no planner open) is taken on the user's spoken yes with trip_accept_route. By voice alone: trip_show also opens and closes the page's windows (bookings, book_ahead, packing, ideas, places, costs, journal, photos, preview, review, events, balance, reasoning, key, changes, route_planner, chat, recover; close); trip_packing reads, adds, ticks and says what's left to pack; trip_ideas reads, notes, removes and puts an idea on a day; trip_journal reads and writes what they really did each day; trip_photos lists the photos of a day or place and places one; trip_travel_time answers every \"how long / how far from A to B\" with a real lookup (never answer those from memory); trip_models lists the models that can plan (trip_settings sets one); trip_about with question=day also says what the opening-hours checks find. Days planned or changed by the chat are checked like the page's own plans and fixed once; the result says what was checked and changed. A trip may be named by a reference (\"the other trip\", \"the one before\", \"my Japan trip\"): when that could be more than one, ask with the names the tool gives. trip_export also saves the phone file and map files (made by the open page); the printout needs a click.",
   examples: ["Plan a 7-day road trip through the Alps from Munich: lakes and old towns, not too much driving.", "Which trips do I have saved, and what's the next one?"],
   wants: ["models", "gmail", "drive", "cloud"],
   tools: TOOLS.map(({ name, label, saying, description, parameters, hidden }) => ({ name, label, description, parameters, ...(saying ? { saying } : {}), ...(hidden ? { hidden: true } : {}) })),
@@ -554,7 +582,17 @@ export async function handlePortalApp(req: Req, res: Res, pathname: string, quer
 
   // The page inside the portal asks this every moment: whether the open trip was changed by the chat since it last
   // looked (so it takes that copy at once, and says what changed with an Undo; see web/src/core/portal-live.ts).
-  if (req.method === "GET" && pathname === "/api/portal/live") return sendJson(res, 200, { at: readCurrent().at, chat: lastByChat });
+  if (req.method === "GET" && pathname === "/api/portal/live") return sendJson(res, 200, { at: readCurrent().at, chat: lastByChat, jobs: pageJobs() });
+  // What the page made when asked (the phone file, a map file: portal-voice.ts pageFile), and the photos it has read.
+  if (req.method === "POST" && pathname === "/api/portal/page-file") {
+    const body = await readJson(req);
+    return sendJson(res, pageFileDone(text(body?.id, 40), { name: text(body?.name, 160), body: typeof body?.body === "string" ? body.body : undefined, error: text(body?.error, 300) || undefined }) ? 200 : 404, {});
+  }
+  if (req.method === "POST" && pathname === "/api/portal/photos") {
+    const body = await readJson(req);
+    if (text(body?.trip, 120)) photosReported(text(body.trip, 120), body.photos);
+    return sendJson(res, 200, {});
+  }
   if (req.method === "POST" && pathname === "/api/portal/undo") {
     const body = await readJson(req);
     try { const r = await undo(1, text(body?.id, 40)); return sendJson(res, 200, { undone: r.undone }); } catch (e) { return sendJson(res, 409, { error: errMsg(e) }); }

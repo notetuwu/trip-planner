@@ -37,6 +37,10 @@ vi.mock("../server/routes/itinerary", () => ({
     };
   }),
 }));
+// (Never a real model list: no cloud provider asked, no local server probed.)
+vi.mock("../server/ai/local-models", async (orig) => ({ ...(await orig<typeof import("../server/ai/local-models")>()), detectLocalModels: async () => [] }));
+vi.mock("../server/ai/cloud-models", async (orig) => ({ ...(await orig<typeof import("../server/ai/cloud-models")>()), cloudModels: async () => ({ models: [], errors: {} }) }));
+vi.mock("../server/ai/claude-bin", () => ({ findClaude: () => null }));
 const geocode = vi.fn(async (_q: string) => null as any);
 vi.mock("../server/geo/geocode", async (orig) => ({ ...(await orig<typeof import("../server/geo/geocode")>()), geocodeOne: (q: string) => geocode(q), locateTown: async () => ({ lat: 47.05, lng: 8.31, name: "Lucerne" }) }));
 
@@ -82,7 +86,7 @@ describe("planning a day from a description", () => {
       stop: "Lucerne", nth: 2, description: "light breakfast at the port, ferry to Witsenau, cog railway up to Rigikulm, lunch up there, same way back, dinner in Lucerne",
       stops: [{ place: "Lucerne harbour", kind: "meal", note: "light breakfast" }, { place: "Ferry to Witsenau", kind: "transfer" }, { place: "Rigikulm", kind: "sight" }, { place: "Lunch on Rigi Kulm", kind: "meal" }, { place: "Dinner in Lucerne", kind: "meal" }],
     });
-    expect(calls).toHaveLength(1);
+    expect(calls.filter((c) => c.edit)).toHaveLength(1);
     expect(calls[0].model).toBe("default");
     expect(calls[0].edit.days).toEqual([1]);
     expect(calls[0].edit.request).toMatch(/"Rigikulm" is Rigi Kulm/);
@@ -118,7 +122,7 @@ describe("planning a day from a description", () => {
     vi.spyOn(Date, "now").mockReturnValue(now + 10_000);
     try { await call("plan_day", { day: 2, description: "a lazy day by the lake", stops: [{ place: "Lake promenade" }, { place: "Dinner" }], confirm: code }); }
     finally { vi.restoreAllMocks(); }
-    expect(front()!.itinerary.days[1].items.map((x: any) => x.place)).toEqual(["Lake promenade", "Dinner"]);
+    expect(front()!.itinerary.days[1].items.map((x: any) => x.place).slice(0, 2)).toEqual(["Lake promenade", "Dinner"]);
   });
 
   it("is taken back by undo", async () => {
@@ -167,7 +171,7 @@ describe("planning the remaining days", () => {
     const fix = calls.find((c) => c.fix);
     expect(fix.fix.problems.map((p: any) => p.day).sort()).toEqual([0, 2]);
     expect(days[0].items.at(-1).place).toBe("Dinner 2027-06-01");
-    expect(r.text).toMatch(/The checks found 2 gaps .* 2 days were fixed/);
+    expect(r.text).toMatch(/2 problems \(a missing meal or too little on a day\) went to the planner, which fixed day 1, day 3/);
     expect(r.text).toMatch(/1 day that already had a plan was left/);
     // (All of it is one change to undo.)
     await undo(1);

@@ -10,7 +10,8 @@ import {
   type RouteAsk, type Trip, blankTrip, bestSpot, commit, dayName, draft, draftIntoTrip, findSave, findStay, firstDate, front, hoursText, lastDate,
   legText, legsOf, norm, overnight, pickTrip, plannedDays, plural, readSave, routeIntoTrip, routeLine, savedNames, settle, totalNights, town, undo, undoable, where,
 } from "./portal-trip";
-import { clock, dayLabel, dayText, daysOf, findItem, freshLeg, insertAt, isPlanned, lengthFor, lengthOf, matchPlaces, matchedText, minutes, newItem, costOf, parseTime, planDays, recalled, relink, remember, shiftFrom, whichDay, fixGaps } from "./portal-days";
+import { clock, dayLabel, dayText, daysOf, findItem, freshLeg, insertAt, isPlanned, lengthFor, lengthOf, matchPlaces, matchedText, minutes, newItem, costOf, parseTime, planDays, recalled, relink, remember, shiftFrom, whichDay } from "./portal-days";
+import { checkAndFix, checksText } from "./portal-checks";
 import { planKind } from "../shared/agreed";
 import { SETTING_PARAMS, SETUP_DONE, applySettings, newTripDefaults, setupQuestion } from "./portal-settings";
 import { summary } from "./routes/money";
@@ -23,6 +24,11 @@ const MODES = ["car", "train", "bus", "bike", "ferry", "flight"];
 const NUMBER = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
 const say = (n: number) => NUMBER[n] || String(n);
 const nightsSaid = (n: number) => `${say(n)} night${n === 1 ? "" : "s"}`;
+
+/** The places and windows of the page trip_show opens (web/src/core/portal-live.ts goes there). */
+const WINDOWS = ["trips", "trip", "itinerary", "map", "day", "stop", "bookings", "book_ahead", "packing", "ideas", "places", "costs", "journal", "photos", "preview", "review", "events", "balance", "reasoning", "key", "changes", "route_planner", "chat", "recover", "close"] as const;
+const WINDOW_NAME: Record<string, string> = { bookings: "the bookings", book_ahead: "Book ahead", packing: "the packing list", ideas: "Ideas & notes", places: "Manage places", costs: "the costs", journal: "the journal", photos: "the photos", preview: "the preview", review: "the review of the plan", events: "holidays & events", balance: "how full each day is", reasoning: "how the plan was made", key: "what's what", changes: "the changes", route_planner: "Plan a route", chat: "the trip chat", recover: "the earlier copies of trips" };
+const has = (v: unknown) => v !== undefined && v !== null && v !== "";
 
 /** What the portal said its page in this window shows (null: no planner page there to show anything on). */
 const onPage = (ctx: Context) => !!ctx.view;
@@ -81,22 +87,25 @@ export function liveTools(h: Helpers): Tool[] {
   // ---- Showing a place ----
   const show: Tool = {
     name: "show", label: "Showing it in the planner", saying: "Showing it.",
-    description: "Shows a place in the Trip planner's page: the list of trips, a trip, its itinerary (the days), the map, one day, or one stop. Use it for \"open my Japan trip\", \"show me day 3\", \"show the second day in Lucerne\", \"show Salzburg on the map\", \"go to my trips\". A trip named becomes the trip in front, which the other tools work on.",
+    description: "Opens a place or a window in the Trip planner's page, or closes the window that's open: the list of trips, a trip (its form: stops, places, bookings, travelers and style), its itinerary (the days), the map, one day, one stop, and the windows: bookings, book_ahead (what to book), packing (the packing list), ideas (Ideas & notes), places (Manage places), costs (with tab: overview, plan, expenses, owe), journal, photos, preview (the slideshow), review (the problems found in the plan), events (holidays & events), balance (how full each day is), reasoning (how the plan was made), key (what's what), changes (who changed what), route_planner (Plan a route), chat (the planner's own trip chat), recover (earlier copies of trips). close: closes the window that's open (\"close that\"). Use it for \"open my Japan trip\", \"show me day 3\", \"show Salzburg on the map\", \"show me the bookings\", \"open the packing list\", \"go to my trips\". A trip named becomes the trip in front, which the other tools work on.",
     parameters: {
       type: "object",
       properties: {
-        place: { type: "string", enum: ["trips", "trip", "itinerary", "map", "day", "stop"], description: "trips: the list of saved trips. trip: the trip's stops and settings. itinerary: its days. map: the map. day: one day (give day). stop: one stop on the map (give stop)." },
-        trip: { type: "string", description: "Which trip, by name (or an id like trip:Alps from what's on screen). Leave out for the trip in front." },
-        day: { type: "integer", description: "For place=day: the day's number, 1 is the first (or give date, or stop with nth)." },
+        place: { type: "string", enum: [...WINDOWS], description: "trips: the list of saved trips. trip: the trip's form. itinerary: its days. map: the map. day: one day (give day). stop: one stop on the map (give stop). The rest are the page's windows (see the description); close closes the one that's open." },
+        trip: { type: "string", description: "Which trip: its name (or an id like trip:Alps from what's on screen), or \"the other trip\", \"the one before\", \"my Japan trip\". Leave out for the trip in front." },
+        day: { type: "integer", description: "For place=day: the day's number, 1 is the first (or give date, or stop with nth). For journal: the day to show." },
         date: { type: "string", description: "For place=day: the day's date, YYYY-MM-DD." },
         nth: { type: "integer", description: "For place=day with stop: which of that town's days (\"the second day in Lucerne\": stop Lucerne, nth 2)." },
         stop: { type: "string", description: "For place=stop: the stop's name, or its number in the route, or an id like stop:Lindau. For place=day: the town, with nth." },
+        tab: { type: "string", enum: ["overview", "plan", "expenses", "owe"], description: "For place=costs: which part (owe: who owes whom)." },
       },
       required: ["place"],
     },
     async run(args, { ctx }) {
       const place = text(args.place, 20) || "trip";
+      if (!WINDOWS.includes(place as never)) throw new Error(`place is one of ${WINDOWS.join(", ")}.`);
       if (place === "trips") return { text: `Showing the list of trips in the planner (${plural(savedNames().length, "trip")}).`, open: { live: 1, view: "trips" } };
+      if (place === "close") return { text: `Closed ${/window: ([^.]+)/.exec(String(ctx.view?.text || ""))?.[1] || "the window that was open"} in the planner.`, open: { live: 1, view: "close" } };
       const t = await pickTrip(bare(args.trip), ctx.chat);
       if (place === "day") {
         const days = daysOf(t), n = whichDay(t, { day: bare(args.day), date: text(args.date, 10), stop: bare(args.stop), nth: args.nth }, ctx.view, text(ctx.chat, 80)) + 1, d = days[n - 1];
@@ -108,7 +117,11 @@ export function liveTools(h: Helpers): Tool[] {
         remember(text(ctx.chat, 80), { place: town(s.city) });
         return { text: `Showing ${town(s.city)} on the map${Number(s.nights) ? ` (${nightsSaid(Number(s.nights))}${s.start ? ` from ${dayName(s.start)}` : ""})` : ""}.`, open: target(t, { view: "stop", stop: town(s.city) }) };
       }
-      return { text: `Showing ${place === "trip" ? "the trip" : place === "map" ? "the map of the trip" : "the days of the trip"} in the planner: ${tripLine(t)}.`, open: target(t, { view: place }) };
+      if (["trip", "map", "itinerary"].includes(place)) return { text: `Showing ${place === "trip" ? "the trip" : place === "map" ? "the map of the trip" : "the days of the trip"} in the planner: ${tripLine(t)}.`, open: target(t, { view: place }) };
+      // (Windows that show the plan need one.)
+      if (["book_ahead", "events", "balance", "reasoning", "review", "preview", "journal", "key"].includes(place) && !daysOf(t).length) throw new Error(`"${t.saveName}" has no days yet, so the planner has no ${WINDOW_NAME[place]} window for it. Nothing was opened.`);
+      const day = place === "journal" && has(args.day) ? { day: Math.round(Number(args.day)) } : {};
+      return { text: `Opened ${WINDOW_NAME[place]} of "${t.saveName || "the trip"}" in the planner. Say so in a few words; "close that" closes it (trip_show place=close).`, open: target(t, { view: place, ...(place === "costs" && args.tab ? { tab: text(args.tab, 10) } : {}), ...day }) };
     },
   };
 
@@ -148,7 +161,7 @@ export function liveTools(h: Helpers): Tool[] {
     parameters: {
       type: "object",
       properties: {
-        trip: { type: "string", description: "Which trip, by name. Leave out for the trip in front." },
+        trip: { type: "string", description: "Which trip: its name, or \"the other trip\", \"the one before\", \"my Japan trip\". Leave out for the trip in front." },
         days: { type: "integer", description: "How many days the trip is, as the user said it." },
         start_date: { type: "string", description: "First day, YYYY-MM-DD, if the user said when." },
         end_date: { type: "string", description: "Last day, YYYY-MM-DD, if the user gave dates instead of a number of days." },
@@ -264,7 +277,7 @@ export function liveTools(h: Helpers): Tool[] {
     parameters: {
       type: "object",
       properties: {
-        trip: { type: "string", description: "Which trip, by name. Leave out for the trip in front." },
+        trip: { type: "string", description: "Which trip: its name, or \"the other trip\", \"the one before\", \"my Japan trip\". Leave out for the trip in front." },
         changes: {
           type: "array", description: "The changes, in the order the user said them.",
           items: {
@@ -398,7 +411,7 @@ export function liveTools(h: Helpers): Tool[] {
   const replanTool: Tool = {
     name: "change_route", label: "Planning the change", saying: "Changing the route.", slow: true,
     description: "Plans the route of the trip in front again for a change described in words that isn't a simple edit (\"less driving\", \"more lakes\", \"go the other way round\", \"make the first part slower\"), keeping everything else as it is, and writes it into the planner at once (undo with trip_undo). For taking out, adding or moving stops, nights, dates, travelers or transport use trip_edit_trip instead.",
-    parameters: { type: "object", properties: { trip: { type: "string", description: "Which trip, by name. Leave out for the trip in front." }, request: { type: "string", description: "What the user wants changed, in their words." }, confirm: { type: "string", description: "Only the code this tool gave, after the user said yes." } }, required: ["request"] },
+    parameters: { type: "object", properties: { trip: { type: "string", description: "Which trip: its name, or \"the other trip\", \"the one before\", \"my Japan trip\". Leave out for the trip in front." }, request: { type: "string", description: "What the user wants changed, in their words." }, confirm: { type: "string", description: "Only the code this tool gave, after the user said yes." } }, required: ["request"] },
     async run(args, run) {
       const { ctx } = run, request = text(args.request, 800);
       if (!request) throw new Error("Say what to change (request).");
@@ -444,11 +457,11 @@ export function liveTools(h: Helpers): Tool[] {
   // ---- Answers from the trip ----
   const aboutTool: Tool = {
     name: "about", label: "Looking at the trip", saying: "Let me look.",
-    description: "Answers a question about the trip in front from what's in it, in a sentence or two: the drive or travel on a day (\"how long is the drive on day 3?\"), the nights in all, what's planned at a stop (\"what's planned for Salzburg?\"), what a day holds with its times, ways between stops and costs (\"what are we doing on the second day in Lucerne?\", \"when is lunch tomorrow?\"), what it costs so far, or an overview. For bookings and notes use trip_details.",
+    description: "Answers a question about the trip in front from what's in it, in a sentence or two: the drive or travel on a day (\"how long is the drive on day 3?\"), the nights in all, what's planned at a stop (\"what's planned for Salzburg?\"), what a day holds with its times, ways between stops and costs and what the opening-hours checks find on it (\"what are we doing on the second day in Lucerne?\", \"when is lunch tomorrow?\", \"is anything closed that day?\"), what it costs so far, or an overview. For bookings and notes use trip_details.",
     parameters: {
       type: "object",
       properties: {
-        trip: { type: "string", description: "Which trip, by name. Leave out for the trip in front." },
+        trip: { type: "string", description: "Which trip: its name, or \"the other trip\", \"the one before\", \"my Japan trip\". Leave out for the trip in front." },
         question: { type: "string", enum: ["drive", "nights", "stop", "day", "cost", "overview"], description: "drive: the travel on a day (give day) or all of it. nights: how long, nights per stop. stop: one stop (give stop). day: one day (give day). cost: estimated and spent. overview: the trip in short." },
         day: { type: "integer", description: "The day's number, 1 is the first. For question=day it may be left out for the day shown or just talked about." },
         date: { type: "string", description: "For question=day: the day's date, YYYY-MM-DD, instead of its number." },
@@ -485,7 +498,7 @@ export function liveTools(h: Helpers): Tool[] {
       if (q === "day") {
         const i = whichDay(t, { day: args.day, date: text(args.date, 10), stop: bare(args.stop), nth: args.nth }, ctx.view, text(ctx.chat, 80)), d = days[i];
         remember(text(ctx.chat, 80), { day: i + 1 });
-        return { text: `Day ${i + 1}, ${dayName(d.date)}, in ${town(d.city)}${d.title ? `: ${d.title}` : ""}. ${dayText(d)}${d.notes ? ` Notes: ${String(d.notes).slice(0, 300)}` : ""}${Number(d.estimatedCost) ? ` Estimated cost for the day: ${Math.round(Number(d.estimatedCost))} ${text(t.currency, 3)}.` : ""} Answer from this in a sentence or two (times as said).` };
+        return { text: `Day ${i + 1}, ${dayName(d.date)}, in ${town(d.city)}${d.title ? `: ${d.title}` : ""}. ${dayText(d)}${d.notes ? ` Notes: ${String(d.notes).slice(0, 300)}` : ""}${Number(d.estimatedCost) ? ` Estimated cost for the day: ${Math.round(Number(d.estimatedCost))} ${text(t.currency, 3)}.` : ""}${isPlanned(d) ? ` ${await checksText(t, i).catch(() => "")}` : ""} Answer from this in a sentence or two (times as said; what the checks find if they asked whether anything is closed).` };
       }
       if (q === "cost") {
         const m = await summary(name, t), cur = m.currency;
@@ -499,13 +512,21 @@ export function liveTools(h: Helpers): Tool[] {
   // ---- The days: planned from a description, the empty ones planned, a day changed, small edits ----
   /** Which day: the parameters every day tool takes. */
   const DAY_ARGS = {
-    trip: { type: "string", description: "Which trip, by name. Leave out for the trip in front." },
+    trip: { type: "string", description: "Which trip: its name, or \"the other trip\", \"the one before\", \"my Japan trip\". Leave out for the trip in front." },
     day: { type: "integer", description: "The day's number in the trip, 1 is the first. Leave out (with date and stop) for the day shown in the planner or the one just talked about." },
     date: { type: "string", description: "Or the day's date, YYYY-MM-DD." },
     stop: { type: "string", description: "Or the town, for \"the second day in Lucerne\" (with nth)." },
     nth: { type: "integer", description: "With stop: which of its days, 1 is the first there, -1 the last." },
   };
   const dayArgs = (a: Record<string, unknown>) => ({ day: a.day, date: text(a.date, 10), stop: bare(a.stop), nth: a.nth });
+  /** The page's checks and fix round on days just planned (portal-checks.ts), before the one commit. */
+  const runChecks = async (t: Trip, idx: number[], run: Run, ask = true) => {
+    if (run.signal.aborted) return "";
+    busy("Checking the day", plural(idx.length, "day"));
+    try { return (await checkAndFix(t, idx, (s) => run.status(s), run.signal, { ask })).said; }
+    catch (e) { if (run.signal.aborted) throw e; return "The checks after planning couldn't run; the planner's Fix bar offers them."; }
+    finally { activity({ state: "clear" }); }
+  };
   /** Says what's being planned in the portal (its island), and clears it after. */
   const busy = (label: string, detail: string) => activity({ label, detail });
 
@@ -552,12 +573,13 @@ export function liveTools(h: Helpers): Tool[] {
         const done = await planDays(t, [i], request, agreed, (s) => run.status(s), run.signal);
         if (!done.length) throw new Error("The planner came back without that day, so nothing was changed. Try again, or describe it a little differently.");
       } finally { activity({ state: "clear" }); }
+      const checks = await runChecks(t, [i], run, false);
       await commit(t, `Planned ${label} as described`, chat, undefined, before);
       remember(chat, { day: i + 1, place: agreed.at(-1)?.place });
       const now = daysOf(t)[i];
       return {
         open: target(t, { view: "day", day: i + 1 }),
-        text: [`Planned and written into ${label} in the planner (the user sees it now; trip_undo takes it back)${now.title ? `: "${now.title}"` : ""}.`, `The day: ${dayText(now)}`, matchedText(matched), "Say in a sentence or two what the day now holds (start time, the main stops), using the matched names."].filter(Boolean).join("\n"),
+        text: [`Planned and written into ${label} in the planner (the user sees it now; trip_undo takes it back)${now.title ? `: "${now.title}"` : ""}.`, `The day: ${dayText(now)}`, matchedText(matched), checks, "Say in a sentence or two what the day now holds (start time, the main stops), using the matched names, and what the checks changed if anything."].filter(Boolean).join("\n"),
       };
     },
   };
@@ -598,14 +620,12 @@ export function liveTools(h: Helpers): Tool[] {
       finally { activity({ state: "clear" }); }
       if (!planned.length) { draft(before); throw new Error(`Nothing was planned. ${failed}`); }
       planned.sort((a, b) => a - b);
-      // The page's fix round after a plan, for what the server can check (a missing meal, too little on a full day).
+      // The page's checks and fix round after a plan: opening hours, far-off stops, repeats, missing meals.
       let checked = "";
       if (!run.signal.aborted) {
         busy("Checking the days", plural(planned.length, "day"));
-        try {
-          const f = await fixGaps(t, planned, (s) => run.status(s), run.signal);
-          if (f.found) checked = f.fixed.length ? `The checks found ${plural(f.found, "gap")} (a missing meal, or too little on a full day) and ${plural(f.fixed.length, "day")} ${f.fixed.length === 1 ? "was" : "were"} fixed.` : `The checks found ${plural(f.found, "gap")} (a missing meal, or too little on a full day) that the fix didn't take care of; the planner's Fix bar offers it again.`;
-        } catch (e) { if (run.signal.aborted) throw e; checked = "The check after planning couldn't run; the planner's Fix bar offers it."; }
+        try { checked = (await checkAndFix(t, planned, (s) => run.status(s), run.signal)).said; }
+        catch (e) { if (run.signal.aborted) throw e; checked = "The checks after planning couldn't run; the planner's Fix bar offers them."; }
         finally { activity({ state: "clear" }); }
       }
       await commit(t, `Planned ${plural(planned.length, "day")}`, chat, undefined, before);
@@ -638,9 +658,10 @@ export function liveTools(h: Helpers): Tool[] {
         const done = await planDays(t, [i], request, [], (s) => run.status(s), run.signal);
         if (!done.length) throw new Error("The planner came back without that day (or with most of it gone), so nothing was changed.");
       } finally { activity({ state: "clear" }); }
+      const checks = await runChecks(t, [i], run);
       await commit(t, `Changed ${label}: ${request}`, chat, undefined, before);
       remember(chat, { day: i + 1 });
-      return { open: target(t, { view: "day", day: i + 1 }), text: [`Changed ${label} in the planner (trip_undo takes it back). Before: ${dayText(before.itinerary.days[i])}`, `Now: ${dayText(daysOf(t)[i])}`, "Say in a sentence what changed."].join("\n") };
+      return { open: target(t, { view: "day", day: i + 1 }), text: [`Changed ${label} in the planner (trip_undo takes it back). Before: ${dayText(before.itinerary.days[i])}`, `Now: ${dayText(daysOf(t)[i])}`, checks, "Say in a sentence what changed, and what the checks changed if anything."].filter(Boolean).join("\n") };
     },
   };
 
@@ -796,7 +817,7 @@ export function liveTools(h: Helpers): Tool[] {
     description: "Deletes a saved trip from the Trip planner. Always asks first: the first call answers with the question to ask the user; only after they said yes in their own message, call again with the code it gave.",
     parameters: { type: "object", properties: { trip: { type: "string", description: "The trip's name." }, confirm: { type: "string", description: "Only the code this tool gave, after the user said yes." } }, required: ["trip"] },
     async run(args, { ctx }) {
-      const name = findSave(bare(args.trip));
+      const name = findSave(bare(args.trip), text(ctx.chat, 80));
       const t = readSave(name);
       const q = confirmFirst(ctx, `delete:${name}`, args.confirm, `Delete the trip "${name}"${t && overnight(t).length ? ` (${routeLine(t)})` : ""} for good?`);
       if (q) return { text: q };

@@ -40,7 +40,7 @@ export const SETTING_PARAMS = {
   wishes: { type: "string", description: "What they want to see, in their words." },
   notes: { type: "string", description: "Anything else for the planner (\"no long hikes\", \"vegetarian\")." },
   add_text: { type: "boolean", description: "true: interests, wishes and notes are added to what's there instead of replacing it." },
-  model: { type: "string", description: "The model the trip's days are planned with: \"chat\" (the model of this chat), \"claude\" (Claude Code's default), \"opus\", \"sonnet\" or \"haiku\". Only when the user asks for a model." },
+  model: { type: "string", description: "The model the trip's days are planned with: \"chat\" (the model of this chat), \"claude\" (Claude Code's default), \"opus\", \"sonnet\", \"haiku\", or any model trip_models lists, by its name or id. Only when the user asks for a model." },
   route_model: { type: "string", description: "The model routes are planned with, as for model, or \"same\" (the planning model)." },
   auto_fix: { type: "boolean", description: "After a plan, have what the map and opening-hours checks find fixed (on by default)." },
   hours_online: { type: "boolean", description: "After a plan, look opening hours up on the web for stops the map has none for." },
@@ -138,9 +138,10 @@ export function applySettings(t: Trip, a: Record<string, unknown>, chatModel: ()
   }
   for (const [k, field] of [["model", "model"], ["route_model", "routeModel"]] as const) {
     if (!has(k)) continue;
-    const said = text(a[k], 200).toLowerCase();
-    const id = said === "chat" ? chatModel() : said === "same" && k !== "model" ? "" : CLAUDE[said];
-    if (id === undefined) throw new Error(`${k} is "chat" (this chat's model), "claude", "opus", "sonnet" or "haiku"${k === "model" ? "" : ", or \"same\""}. Other models are picked in the planner's own menu. Nothing was changed.`);
+    const raw = text(a[k], 200), said = raw.toLowerCase();
+    // (A model's id from trip_models, resolved by the settings tool: "api|gemini|…", "local|ollama|…|qwen3:8b".)
+    const id = said === "chat" ? chatModel() : said === "same" && k !== "model" ? "" : CLAUDE[said] ?? (/^(api|local)\|/.test(raw) ? raw : undefined);
+    if (id === undefined) throw new Error(`${k} is "chat" (this chat's model), "claude", "opus", "sonnet" or "haiku"${k === "model" ? "" : ", or \"same\""}, or any model trip_models lists (by its name or id). Nothing was changed.`);
     next[field] = id; done.push(`${k === "model" ? "days planned" : "routes planned"} with ${modelName(id)}`);
   }
   if (typeof a.auto_fix === "boolean") { next.autoFix = a.auto_fix; done.push(`what the checks find ${a.auto_fix ? "is" : "isn't"} fixed after a plan`); }

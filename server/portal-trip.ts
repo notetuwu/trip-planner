@@ -101,29 +101,86 @@ export async function undo(steps = 1, id = ""): Promise<{ undone: string[]; byHa
 
 // ---- Which trip ----
 
-/** The trip a tool means: the one named (by its name, or part of it or its towns), else the one in front. Another one
- *  named is brought to the front first (the one there stays in its save; unsaved, a copy is kept). */
-export async function pickTrip(said: unknown, _chat = ""): Promise<Trip> {
+/** The trips that were in front, newest first (kept across restarts): for "the one before", "the last one I opened". */
+const RECENT = () => path.join(ROOT, "chat-recent.json");
+let recent: string[] | null = null;
+export function recentTrips(): string[] {
+  if (!recent) { try { const r = JSON.parse(fs.readFileSync(RECENT(), "utf8")); recent = Array.isArray(r) ? r.filter((x) => typeof x === "string") : []; } catch { recent = []; } }
+  const saved = new Set(savedNames());
+  return recent!.filter((n) => saved.has(n));
+}
+/** Notes the trip that's in front now (opened in the page, or by the chat). */
+export function noteFront(name = front()?.saveName) {
+  if (!name) return;
+  const r = recentTrips();
+  if (r[0] === name) return;
+  recent = [name, ...r.filter((n) => n !== name)].slice(0, 12);
+  try { fs.mkdirSync(ROOT, { recursive: true }); fs.writeFileSync(RECENT(), JSON.stringify(recent)); } catch { /* kept in memory */ }
+}
+/** The trip each chat talked about last (named, or picked by a reference). */
+const talked = new Map<string, string>();
+
+/** The trip a tool means: the one named (by its name, or part of it or its towns), or a reference ("the other trip",
+ *  "the one before", "my Japan trip"), else the one in front. Another one named is brought to the front first (the
+ *  one there stays in its save; unsaved, a copy is kept). */
+export async function pickTrip(said: unknown, chat = ""): Promise<Trip> {
   const q = typeof said === "string" ? said.trim().slice(0, 80) : "";
   const now = front();
-  if (!q) {
+  noteFront(now?.saveName);
+  if (!q || THIS.test(clean(q))) {
     if (!now) throw new Error("No trip is open in the planner. Ask the user which trip to open (trip_list_trips lists them), or start one with trip_new_trip.");
     return now;
   }
-  const name = findSave(q);
+  const name = findSave(q, chat);
   if (now?.saveName === name) return now;
   return await bringToFront(name);
 }
 
-export function findSave(q: string): string {
+const clean = (q: string) => q.toLowerCase().replace(/^trip:/, "").replace(/[.?!,"']+/g, " ").replace(/\s+/g, " ").trim();
+const THIS = /^(this|it|this one|this trip|the current( one| trip)?|the open (one|trip)|the one (in front|on screen|that's open|open))$/;
+const OTHER = /^(the )?other( one| trip)?$/;
+const BEFORE = /^(the )?(one before|trip before|previous( one| trip)?|last (one|trip)( i| we)? (opened|had open|looked at|was in|worked on)|(one|trip)( i| we)? (opened|had open|looked at) (last|before)|last opened( one| trip)?)$/;
+const NEXT = /^(my |our |the )?(next|upcoming|coming)( one| trip)?$/;
+const LAST_TALKED = /^(that|that one|that trip|the same( one| trip)?|the one (we|i) (talked|spoke) about)$/;
+const ISO_D = /^\d{4}-\d{2}-\d{2}$/;
+
+/** The saved trip `q` names or refers to, for `chat`; asks (throws with the names) when it could be more than one. */
+export function findSave(q: string, chat = ""): string {
   const all = savedNames();
   if (!all.length) throw new Error("There are no saved trips yet. Start one with trip_new_trip.");
-  const want = q.toLowerCase().replace(/^trip:/, "");
-  const exact = all.find((n) => n.toLowerCase() === want);
-  if (exact) return exact;
-  const hits = all.filter((n) => { const t = readSave(n); return [n, ...(t?.stays || []).map((s) => s.city)].join(" ").toLowerCase().includes(want); });
-  if (hits.length === 1) return hits[0];
-  throw new Error(`${hits.length ? "More than one trip matches" : `No trip matches "${q}"`}. The saved trips are: ${(hits.length ? hits : all).map((n) => `"${n}"`).join(", ")}. Ask the user which one, or use the exact name.`);
+  const want = clean(q), here = front()?.saveName || "", list = (names: string[]) => names.map((n) => `"${n}"`).join(", ");
+  const ask = (what: string, names: string[]) => new Error(`${what}: it could be ${list(names)}. Ask the user which one (by its name).`);
+  const done = (name: string) => { if (chat) talked.set(chat, name); return name; };
+  const exact = all.find((n) => n.toLowerCase() === want || n.toLowerCase() === q.trim().toLowerCase().replace(/^trip:/, ""));
+  if (exact) return done(exact);
+  if (THIS.test(want)) { if (here) return done(here); throw ask("No trip is open in the planner", all); }
+  if (LAST_TALKED.test(want)) { const t = talked.get(chat) || here; if (t && all.includes(t)) return done(t); throw ask(`It isn't clear which trip "${q}" is`, all); }
+  if (OTHER.test(want)) {
+    const others = all.filter((n) => n !== here);
+    if (others.length === 1) return done(others[0]);
+    const was = talked.get(chat);
+    if (was && was !== here && others.includes(was)) return done(was);
+    if (!others.length) throw new Error(`There is no other trip: "${here}" is the only one saved.`);
+    throw ask(`"${q}" could be more than one trip`, others);
+  }
+  if (BEFORE.test(want)) {
+    const before = recentTrips().filter((n) => n !== here);
+    if (before.length) return done(before[0]);
+    throw ask(`It isn't known which trip was open before${here ? ` "${here}"` : ""}`, all.filter((n) => n !== here));
+  }
+  if (NEXT.test(want)) {
+    const today = new Date().toISOString().slice(0, 10);
+    const coming = all.map((n) => ({ n, d: readSave(n)?.stays?.find((s) => ISO_D.test(s.start || ""))?.start || "" })).filter((x) => x.d >= today).sort((a, b) => a.d.localeCompare(b.d));
+    if (coming.length) return done(coming[0].n);
+    throw ask("None of the trips starts after today", all);
+  }
+  // "my Japan trip", "our trip to Lucerne", "the Alps one": what's left after the words around a name.
+  const core = want.replace(/^(my|our|the)\s+/, "").replace(/^trip (to|through|in|around)\s+/, "").replace(/\s+(trip|one|holiday|vacation)$/, "").replace(/'s$/, "").trim();
+  const hits = core ? all.filter((n) => { const t = readSave(n); return [n, t?.itinerary?.destination, ...(t?.stays || []).map((s) => s.city)].join(" ").toLowerCase().includes(core); }) : [];
+  if (hits.length === 1) return done(hits[0]);
+  // Several match: the one in front, then the one talked about, counts first.
+  if (hits.includes(here) && /^(this|that|the)\b/.test(want)) return done(here);
+  throw new Error(`${hits.length ? `More than one trip matches "${q}"` : `No trip matches "${q}"`}. The saved trips are: ${list(hits.length ? hits : all)}. Ask the user which one, or use the exact name.`);
 }
 
 /** Makes a saved trip the one in front: its save as it is now. The trip that was in front stays in its save (written
@@ -134,6 +191,7 @@ export async function bringToFront(name: string): Promise<Trip> {
   if (now && !now.saveName) keepRescue(SAVES_DIR, now, SAVES_DIR);
   const next = { ...t, saveName: name };
   writeCurrent(next, { label: `Opened "${name}"`, undo: "" });
+  noteFront(name);
   return structuredClone(next);
 }
 

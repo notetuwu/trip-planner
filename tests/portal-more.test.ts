@@ -22,6 +22,10 @@ vi.stubGlobal("fetch", vi.fn(async (url: string, init: any = {}) => {
   return new Response(`file for ${url}`, { status: 200 });
 }));
 
+// (Never a real model list: no cloud provider asked, no local server probed.)
+vi.mock("../server/ai/local-models", async (orig) => ({ ...(await orig<typeof import("../server/ai/local-models")>()), detectLocalModels: async () => [] }));
+vi.mock("../server/ai/cloud-models", async (orig) => ({ ...(await orig<typeof import("../server/ai/cloud-models")>()), cloudModels: async () => ({ models: [], errors: {} }) }));
+vi.mock("../server/ai/claude-bin", () => ({ findClaude: () => null }));
 const calls: any[] = [];
 vi.mock("../server/routes/itinerary", () => ({
   validateTrip: () => null,
@@ -91,7 +95,7 @@ describe("the trip's settings by voice", () => {
     writeCurrent(trip());
     expect((await call("settings", {})).text).toMatch(/budget 100 EUR a day per person; 2 travelers; pace balanced/);
     await expect(call("settings", { currency: "XYZ" })).rejects.toThrow(/Nothing was changed/);
-    await expect(call("settings", { model: "gpt-9" })).rejects.toThrow(/Other models are picked in the planner's own menu/);
+    await expect(call("settings", { model: "gpt-9" })).rejects.toThrow(/No model the planner offers matches "gpt-9"/);
   });
 
   it("renames the trip; undo brings the old name back", async () => {

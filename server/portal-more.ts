@@ -6,6 +6,7 @@ import { PORT, cleanName } from "./config";
 import type { Context, Tool } from "./portal-app";
 import { applySettings, SETTING_PARAMS, settingsText } from "./portal-settings";
 import { confirmFirst, target } from "./portal-tools";
+import { modelArg } from "./portal-voice";
 import { type Stay, type Trip, commit, findStay, norm, overnight, pickTrip, plural, savedNames, town, dayName } from "./portal-trip";
 import { type Day, daysOf, matchPlaces, parseTime, clock, soundKey } from "./portal-days";
 
@@ -13,7 +14,7 @@ const text = (v: unknown, max = 600) => (typeof v === "string" ? v.trim().slice(
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
 const bare = (v: unknown) => text(v, 120).replace(/^(stop|trip|day|booking|place):/i, "").trim();
 const has = (v: unknown) => v !== undefined && v !== null && v !== "";
-const TRIP = { type: "string", description: "Which trip, by name. Leave out for the trip in front." };
+const TRIP = { type: "string", description: "Which trip: its name, or \"the other trip\", \"the one before\", \"my Japan trip\". Leave out for the trip in front." };
 /** Whether what they said names this ("the ferry" and "Ferry Lucerne – Vitznau", "Witsenau" and "Vitznau"). */
 const names = (said: string, name: string) => {
   const q = norm(said).replace(/^(the|a|my|our) /, ""), n = norm(name);
@@ -27,10 +28,12 @@ export function moreTools(h: { modelId: (m: Context["model"]) => string }): Tool
   // ---- The trip's settings ----
   const settingsTool: Tool = {
     name: "settings", label: "Setting up the trip", saying: "Setting that.",
-    description: "Reads or changes the settings of the trip in front, as in the planner's trip form, straight away (trip_undo takes it back): the budget a day per person and the currency, how many travel and their names, the pace, fitness, when days start, breakfast, how they get around in towns, famous sights or hidden gems, where they eat, their interests, what they want to see, notes for the planner, the model the days or routes are planned with, whether what the checks find is fixed after a plan, their car, and the trip's name. Put everything the user said in one call. Called with nothing to change, it answers with the settings as they are (\"what's our budget?\"). The next planning of days or a route uses them; days already planned stay as they are. Dates, stops and how they travel between stops: trip_edit_trip.",
+    description: "Reads or changes the settings of the trip in front, as in the planner's trip form, straight away (trip_undo takes it back): the budget a day per person and the currency, how many travel and their names, the pace, fitness, when days start, breakfast, how they get around in towns, famous sights or hidden gems, where they eat, their interests, what they want to see, notes for the planner, the model the days or routes are planned with (any model trip_models lists), whether what the checks find is fixed after a plan, their car, and the trip's name. Put everything the user said in one call. Called with nothing to change, it answers with the settings as they are (\"what's our budget?\"). The next planning of days or a route uses them; days already planned stay as they are. Dates, stops and how they travel between stops: trip_edit_trip.",
     parameters: { type: "object", properties: { trip: TRIP, ...SETTING_PARAMS, rename: { type: "string", description: "A new name for the trip, as the user said it." } } },
     async run(args, { ctx }) {
       const chat = text(ctx.chat, 80), t = await pickTrip(bare(args.trip), chat), before = structuredClone(t);
+      // (A model named as trip_models lists it: its id, and whether it's a local one that would have to be started.)
+      const local = await modelArg(args);
       const done = applySettings(t, args, () => h.modelId(ctx.model));
       let made: string | undefined, old = "";
       const to = cleanName(text(args.rename, 80));
@@ -49,7 +52,7 @@ export function moreTools(h: { modelId: (m: Context["model"]) => string }): Tool
       if (made && old) await fetch(`http://127.0.0.1:${PORT}/api/saves/${encodeURIComponent(old)}`, { method: "DELETE", signal: AbortSignal.timeout(20000) }).catch(() => null);
       return {
         open: target(t, { view: "trip" }),
-        text: [`Done, in the planner (the user sees it; trip_undo takes it back): ${done.join("; ")}.`, `The trip's settings now: ${settingsText(t)}.`,
+        text: [`Done, in the planner (the user sees it; trip_undo takes it back): ${done.join("; ")}.`, `The trip's settings now: ${settingsText(t)}.`, local,
           daysOf(t).some((d) => d.items?.length) ? "Days already planned stay as they are: these settings are used for the days planned from now on (trip_plan_days, trip_change_day)." : "", "Say what changed in a sentence."].filter(Boolean).join("\n"),
       };
     },

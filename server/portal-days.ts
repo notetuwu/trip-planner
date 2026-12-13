@@ -13,6 +13,7 @@ import { geocodeOne } from "./geo/geocode";
 import { waitForRoute } from "./geo/routing";
 import { type Trip, dayName, norm, overnight, town, where } from "./portal-trip";
 import { planItinerary, validateTrip } from "./routes/itinerary";
+import { keepPois } from "./portal-checks";
 
 export type Day = Itinerary["days"][number];
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
@@ -219,7 +220,7 @@ export function requestOf(t: Trip, change: Pick<TripRequest, "edit">): TripReque
 }
 
 /** A day of four or more stops that came back with under half of them (a broken answer; the page doesn't take it). */
-const gutted = (old: Day, fresh: Day) => old.items.length >= 4 && (fresh.items?.length || 0) < old.items.length / 2;
+export const gutted = (old: Day, fresh: Day) => old.items.length >= 4 && (fresh.items?.length || 0) < old.items.length / 2;
 
 /** Plans the days `idx` of the trip (in place) for `request` with the trip's planning model, the way the page's change
  *  to some days does; `agreed`: stops the travelers named, kept exactly (put back if the planner left one out). Only
@@ -229,7 +230,8 @@ export async function planDays(t: Trip, idx: number[], request: string, agreed: 
   const req = requestOf(t, { edit: { itinerary: structuredClone(it), days: idx, request, ...(agreed.length ? { agreed } : {}) } });
   const problem = validateTrip(req as never);
   if (problem) throw new Error(`The planner can't plan days for this trip yet: ${problem}`);
-  const result = await planItinerary(req as never, (ev: StreamEvent) => { if (ev.type === "status") status(ev.text); }, signal);
+  // (The places the planner looked up, with their hours: kept with the trip as the page keeps them, for the checks.)
+  const result = await planItinerary(req as never, (ev: StreamEvent) => { if (ev.type === "status") status(ev.text); keepPois(t, ev); }, signal);
   const done: number[] = [];
   for (const fresh of result.itinerary.days || []) {
     const i = days.findIndex((d) => d.date === fresh.date);
