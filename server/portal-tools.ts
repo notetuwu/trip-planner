@@ -10,8 +10,9 @@ import {
   type RouteAsk, type Trip, blankTrip, bestSpot, commit, dayName, draft, draftIntoTrip, findSave, findStay, firstDate, front, hoursText, lastDate,
   legText, legsOf, norm, overnight, pickTrip, plannedDays, plural, readSave, routeIntoTrip, routeLine, savedNames, settle, totalNights, town, undo, undoable, where,
 } from "./portal-trip";
-import { clock, dayLabel, dayText, daysOf, findItem, freshLeg, insertAt, isPlanned, lengthFor, lengthOf, matchPlaces, matchedText, minutes, newItem, costOf, parseTime, planDays, recalled, remember, shiftFrom, whichDay } from "./portal-days";
+import { clock, dayLabel, dayText, daysOf, findItem, freshLeg, insertAt, isPlanned, lengthFor, lengthOf, matchPlaces, matchedText, minutes, newItem, costOf, parseTime, planDays, recalled, relink, remember, shiftFrom, whichDay, fixGaps } from "./portal-days";
 import { planKind } from "../shared/agreed";
+import { SETTING_PARAMS, applySettings, newTripDefaults } from "./portal-settings";
 import { summary } from "./routes/money";
 import { type RoutePlan, planRoute } from "./trip/route-plan";
 import { keepRescue } from "./util/versions";
@@ -31,7 +32,7 @@ const bare = (v: unknown) => text(v, 120).replace(/^(stop|trip|day):/i, "").trim
 /** Changes that can't be taken back wait for the user's own yes: the first call answers with a question and a code, and
  *  only a later call with that code (from the same chat, after the user had time to answer) goes ahead. */
 const asked = new Map<string, { chat: string; what: string; at: number }>();
-function confirmFirst(ctx: Context, what: string, code: unknown, question: string): string | null {
+export function confirmFirst(ctx: Context, what: string, code: unknown, question: string): string | null {
   const c = text(code, 20), hit = c ? asked.get(c) : undefined;
   if (hit && hit.what === what && hit.chat === text(ctx.chat, 80) && Date.now() - hit.at > 4000 && Date.now() - hit.at < 30 * 60_000) { asked.delete(c); return null; }
   const fresh = Math.random().toString(36).slice(2, 8);
@@ -46,10 +47,10 @@ function tripLine(t: Trip) {
 }
 
 /** Where the page should go: the trip, and what in it. */
-const target = (t: Trip | null, more: Record<string, unknown> = {}) => ({ live: 1, ...(t?.saveName ? { trip: t.saveName } : {}), ...more });
+export const target = (t: Trip | null, more: Record<string, unknown> = {}) => ({ live: 1, ...(t?.saveName ? { trip: t.saveName } : {}), ...more });
 
 /** Tells the portal what the planner is busy with (the ring by its name, the island), from the server. */
-function activity(body: Record<string, unknown>) {
+export function activity(body: Record<string, unknown>) {
   const p = portal();
   if (!p) return;
   fetch(`${p.url}/api/share/activity`, { method: "POST", headers: { Authorization: `Bearer ${p.token}`, "Content-Type": "application/json" }, body: JSON.stringify({ id: "chat", ...body }), signal: AbortSignal.timeout(4000) }).catch(() => {});
@@ -114,8 +115,8 @@ export function liveTools(h: Helpers): Tool[] {
   // ---- A new trip ----
   const newTrip: Tool = {
     name: "new_trip", label: "Starting a new trip", saying: "Starting a new trip.",
-    description: "Creates a new, empty trip in the Trip planner and shows it there; it becomes the trip in front. Needs only its name: if the user didn't say one, call it without a name and it tells you what to ask. Its route is planned afterwards with trip_plan_route.",
-    parameters: { type: "object", properties: { name: { type: "string", description: "The trip's name as the user said it, e.g. \"Alps in May\". Never make one up." } } },
+    description: "Creates a new, empty trip in the Trip planner and shows it there; it becomes the trip in front. Needs its name: if the user didn't say one, call it without a name and it tells you what to ask. Before creating it, offer in one short question to set it up (who travels and their names, the budget a day and the currency, the pace, their interests); pass whatever they said (or nothing if they'd rather not), and the answer says which of the planner's defaults were used for the rest. Its route is planned afterwards with trip_plan_route; settings change later with trip_settings.",
+    parameters: { type: "object", properties: { name: { type: "string", description: "The trip's name as the user said it, e.g. \"Alps in May\". Never make one up." }, ...SETTING_PARAMS } },
     async run(args, { ctx }) {
       const name = cleanName(text(args.name, 80));
       if (!name) return { text: "Not created yet. Ask the user what to call the new trip (a short name, like \"Alps in May\"); nothing else is needed to start it. Then call trip_new_trip with that name." };
@@ -123,9 +124,14 @@ export function liveTools(h: Helpers): Tool[] {
       if (taken) return { text: `There's already a trip called "${taken}". Ask the user whether to open that one (trip_show) or to give the new one another name.` };
       const was = front();
       if (was && !was.saveName) keepRescue(SAVES_DIR, was, SAVES_DIR);
-      await commit(blankTrip(name, was), `Started the new trip "${name}"`, text(ctx.chat, 80), name, was);
+      // As the page starts a trip (Settings → General's defaults for a new trip), with what the user said on top.
+      const fresh: Trip = { ...newTripDefaults(), ...blankTrip(name, was) };
+      const set = applySettings(fresh, args, () => h.modelId(ctx.model));
+      const said = new Set(Object.keys(args).filter((k) => k !== "name" && args[k] !== undefined && args[k] !== null && args[k] !== ""));
+      const defaults = [!said.has("travelers") && !said.has("names") ? plural(Number(fresh.travelers) || 1, "traveler") : "", !said.has("daily_budget") ? `a budget of ${fresh.dailyBudget} ${fresh.currency} a day per person` : !said.has("currency") ? `the currency ${fresh.currency}` : "", !said.has("pace") ? "a balanced pace" : "", !said.has("interests") ? "no interests given" : ""].filter(Boolean);
+      await commit(fresh, `Started the new trip "${name}"${set.length ? ` (${set.join("; ")})` : ""}`, text(ctx.chat, 80), name, was);
       return {
-        text: `Created the trip "${name}"; it's open in the planner and is the trip in front now (empty so far). Tell the user in a sentence. To plan its route, trip_plan_route needs how many days (or the dates), where it starts and ends (or that it's a loop), who travels and how, and what kind of trip: ask for what they haven't said.`,
+        text: `Created the trip "${name}"; it's open in the planner and is the trip in front now (no stops yet).${set.length ? ` Set: ${set.join("; ")}.` : ""}${defaults.length ? ` Not said, so the planner's defaults for a new trip are used: ${defaults.join(", ")} (say so briefly; trip_settings changes them).` : ""} Tell the user in a sentence or two. To plan its route, trip_plan_route needs how many days (or the dates), where it starts and ends (or that it's a loop), who travels and how, and what kind of trip: ask for what they haven't said.`,
         open: target({ stays: [], saveName: name }, { view: "trip" }),
       };
     },
@@ -586,6 +592,16 @@ export function liveTools(h: Helpers): Tool[] {
       finally { activity({ state: "clear" }); }
       if (!planned.length) { draft(before); throw new Error(`Nothing was planned. ${failed}`); }
       planned.sort((a, b) => a - b);
+      // The page's fix round after a plan, for what the server can check (a missing meal, too little on a full day).
+      let checked = "";
+      if (!run.signal.aborted) {
+        busy("Checking the days", plural(planned.length, "day"));
+        try {
+          const f = await fixGaps(t, planned, (s) => run.status(s), run.signal);
+          if (f.found) checked = f.fixed.length ? `The checks found ${plural(f.found, "gap")} (a missing meal, or too little on a full day) and ${plural(f.fixed.length, "day")} ${f.fixed.length === 1 ? "was" : "were"} fixed.` : `The checks found ${plural(f.found, "gap")} (a missing meal, or too little on a full day) that the fix didn't take care of; the planner's Fix bar offers it again.`;
+        } catch (e) { if (run.signal.aborted) throw e; checked = "The check after planning couldn't run; the planner's Fix bar offers it."; }
+        finally { activity({ state: "clear" }); }
+      }
       await commit(t, `Planned ${plural(planned.length, "day")}`, chat, undefined, before);
       const missed = empty.map((e) => e.i).filter((i) => !planned.includes(i));
       return {
@@ -593,6 +609,7 @@ export function liveTools(h: Helpers): Tool[] {
         text: [
           `Planned ${plural(planned.length, "day")} and wrote them into the planner (the user sees them now; trip_undo takes them all back). ${kept ? `The ${plural(kept, "day")} that already had a plan ${kept === 1 ? "was" : "were"} left as ${kept === 1 ? "it was" : "they were"}.` : ""}`,
           ...planned.map((i) => `Day ${i + 1} (${dayName(days[i].date)}, ${town(days[i].city)})${days[i].title ? `: ${days[i].title}` : ""}: ${days[i].items.slice(0, 5).map((x) => x.place).join(", ")}${days[i].items.length > 5 ? "…" : ""}`),
+          checked,
           missed.length ? `Not planned: ${missed.map((i) => `day ${i + 1}`).join(", ")}${failed ? ` (${failed})` : ""}; trip_plan_days again plans what's still empty.` : "",
           "Say in a sentence or two what was planned; don't read out every day.",
         ].filter(Boolean).join("\n"),
@@ -661,6 +678,8 @@ export function liveTools(h: Helpers): Tool[] {
       const people = Math.max(1, Number(t.travelers) || 1), done: string[] = [], last = recalled(chat)?.place || "";
       const stopOf = (v: unknown) => findItem(d, bare(v) || last);
       let fits: { place: string; kind: string; note: string; how: string } | null = null, focus = "";
+      // The stops whose way from the one before was cleared by a change: worked out again on the map afterwards.
+      const touched: any[] = [], fresh = (x: any, from = "") => { if (x) touched.push(x); freshLeg(x, from); };
       const label = dayLabel(days, i);
       if (!isPlanned(d) && list.some((c) => text(c.do) !== "add")) throw new Error(`${label.replace(/^d/, "D")} has nothing planned yet: describe it (trip_plan_day) or plan the empty days (trip_plan_days).`);
       for (const c of list) {
@@ -673,7 +692,7 @@ export function liveTools(h: Helpers): Tool[] {
             const k = stopOf(c.stop), x = d.items[k], was = x.place;
             Object.assign(x, { place: name, description: "", ...(m?.lat != null ? { lat: m.lat, lng: m.lng, fixed: true } : {}) });
             if (m?.lat == null) { delete x.lat; delete x.lng; delete x.fixed; }
-            delete x.website; delete x.pinned; delete x.where; freshLeg(x); freshLeg(d.items[k + 1], was);
+            delete x.website; delete x.pinned; delete x.where; fresh(x); fresh(d.items[k + 1], was);
             done.push(`${was} at ${x.time || "its time"} is now ${name}${said}`); focus = name;
             continue;
           }
@@ -685,28 +704,30 @@ export function liveTools(h: Helpers): Tool[] {
           if (at == null && bare(c.before)) { const k = findItem(d, bare(c.before)), b = minutes(d.items[k].time) ?? 9 * 60; at = b; }
           if (at == null) { fits = { place: name, kind, note: text(c.note, 300), how: text(c.how, 200) }; focus = name; continue; }
           const r = insertAt(d, item, at, length);
+          touched.push(...(text(c.how) ? [] : [item]), d.items[r.k + 1]);
           done.push(`added ${name}${said} at ${clock(at)}${r.pushed ? ` (what follows moves ${r.pushed} min later)` : ""}`); focus = name;
         } else if (what === "remove") {
           const k = stopOf(c.stop), [x] = d.items.splice(k, 1);
           d.estimatedCost = Math.max(0, (Number(d.estimatedCost) || 0) - costOf(x, people));
-          freshLeg(d.items[k], x.place);
+          fresh(d.items[k], x.place);
           done.push(`took ${x.place}${x.time ? ` (${x.time})` : ""} out`); focus = d.items[k]?.place || "";
         } else if (what === "move") {
           const k = stopOf(c.stop), x = d.items[k], at = parseTime(c.time), toDay = Math.round(Number(c.to_day)) || 0;
           if (at == null && !toDay) throw new Error("Say where to move it: a time (time) or another day (to_day). Nothing was changed.");
           const length = lengthOf(d.items, k);
-          d.items.splice(k, 1); freshLeg(d.items[k], x.place);
+          d.items.splice(k, 1); fresh(d.items[k], x.place);
           const there = toDay ? days[toDay - 1] : d;
           if (!there) throw new Error(`There is no day ${toDay}. Nothing was changed.`);
           if (toDay && there !== d) { d.estimatedCost = Math.max(0, (Number(d.estimatedCost) || 0) - costOf(x, people)); there.estimatedCost = (Number(there.estimatedCost) || 0) + costOf(x, people); there.items ||= []; }
           const when = at ?? minutes(x.time) ?? 12 * 60, r = insertAt(there, x, when, length);
+          touched.push(x, there.items[r.k + 1]);
           done.push(`moved ${x.place} to ${toDay && there !== d ? `day ${toDay} (${dayName(there.date)}) ` : ""}${clock(when)}${r.pushed ? ` (what follows moves ${r.pushed} min later)` : ""}`); focus = x.place;
         } else if (what === "swap") {
           const a = stopOf(c.stop), b = findItem(d, bare(c.with));
           if (a === b) throw new Error("Those are the same stop. Nothing was changed.");
           const [x, y] = [d.items[a], d.items[b]], [tx, ty] = [x.time, y.time];
           x.time = ty; y.time = tx; d.items[a] = y; d.items[b] = x;
-          for (const k of [a, b, a + 1, b + 1]) freshLeg(d.items[k]);
+          for (const k of [a, b, a + 1, b + 1]) fresh(d.items[k]);
           done.push(`swapped ${x.place} (now ${x.time}) and ${y.place} (now ${y.time})`); focus = x.place;
         } else if (what === "length") {
           const k = stopOf(c.stop), n = Math.round(Number(c.minutes));
@@ -746,6 +767,14 @@ export function liveTools(h: Helpers): Tool[] {
         } finally { activity({ state: "clear" }); }
         const nd = daysOf(t)[i], hit = nd.items.find((x) => norm(x.place).includes(norm(f.place)) || norm(f.place).includes(norm(x.place)));
         done.push(hit ? `added ${hit.place} at ${hit.time || "a time the planner chose"}` : `asked the planner to fit in ${f.place}`);
+      }
+      // The ways cleared by the changes, worked out on the map where it can (no model); the rest stays cleared.
+      const ways: string[] = [];
+      if (touched.length) {
+        run.status("Working out the ways between the stops…");
+        for (const day of daysOf(t)) { const mine = touched.filter((x) => day.items?.includes(x)); if (mine.length) ways.push(...await relink(day, mine, text(t.getAround, 10))); }
+        const left = new Set(touched.filter((x) => x && daysOf(t).some((day) => day.items?.indexOf(x) > 0) && !x.leg)).size - ways.length;
+        if (ways.length || left) done.push(`${ways.length ? `the way ${ways.join("; ")}` : ""}${ways.length && left ? "; " : ""}${left ? `${plural(left, "way")} between stops couldn't be worked out on the map (no spot for a stop, or no answer in time) and ${left === 1 ? "is" : "are"} left as the change left ${left === 1 ? "it" : "them"}` : ""}`);
       }
       t.itinerary.totalEstimatedCost = daysOf(t).reduce((n: number, x: any) => n + (Number(x.estimatedCost) || 0), 0);
       const said = done.join("; ").replace(/^\w/, (x) => x.toUpperCase());

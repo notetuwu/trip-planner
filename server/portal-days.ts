@@ -6,8 +6,11 @@
 // the trip's own planning model. Nothing here runs unless a portal's chat calls the planner's tools.
 import type { AgreedStop, Itinerary, ItineraryItem, StreamEvent, TripRequest } from "../shared/types";
 import { planKind, restoreAgreed } from "../shared/agreed";
+import type { RouteMode } from "../shared/geo";
+import { planGaps } from "../web/src/itinerary/gaps";
 import { addDays } from "./config";
 import { geocodeOne } from "./geo/geocode";
+import { waitForRoute } from "./geo/routing";
 import { type Trip, dayName, norm, overnight, town, where } from "./portal-trip";
 import { planItinerary, validateTrip } from "./routes/itinerary";
 
@@ -281,3 +284,51 @@ export function newItem(place: string, kind: unknown, note: string, how: string,
   return { time: "", place, description: note, fromList: false, ...(planKind(kind) ? { kind: planKind(kind) } : {}), ...(how ? { transport: how } : {}), ...(at?.lat != null ? { lat: at.lat, lng: at.lng, fixed: true } : {}) };
 }
 export const lengthFor = (kind: unknown) => byKind(planKind(kind));
+
+const spot = (x: ItineraryItem | undefined): [number, number] | null => (x && Number.isFinite(x.lat) && Number.isFinite(x.lng) ? [x.lat!, x.lng!] : null);
+const kmBetween = (a: [number, number], b: [number, number]) => Math.hypot((b[1] - a[1]) * Math.cos(((a[0] + b[0]) / 2) * Math.PI / 180), b[0] - a[0]) * 111.2;
+
+/** The way to each of these stops from the one before, after a small change made the old one wrong: looked up on the map (on foot
+ *  when it's close, else by car when they drive, else by public transport), where both stops have a spot and the
+ *  lookup answers in time. A way that can't be worked out stays as the change left it. Returns what
+ *  was worked out, as "to Vitznau: on foot, 12 min". */
+export async function relink(d: Day, stops: ItineraryItem[], getAround: string, ms = 8000): Promise<string[]> {
+  const out: string[] = [], t0 = Date.now();
+  for (const x of new Set(stops)) {
+    const k = d.items.indexOf(x);
+    if (k < 1 || x.leg) continue;
+    const a = spot(d.items[k - 1]), b = spot(x);
+    if (!a || !b) continue;
+    const km = kmBetween(a, b), mode: RouteMode = km < 1.5 ? "foot" : getAround === "car" || getAround === "mixed" && km > 15 ? "car" : "transit";
+    const r = await waitForRoute(mode, a, b, Math.max(1500, ms - (Date.now() - t0))).catch(() => undefined);
+    if (!r) continue;
+    const mins = Math.max(1, Math.round(r.t / 60)), how = mode === "foot" ? "On foot" : mode === "car" ? "By car" : "By public transport";
+    x.transport = `${how}, ${mins} min (${(r.d / 1000).toFixed(1)} km)`;
+    out.push(`to ${x.place}: ${how.toLowerCase()}, ${mins} min`);
+  }
+  return out;
+}
+
+/** The page's fix round after a plan, for what needs no map or opening-hours lookups in the page: the days just
+ *  planned that came back without a lunch or dinner or with too little on a full day (web/src/itinerary/gaps.ts, the
+ *  same check) go back to the planner once as a fix (the request the page's fix round sends), only those days. A trip
+ *  whose "fix what the checks find" is off is left as it is. Returns the days fixed. */
+export async function fixGaps(t: Trip, idx: number[], status: (text: string) => void, signal: AbortSignal): Promise<{ fixed: number[]; found: number }> {
+  if (t.autoFix === false) return { fixed: [], found: 0 };
+  const it = t.itinerary as Itinerary, stays = t.stays.filter((s) => s.start && Number(s.nights) > 0);
+  const problems = planGaps(it, stays, String(t.pace || "")).filter((p) => idx.includes(p.day));
+  if (!problems.length) return { fixed: [], found: 0 };
+  status(`Fixing ${problems.length} thing${problems.length === 1 ? "" : "s"} the checks found…`);
+  const req = requestOf(t, {}) as TripRequest & { fix: unknown };
+  req.fix = { itinerary: structuredClone(it), problems };
+  const result = await planItinerary(req as never, (ev: StreamEvent) => { if (ev.type === "status") status(ev.text); }, signal);
+  const want = new Set(problems.map((p) => p.day)), fixed: number[] = [];
+  for (const fresh of result.itinerary.days || []) {
+    const i = it.days.findIndex((d) => d.date === fresh.date);
+    if (i < 0 || !want.has(i) || !Array.isArray(fresh.items) || gutted(it.days[i], fresh)) continue;
+    it.days[i] = { ...fresh, date: it.days[i].date, ...(fresh.city ? {} : { city: it.days[i].city }) };
+    fixed.push(i);
+  }
+  it.totalEstimatedCost = it.days.reduce((n, d) => n + (Number(d.estimatedCost) || 0), 0);
+  return { fixed, found: problems.length };
+}

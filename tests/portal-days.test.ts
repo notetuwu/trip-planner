@@ -16,6 +16,11 @@ vi.mock("../server/routes/itinerary", () => ({
   validateTrip: () => null,
   planItinerary: vi.fn(async (req: any) => {
     calls.push(req);
+    // (The fix round after a plan: each day with a problem comes back with a dinner added.)
+    if (req.fix) {
+      const want = [...new Set(req.fix.problems.map((p: any) => p.day))] as number[];
+      return { reasoning: "", durationMs: 1, engine: "fake", itinerary: { summary: "", totalEstimatedCost: 0, days: want.map((i) => { const d = req.fix.itinerary.days[i]; return { ...d, items: [...d.items, { time: "19:00", place: `Dinner ${d.date}`, description: "", kind: "meal" }] }; }) } };
+    }
     const { itinerary, days, agreed = [] } = req.edit;
     return {
       reasoning: "", durationMs: 1, engine: "fake",
@@ -134,7 +139,7 @@ describe("planning the remaining days", () => {
     t.itinerary.days[1].items = [mine];
     writeCurrent(t);
     const r = await call("plan_days", {});
-    const asked = calls.flatMap((c) => c.edit.days);
+    const asked = calls.filter((c) => c.edit).flatMap((c) => c.edit.days);
     expect(asked).not.toContain(1);
     expect(asked.sort()).toEqual([0, 2, 3]);
     const days = front()!.itinerary.days;
@@ -142,6 +147,12 @@ describe("planning the remaining days", () => {
     expect(days[0].items[0].place).toBe("Old town 2027-06-01");
     expect(days[3].items).toHaveLength(2);
     expect(r.text).toMatch(/Planned 3 days/);
+    // The page's fix round for what the server can check: the days planned without a dinner got one; the planned day
+    // that was theirs wasn't sent.
+    const fix = calls.find((c) => c.fix);
+    expect(fix.fix.problems.map((p: any) => p.day).sort()).toEqual([0, 2]);
+    expect(days[0].items.at(-1).place).toBe("Dinner 2027-06-01");
+    expect(r.text).toMatch(/The checks found 2 gaps .* 2 days were fixed/);
     expect(r.text).toMatch(/1 day that already had a plan was left/);
     // (All of it is one change to undo.)
     await undo(1);
