@@ -7,15 +7,21 @@
 //   GET  /api/portal/import/<token>      a route accepted in the chat, as a trip file, for the page to import (once)
 //   GET  /api/portal/trip-file?trip=     a saved trip as a trip file, to download
 //   POST /api/portal/restart             restarts the planner (the portal's Restart button)
-// Nothing here is needed when the planner runs on its own.
+//   GET  /api/portal/live                what the chat last changed in the open trip (the page inside the portal asks)
+//   POST /api/portal/undo                { id }: the page's Undo for a change the chat made
+// Nothing here is needed when the planner runs on its own. The tools that work on the trip in front (show a place in
+// the page, start a trip, plan and change its route, undo, answer from it) are in portal-tools.ts.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { PACKAGED, PORT, SAVES_DIR, VERSION, cleanName, errMsg } from "./config";
 import { geocodeBatch } from "./geo/geocode";
 import { portal } from "./portal";
+import { liveTools } from "./portal-tools";
+import { front, undo } from "./portal-trip";
 import { restart } from "./restart";
 import { docName, findDoc } from "./routes/docs";
+import { lastByChat, readCurrent } from "./routes/current";
 import { readTrip, summary } from "./routes/money";
 import { docText, info } from "./routes/trip-info";
 import { tripCards } from "./routes/trips";
@@ -27,15 +33,18 @@ import { type Req, type Res, readJson, sendJson } from "./util/http";
 interface Chip { text: string; tone?: "ok" | "warn" }
 type Action = { label: string; primary?: boolean } & ({ do: "open"; target?: unknown } | { do: "ask"; focus: { label: string; value: unknown } } | { do: "call"; tool: string; args?: Record<string, unknown>; confirm?: string } | { do: "download"; path: string });
 interface Row { badge?: string; title: string; right?: string; lines?: string[]; chips?: Chip[]; actions?: Action[] }
-interface Card {
+export interface Card {
   kicker?: string; title: string; text?: string; chips?: Chip[]; stats?: { label: string; value: string; note?: string; tone?: "ok" | "warn" }[]; bars?: { label: string; value: number; text: string }[];
   map?: { points: { lat: number; lng: number; label?: string; kind?: "pin" | "start" | "dot"; n?: number }[]; lines?: { points: [number, number][]; dashed?: boolean; quiet?: boolean }[] };
   rows?: Row[]; rowsShown?: number; body?: string; note?: string; status?: Chip; actions?: Action[];
 }
-interface Result { text: string; card?: Card; open?: unknown }
-interface Context { chat?: string; focus?: { trip?: string }; model?: { kind: string; baseUrl: string; name: string; local: boolean }; byPerson?: boolean }
-interface Run { ctx: Context; status: (text: string) => void; signal: AbortSignal }
-interface Tool { name: string; label: string; description: string; parameters: object; hidden?: boolean; slow?: boolean; run: (args: Record<string, unknown>, run: Run) => Promise<Result> }
+export interface Result { text: string; card?: Card; open?: unknown }
+/** `view`: what the planner's page in the chat's window last said it shows (its `portal-view`); none when no page of
+ *  the planner is there. */
+export interface Context { chat?: string; focus?: { trip?: string }; model?: { kind: string; baseUrl: string; name: string; local: boolean }; byPerson?: boolean; view?: { title?: string; text?: string; items?: { id: string; label: string }[] } }
+export interface Run { ctx: Context; status: (text: string) => void; signal: AbortSignal }
+/** `saying`: said aloud in the portal's conversation mode while it runs, when the model said nothing first. */
+export interface Tool { name: string; label: string; saying?: string; description: string; parameters: object; hidden?: boolean; slow?: boolean; run: (args: Record<string, unknown>, run: Run) => Promise<Result> }
 
 const text = (v: unknown, max = 600) => (typeof v === "string" ? v.trim().slice(0, max) : "");
 const iso = (d: Date) => d.toISOString().slice(0, 10);
@@ -52,9 +61,9 @@ const own = async <T>(p: string, init: RequestInit = {}): Promise<T> => {
 };
 
 /** The saved trip they mean: by its name, else the one whose name, title or towns contain what they said; nothing
- *  said: the one the chat is about ("Ask about this trip"). */
+ *  said: the one the chat is about ("Ask about this trip"), else the one open in the planner (the trip in front). */
 function findTrip(said: unknown, ctx: Context): string {
-  const q = (text(said, 80) || text(ctx.focus?.trip, 80)).toLowerCase(), all = tripCards();
+  const q = (text(said, 80).replace(/^trip:/i, "") || text(ctx.focus?.trip, 80) || text(front()?.saveName, 80)).toLowerCase(), all = tripCards();
   if (!all.length) throw new Error("There are no saved trips yet.");
   const exact = all.find((t) => t.name.toLowerCase() === q);
   if (exact) return exact.name;
@@ -157,9 +166,11 @@ function tripFile(plan: RoutePlan, ask: Ask) {
   };
 }
 
+/** The route as a card with an Accept button: what plan_route does where no planner page is there to show it on (a chat
+ *  in a window without the planner open, see portal-tools.ts), and what a change to that card's route does. */
 const planTool: Tool = {
   name: "plan_route", label: "Planning a route", slow: true,
-  description: "Plans the route of a trip: which towns to stay in and for how many nights, with day trips and stops on the way, checked against real driving times. The result is shown to the user as a card with a map and an Accept button. Use it when they ask for a trip, a road trip or a route, or want the route in this chat changed. Fill in sensible defaults instead of asking; only ask when there is no starting town.",
+  description: "Plans the route of a trip: which towns to stay in and for how many nights, with day trips and stops on the way, checked against real driving times. The result is shown to the user as a card with a map and an Accept button.",
   parameters: {
     type: "object",
     properties: {
@@ -254,7 +265,7 @@ async function tripsCard(q = ""): Promise<{ card?: Card; said: string }> {
 }
 
 const listTool: Tool = {
-  name: "list_trips", label: "Looking at your trips",
+  name: "list_trips", label: "Looking at your trips", saying: "Looking at your trips.",
   description: "Lists the trips saved in the Trip planner: towns, dates, nights, travelers and the plan's estimated cost. Shown to the user as a card where each trip can be opened or picked to ask about. Use it for which trips there are and when, and when they want to open one (give its name as the query).",
   parameters: { type: "object", properties: { query: { type: "string", description: "Only trips whose name, towns or year contain this. Leave out for all." } } },
   async run(args) { const r = await tripsCard(text(args.query, 80).toLowerCase()); return { text: r.said, ...(r.card ? { card: r.card } : {}) }; },
@@ -274,7 +285,7 @@ const dayText = (d: ReturnType<typeof info>["days"][number], cur: string) => `Da
   `  ${x.time || "--:--"} ${x.place}${x.kind ? ` [${x.kind}]` : ""}${x.cost ? ` · ${x.cost} ${cur}` : ""}${x.who?.length ? ` · ${x.who.join(", ")}` : ""}${x.booking ? ` · booking ${x.booking}${x.bookAhead ? ` (${x.bookAhead})` : ""}${x.booked ? ", booked" : ""}` : ""}${x.description ? `\n      ${x.description}` : ""}${x.transport ? `\n      Getting there: ${x.transport}` : ""}`).join("\n")}`;
 
 const detailsTool: Tool = {
-  name: "details", label: "Reading the trip",
+  name: "details", label: "Reading the trip", saying: "Let me look at the trip.",
   description: "Reads a saved trip, to answer questions about it: where they stay and when, what's planned on each day (stops with times, costs, how to get there), the bookings and their confirmation files, what still has to be booked ahead, the packing list, their notes. Pick the part that answers the question; a single day by its number or date. For costs and who owes whom use money instead.",
   parameters: {
     type: "object",
@@ -315,7 +326,7 @@ const detailsTool: Tool = {
 };
 
 const documentTool: Tool = {
-  name: "read_document", label: "Reading a kept file",
+  name: "read_document", label: "Reading a kept file", saying: "Reading that file.",
   description: "Reads one of the files kept with a trip's bookings (a confirmation as PDF, an email, a text file) as text, to answer from it: a reservation number, a check-in time, an address. The file names come from details with part=bookings.",
   parameters: { type: "object", properties: { trip: { type: "string", description: "The trip's name, or part of it. Leave out when the chat is about one trip already." }, file: { type: "string", description: "The file's name, as details lists it." } }, required: ["file"] },
   async run(args, { ctx }) {
@@ -362,7 +373,7 @@ function moneyText(m: Money) {
 const moneyOf = (name: string) => { const f = readTrip(name)!; return summary(f.clean, f.trip); };
 
 const moneyTool: Tool = {
-  name: "money", label: "Looking at the trip's money",
+  name: "money", label: "Looking at the trip's money", saying: "Looking at the money.",
   description: "A saved trip's finances: the plan's estimated cost against the budget, what was really spent (by kind), each traveler's share, who owes whom, and every expense with its id. Shown to the user as a card. Use it for any question about a trip's costs, spending, budget or debts (never work such numbers out yourself), and before changing an expense (to get its id).",
   parameters: { type: "object", properties: { trip: { type: "string", description: "The trip's name, or part of its name or towns. Leave out when the chat is about one trip already." } } },
   async run(args, { ctx }) { const m = await moneyOf(findTrip(args.trip, ctx)); return { card: moneyCard(m), text: moneyText(m) }; },
@@ -370,7 +381,7 @@ const moneyTool: Tool = {
 
 const KINDS = ["food", "sights", "transport", "stay", "shopping", "other"];
 const changeTool: Tool = {
-  name: "change_expense", label: "Preparing a change",
+  name: "change_expense", label: "Preparing a change", saying: "Getting that change ready.",
   description: "Adds, changes or removes one expense of a saved trip. The change is only OFFERED: the user sees it as a card and it happens when they press Apply. To change or remove an expense, first get its id with money. Use one call per expense.",
   parameters: {
     type: "object",
@@ -436,7 +447,7 @@ const dismissTool: Tool = {
 };
 
 const exportTool: Tool = {
-  name: "export", label: "Getting the files ready",
+  name: "export", label: "Getting the files ready", saying: "Getting the files ready.",
   description: "Offers files of a saved trip to download: its expenses as a spreadsheet (CSV), and the whole trip as a trip file that another Trip planner can import. Shown to the user as a card with the downloads. (The printout, calendar file and phone file are made in the Trip planner itself: open the trip there.)",
   parameters: { type: "object", properties: { trip: { type: "string", description: "The trip's name, or part of it. Leave out when the chat is about one trip already." } } },
   async run(args, { ctx }) {
@@ -451,7 +462,9 @@ const exportTool: Tool = {
   },
 };
 
-const TOOLS: Tool[] = [planTool, acceptTool, listTool, fetchTool, detailsTool, documentTool, moneyTool, changeTool, applyTool, dismissTool, exportTool];
+// (The route as a card is plan_route's own way where there's no page; a change to such a card's route goes through it.)
+const LIVE = liveTools({ modelId, routeCard: (args, run) => planTool.run(args, run) });
+const TOOLS: Tool[] = [...LIVE, acceptTool, listTool, fetchTool, detailsTool, documentTool, moneyTool, changeTool, applyTool, dismissTool, exportTool];
 
 /** How this copy was started, so a portal can offer to start the planner when it isn't running: the command and its
  *  folder. Not with hot reload (npm run dev), nor with a port or data folder of its own, which a plain command wouldn't
@@ -466,10 +479,10 @@ function launch(): { cwd: string; command: string } | undefined {
 const MANIFEST = {
   protocol: 1, id: "trip", name: "Trip planner", version: VERSION, icon: "map", page: "/", restart: true,
   description: "Plans trips day by day on a map: routes, stays, costs and bookings.",
-  guide: "For anything about travel. trip_plan_route plans a route. trip_list_trips lists their saved trips and lets them open one. trip_details reads one trip to answer questions about it (stays, a day's plan, bookings, what to book ahead, notes); trip_read_document reads a booking confirmation kept with it. trip_money answers anything about a trip's costs, spending, budget and who owes whom. trip_change_expense offers to add, change or remove an expense. trip_export offers a trip's files to download.",
+  guide: "For anything about travel. Everything works on the trip in front (the one open in the planner) unless another is named, and changes are made in the planner at once, never offered as cards: trip_show shows a place in the planner (the trips, a trip, a day, the map, a stop); trip_new_trip starts a trip (it needs a name); trip_plan_route plans its route (it needs the days or dates, start, end or loop, travelers, transport and what kind of trip: it says what to ask; never assume them); trip_edit_trip changes stops, nights, dates, travelers or transport, all the user said in one call; trip_change_route re-plans for a change in words; trip_undo takes changes back; trip_about answers about the drives, nights, a stop, a day or the cost in a sentence; trip_delete_trip asks first. trip_list_trips lists their saved trips and lets them open one. trip_details reads one trip to answer questions about it (stays, a day's plan, bookings, what to book ahead, notes); trip_read_document reads a booking confirmation kept with it. trip_money answers anything about a trip's costs, spending, budget and who owes whom. trip_change_expense offers to add, change or remove an expense. trip_export offers a trip's files to download.",
   examples: ["Plan a 7-day road trip through the Alps from Munich: lakes and old towns, not too much driving.", "Which trips do I have saved, and what's the next one?"],
   wants: ["models", "gmail", "drive", "cloud"],
-  tools: TOOLS.map(({ name, label, description, parameters, hidden }) => ({ name, label, description, parameters, ...(hidden ? { hidden: true } : {}) })),
+  tools: TOOLS.map(({ name, label, saying, description, parameters, hidden }) => ({ name, label, description, parameters, ...(saying ? { saying } : {}), ...(hidden ? { hidden: true } : {}) })),
 };
 
 export async function handlePortalApp(req: Req, res: Res, pathname: string, query: URLSearchParams) {
@@ -480,6 +493,14 @@ export async function handlePortalApp(req: Req, res: Res, pathname: string, quer
   if (req.method === "POST" && pathname === "/api/portal/restart") {
     if (!portal()) return sendJson(res, 403, { error: "Only the portal the planner is added to can restart it." });
     try { return sendJson(res, 200, { ok: true, ...(await restart()) }); } catch (e) { return sendJson(res, 409, { error: errMsg(e) }); }
+  }
+
+  // The page inside the portal asks this every moment: whether the open trip was changed by the chat since it last
+  // looked (so it takes that copy at once, and says what changed with an Undo; see web/src/core/portal-live.ts).
+  if (req.method === "GET" && pathname === "/api/portal/live") return sendJson(res, 200, { at: readCurrent().at, chat: lastByChat });
+  if (req.method === "POST" && pathname === "/api/portal/undo") {
+    const body = await readJson(req);
+    try { const r = await undo(1, text(body?.id, 40)); return sendJson(res, 200, { undone: r.undone }); } catch (e) { return sendJson(res, 409, { error: errMsg(e) }); }
   }
 
   const imp = pathname.match(/^\/api\/portal\/import\/([\w-]+)$/);

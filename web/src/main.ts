@@ -32,6 +32,7 @@ import { initChips, renderChips } from "./places/chips";
 import { initLists, loadList, refreshLists } from "./places/lists";
 import { applyState, importTrip, initSaves, openSave, refreshSaves, startFresh } from "./saves/saves";
 import { initPortal } from "./core/portal";
+import { goLive, initPortalLive } from "./core/portal-live";
 import { setPortalScheme } from "./core/theme";
 import { initFields, onNames } from "./trip/fields";
 import { initStays, renderStays } from "./trip/stays";
@@ -104,4 +105,6 @@ if (prefs.app.startWith === "new") await startFresh();
 // The first time the app starts: the quick-start guide. The first start after an update: what's new.
 greet();
 // Inside a portal: its look, and the trip it asks for (a saved one, or a route accepted in its chat).
-initPortal({ openSave, importTrip, setScheme: setPortalScheme, refresh: pullNow });
+// What the portal's chat changes and shows comes in as it happens (core/portal-live.ts).
+initPortalLive();
+initPortal({ openSave, importTrip, setScheme: setPortalScheme, refresh: pullNow, go: goLive });

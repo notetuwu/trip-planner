@@ -89,6 +89,8 @@ async function pull(quiet = false) {
 
 /** Looks for a newer copy now (inside a portal: after its chat changed the trip, see core/portal.ts). */
 export const pullNow = () => pull();
+/** The same without the note of what changed (the portal's chat changed it, and the page says so itself: core/portal-live.ts). */
+export const pullQuiet = () => pull(true);
 
 export function initSync() {
   onSave(pushSoon);

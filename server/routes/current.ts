@@ -25,6 +25,27 @@ export function changeCurrent(saveName: string, change: (trip: any) => void) {
   fs.writeFileSync(FILE, JSON.stringify(cache));
 }
 
+/** The open trip as the computer has it (null: no window has saved one yet), and its time stamp. */
+export function readCurrent(): { at: number; state: any } {
+  const c = read();
+  return { at: c.at, state: c.state ?? null };
+}
+
+/** What a portal's chat last did to the open trip (server/portal-trip.ts): the stamp it wrote, and what it did in words.
+ *  The page, inside the portal, takes that copy without the "changed in another window" note and says this instead. */
+export let lastByChat: { at: number; label: string; undo: string } | null = null;
+
+/** Replaces the open trip with one made outside the page (a portal's chat): a newer stamp than any window has, so every
+ *  window takes it when it next looks (one with changes of its own joins them, see the page's core/sync.ts). */
+export function writeCurrent(state: unknown, by?: { label: string; undo: string }) {
+  const at = Math.max(Date.now(), read().at + 1);
+  cache = { at, state };
+  fs.mkdirSync(ROOT, { recursive: true });
+  fs.writeFileSync(FILE, JSON.stringify(cache));
+  lastByChat = by ? { at, ...by } : null;
+  return at;
+}
+
 export async function handleCurrent(req: Req, res: Res) {
   if (req.method === "PUT") {
     const body = await readJson(req);

@@ -9,8 +9,9 @@
 
 /** `models`: the portal gave the planner its models and API keys (so the planner's own aren't used, or shown). */
 export interface Portal { name: string; scheme: "light" | "dark"; models: boolean }
-/** What the portal asks to be shown: a saved trip, or a route accepted in its chat (by a one-time token). */
-interface Target { save?: unknown; import?: unknown }
+/** What the portal asks to be shown: a saved trip, or a route accepted in its chat (by a one-time token); or (`live`) a
+ *  place the chat showed or changed: a trip, the trips, a day, the map, a stop (core/portal-live.ts). */
+interface Target { save?: unknown; import?: unknown; live?: unknown; trip?: unknown; view?: unknown; day?: unknown; stop?: unknown }
 type Message = { type?: string; css?: string; scheme?: string; target?: Target };
 
 export const portal: Portal | null = (() => {
@@ -45,6 +46,8 @@ interface Actions {
   setScheme: (scheme: "light" | "dark") => void;
   /** The trip may have been changed from outside (the portal's chat added an expense): take the newer copy. */
   refresh: () => void;
+  /** A place the chat showed or changed (a tool's `open` with `live`). */
+  go?: (t: Target) => void;
 }
 
 /** Called once the page is up. */
@@ -59,7 +62,8 @@ export function initPortal(act: Actions) {
   };
 
   const show = (t: Target | undefined) => {
-    if (typeof t?.save === "string") act.openSave(t.save).catch(() => { /* gone meanwhile: stays on the trip it had */ });
+    if (t?.live) act.go?.(t);
+    else if (typeof t?.save === "string") act.openSave(t.save).catch(() => { /* gone meanwhile: stays on the trip it had */ });
     else if (typeof t?.import === "string") importFrom(t.import);
   };
 
