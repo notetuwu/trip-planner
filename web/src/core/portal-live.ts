@@ -64,7 +64,9 @@ function viewNow() {
     days.length ? `Its itinerary has ${days.length} days${days.some((d) => d.items?.length) ? "" : " (none planned yet)"}.` : "",
     day ? `Day ${session.selectedDay! + 1} (${fmt(day.date)}, ${town(day.city)}) is picked on the map.` : "",
   ].filter(Boolean).join(" ");
-  return { title: state.saveName ? `Trip: ${state.saveName}` : "Trip planner", text, items: sleeps.slice(0, 20).map((s, k) => ({ id: `stop:${town(s.city)}`, label: `${k + 1}. ${town(s.city)} · ${s.nights} night${Number(s.nights) === 1 ? "" : "s"}${s.start ? ` from ${fmt(s.start)}` : ""}` })) };
+  // (The picked day's stops too, so "that stop" or "lunch" on it can be understood.)
+  const dayItems = day ? (day.items || []).slice(0, 20).map((x, k) => ({ id: `item:${session.selectedDay! + 1}:${k + 1}`, label: `Day ${session.selectedDay! + 1}: ${x.time ? `${x.time} ` : ""}${x.place}` })) : [];
+  return { title: state.saveName ? `Trip: ${state.saveName}` : "Trip planner", text, items: [...sleeps.slice(0, 20).map((s, k) => ({ id: `stop:${town(s.city)}`, label: `${k + 1}. ${town(s.city)} · ${s.nights} night${Number(s.nights) === 1 ? "" : "s"}${s.start ? ` from ${fmt(s.start)}` : ""}` })), ...dayItems] };
 }
 
 let listed = false;

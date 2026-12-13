@@ -380,9 +380,11 @@ const moneyTool: Tool = {
 };
 
 const KINDS = ["food", "sights", "transport", "stay", "shopping", "other"];
+/** Expense changes offered, by the code a spoken yes applies them with. */
+const offers = new Map<string, { chat: string; at: number; args: Record<string, unknown> }>();
 const changeTool: Tool = {
   name: "change_expense", label: "Preparing a change", saying: "Getting that change ready.",
-  description: "Adds, changes or removes one expense of a saved trip. The change is only OFFERED: the user sees it as a card and it happens when they press Apply. To change or remove an expense, first get its id with money. Use one call per expense.",
+  description: "Adds, changes or removes one expense of a saved trip. The change is first OFFERED: the user sees it as a card and it happens when they press Apply, or when they say yes (by voice or in words) and you call this again with the code it gave as confirm. To change or remove an expense, first get its id with money. Use one call per expense.",
   parameters: {
     type: "object",
     properties: {
@@ -396,10 +398,15 @@ const changeTool: Tool = {
       paid_by: { type: "string", description: "Who paid, by the traveler's name as the trip has it." },
       kind: { type: "string", enum: KINDS },
       for: { type: "array", items: { type: "string" }, description: "Who it was for, by name. Leave out for everyone." },
+      confirm: { type: "string", description: "Only the code the offer gave, after the user said yes in their own next message: applies it." },
     },
     required: ["action"],
   },
-  async run(args, { ctx }) {
+  async run(args, run) {
+    const { ctx } = run;
+    // Said yes to an offer (no hands on the card): applied as its Apply button would.
+    const code = text(args.confirm, 20), offer = code ? offers.get(code) : undefined;
+    if (offer && offer.chat === text(ctx.chat, 80) && Date.now() - offer.at > 4000 && Date.now() - offer.at < 30 * 60_000) { offers.delete(code); return applyTool.run(offer.args, run); }
     const name = findTrip(args.trip, ctx), m = await moneyOf(name), action = text(args.action), id = text(args.expense_id, 60), was = m.expenses.find((e) => e.id === id);
     if (!["add", "update", "remove"].includes(action)) throw new Error('action is "add", "update" or "remove".');
     if (action !== "add" && !was) throw new Error(`There is no expense with the id "${id}" in "${name}". Get the ids with money.`);
@@ -424,10 +431,12 @@ const changeTool: Tool = {
       title = `Change an expense in "${name}"`; lines = [`Now: ${line(was as never)}`, `After: ${line({ ...was, ...fields })}`];
     } else { title = `Remove an expense from "${name}"`; lines = [line(was as never)]; }
     const op = { op: action, ...(action === "add" ? {} : { id }), ...(action === "remove" ? {} : { expense: fields }) };
+    const fresh = Math.random().toString(36).slice(2, 8);
+    offers.set(fresh, { chat: text(ctx.chat, 80), at: Date.now(), args: { trip: name, op, title, lines } });
     return {
       card: { kicker: "Change", title, rows: lines.map((l) => ({ title: l })), note: "Nothing has changed yet.",
         actions: [{ do: "call", tool: "dismiss_change", args: { title, lines }, label: "Not now" }, { do: "call", tool: "apply_expense", args: { trip: name, op, title, lines }, label: "Apply", primary: true }] },
-      text: `Offered to the user as a card: ${title}: ${lines.join(" → ")}. Nothing has changed yet; it happens when they press Apply on the card. Tell them that in one short sentence.`,
+      text: `Offered to the user as a card: ${title}: ${lines.join(" → ")}. Nothing has changed yet; it happens when they press Apply on the card, or when they say yes: then call trip_change_expense again with confirm: "${fresh}" (only after their own yes). Ask them in one short sentence.`,
     };
   },
 };
@@ -479,7 +488,7 @@ function launch(): { cwd: string; command: string } | undefined {
 const MANIFEST = {
   protocol: 1, id: "trip", name: "Trip planner", version: VERSION, icon: "map", page: "/", restart: true,
   description: "Plans trips day by day on a map: routes, stays, costs and bookings.",
-  guide: "For anything about travel. Everything works on the trip in front (the one open in the planner) unless another is named, and changes are made in the planner at once, never offered as cards: trip_show shows a place in the planner (the trips, a trip, a day, the map, a stop); trip_new_trip starts a trip (it needs a name); trip_plan_route plans its route (it needs the days or dates, start, end or loop, travelers, transport and what kind of trip: it says what to ask; never assume them); trip_edit_trip changes stops, nights, dates, travelers or transport, all the user said in one call; trip_change_route re-plans for a change in words; trip_undo takes changes back; trip_about answers about the drives, nights, a stop, a day or the cost in a sentence; trip_delete_trip asks first. trip_list_trips lists their saved trips and lets them open one. trip_details reads one trip to answer questions about it (stays, a day's plan, bookings, what to book ahead, notes); trip_read_document reads a booking confirmation kept with it. trip_money answers anything about a trip's costs, spending, budget and who owes whom. trip_change_expense offers to add, change or remove an expense. trip_export offers a trip's files to download.",
+  guide: "For anything about travel. Everything works on the trip in front (the one open in the planner) unless another is named, and changes are made in the planner at once, never offered as cards: trip_show shows a place in the planner (the trips, a trip, a day, the map, a stop); trip_new_trip starts a trip (it needs a name); trip_plan_route plans its route (it needs the days or dates, start, end or loop, travelers, transport and what kind of trip: it says what to ask; never assume them); trip_edit_trip changes stops, nights, dates, travelers or transport, all the user said in one call; trip_change_route re-plans for a change in words; the days are planned here too, with the planner's own day planner: trip_plan_day plans a day exactly as the user describes it (their stops, order, meals and transport kept; names heard aloud matched to real places), trip_plan_days plans the days still empty and leaves planned ones alone, trip_change_day changes a planned day by an instruction that needs judgement, and trip_edit_day makes small exact changes at once (a stop added at a time or where it fits best, taken out, moved, swapped, longer, another place or way, a later start, a cost); trip_undo takes changes back; trip_about answers about the drives, nights, a stop, what a day holds (with times) or the cost in a sentence; trip_delete_trip and replacing a day's plan ask first. \"This day\" and \"that stop\" may be left out: the day shown in the planner and the place talked about last are used. trip_list_trips lists their saved trips and lets them open one. trip_details reads one trip to answer questions about it (stays, a day's plan, bookings, what to book ahead, notes); trip_read_document reads a booking confirmation kept with it. trip_money answers anything about a trip's costs, spending, budget and who owes whom. trip_change_expense offers to add, change or remove an expense (applied on Apply, or on the user's spoken yes). trip_export offers a trip's files to download.",
   examples: ["Plan a 7-day road trip through the Alps from Munich: lakes and old towns, not too much driving.", "Which trips do I have saved, and what's the next one?"],
   wants: ["models", "gmail", "drive", "cloud"],
   tools: TOOLS.map(({ name, label, saying, description, parameters, hidden }) => ({ name, label, description, parameters, ...(saying ? { saying } : {}), ...(hidden ? { hidden: true } : {}) })),

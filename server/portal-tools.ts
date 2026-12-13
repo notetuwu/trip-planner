@@ -10,6 +10,8 @@ import {
   type RouteAsk, type Trip, blankTrip, bestSpot, commit, dayName, draft, draftIntoTrip, findSave, findStay, firstDate, front, hoursText, lastDate,
   legText, legsOf, norm, overnight, pickTrip, plannedDays, plural, readSave, routeIntoTrip, routeLine, savedNames, settle, totalNights, town, undo, undoable, where,
 } from "./portal-trip";
+import { clock, dayLabel, dayText, daysOf, findItem, freshLeg, insertAt, isPlanned, lengthFor, lengthOf, matchPlaces, matchedText, minutes, newItem, costOf, parseTime, planDays, recalled, remember, shiftFrom, whichDay } from "./portal-days";
+import { planKind } from "../shared/agreed";
 import { summary } from "./routes/money";
 import { type RoutePlan, planRoute } from "./trip/route-plan";
 import { keepRescue } from "./util/versions";
@@ -78,14 +80,16 @@ export function liveTools(h: Helpers): Tool[] {
   // ---- Showing a place ----
   const show: Tool = {
     name: "show", label: "Showing it in the planner", saying: "Showing it.",
-    description: "Shows a place in the Trip planner's page: the list of trips, a trip, its itinerary (the days), the map, one day, or one stop. Use it for \"open my Japan trip\", \"show me day 3\", \"show Salzburg on the map\", \"go to my trips\". A trip named becomes the trip in front, which the other tools work on.",
+    description: "Shows a place in the Trip planner's page: the list of trips, a trip, its itinerary (the days), the map, one day, or one stop. Use it for \"open my Japan trip\", \"show me day 3\", \"show the second day in Lucerne\", \"show Salzburg on the map\", \"go to my trips\". A trip named becomes the trip in front, which the other tools work on.",
     parameters: {
       type: "object",
       properties: {
         place: { type: "string", enum: ["trips", "trip", "itinerary", "map", "day", "stop"], description: "trips: the list of saved trips. trip: the trip's stops and settings. itinerary: its days. map: the map. day: one day (give day). stop: one stop on the map (give stop)." },
         trip: { type: "string", description: "Which trip, by name (or an id like trip:Alps from what's on screen). Leave out for the trip in front." },
-        day: { type: "integer", description: "For place=day: the day's number, 1 is the first." },
-        stop: { type: "string", description: "For place=stop: the stop's name, or its number in the route, or an id like stop:Lindau." },
+        day: { type: "integer", description: "For place=day: the day's number, 1 is the first (or give date, or stop with nth)." },
+        date: { type: "string", description: "For place=day: the day's date, YYYY-MM-DD." },
+        nth: { type: "integer", description: "For place=day with stop: which of that town's days (\"the second day in Lucerne\": stop Lucerne, nth 2)." },
+        stop: { type: "string", description: "For place=stop: the stop's name, or its number in the route, or an id like stop:Lindau. For place=day: the town, with nth." },
       },
       required: ["place"],
     },
@@ -94,14 +98,13 @@ export function liveTools(h: Helpers): Tool[] {
       if (place === "trips") return { text: `Showing the list of trips in the planner (${plural(savedNames().length, "trip")}).`, open: { live: 1, view: "trips" } };
       const t = await pickTrip(bare(args.trip), ctx.chat);
       if (place === "day") {
-        const days = Array.isArray(t.itinerary?.days) ? t.itinerary.days : [], n = Math.round(Number(bare(args.day)));
-        if (!days.length) throw new Error(`"${t.saveName}" has no days yet: plan its route first (trip_plan_route).`);
-        const d = days[n - 1];
-        if (!d) throw new Error(`"${t.saveName}" has ${plural(days.length, "day")}; there is no day ${n}.`);
+        const days = daysOf(t), n = whichDay(t, { day: bare(args.day), date: text(args.date, 10), stop: bare(args.stop), nth: args.nth }, ctx.view, text(ctx.chat, 80)) + 1, d = days[n - 1];
+        remember(text(ctx.chat, 80), { day: n });
         return { text: `Showing day ${n} (${dayName(d.date)}, ${town(d.city)}${d.title ? `: ${d.title}` : ""}) in the planner, on the map and in the itinerary.`, open: target(t, { view: "day", day: n }) };
       }
       if (place === "stop") {
         const i = findStay(t, bare(args.stop)), s = t.stays[i];
+        remember(text(ctx.chat, 80), { place: town(s.city) });
         return { text: `Showing ${town(s.city)} on the map${Number(s.nights) ? ` (${nightsSaid(Number(s.nights))}${s.start ? ` from ${dayName(s.start)}` : ""})` : ""}.`, open: target(t, { view: "stop", stop: town(s.city) }) };
       }
       return { text: `Showing ${place === "trip" ? "the trip" : place === "map" ? "the map of the trip" : "the days of the trip"} in the planner: ${tripLine(t)}.`, open: target(t, { view: place }) };
@@ -238,7 +241,7 @@ export function liveTools(h: Helpers): Tool[] {
           plan.stays.some((s) => s.dayTrips?.length) ? `Day trips: ${plan.stays.filter((s) => s.dayTrips?.length).map((s) => `${s.dayTrips!.map((d) => town(d.place)).join(", ")} from ${town(s.city)}`).join("; ")}.` : "",
           long ? `Longest travel day: ${long.from} to ${long.to}, ${hoursText(long.hours!)}${long.km ? ` (${long.km} km)` : ""}.` : "",
           over.length ? `${plural(over.length, "travel day")} longer than ${ask.maxHours} h: ${over.map((l) => `${l.from} to ${l.to}`).join(", ")}.` : "",
-          `The days are laid out one per date in their towns, empty for now (the planner's own Plan button fills them). It can be undone with trip_undo, or changed with trip_edit_trip.`,
+          `The days are laid out one per date in their towns, empty for now: offer to plan them (trip_plan_days), or to plan a day the user describes (trip_plan_day). It can be undone with trip_undo, or changed with trip_edit_trip.`,
         ].filter(Boolean).join("\n"),
       };
     },
@@ -431,14 +434,16 @@ export function liveTools(h: Helpers): Tool[] {
   // ---- Answers from the trip ----
   const aboutTool: Tool = {
     name: "about", label: "Looking at the trip", saying: "Let me look.",
-    description: "Answers a question about the trip in front from what's in it, in a sentence or two: the drive or travel on a day (\"how long is the drive on day 3?\"), the nights in all, what's planned at a stop (\"what's planned for Salzburg?\"), one day, what it costs so far, or an overview. For bookings, notes and full day plans use trip_details.",
+    description: "Answers a question about the trip in front from what's in it, in a sentence or two: the drive or travel on a day (\"how long is the drive on day 3?\"), the nights in all, what's planned at a stop (\"what's planned for Salzburg?\"), what a day holds with its times, ways between stops and costs (\"what are we doing on the second day in Lucerne?\", \"when is lunch tomorrow?\"), what it costs so far, or an overview. For bookings and notes use trip_details.",
     parameters: {
       type: "object",
       properties: {
         trip: { type: "string", description: "Which trip, by name. Leave out for the trip in front." },
         question: { type: "string", enum: ["drive", "nights", "stop", "day", "cost", "overview"], description: "drive: the travel on a day (give day) or all of it. nights: how long, nights per stop. stop: one stop (give stop). day: one day (give day). cost: estimated and spent. overview: the trip in short." },
-        day: { type: "integer", description: "The day's number, 1 is the first." },
-        stop: { type: "string", description: "The stop's name or number, or an id like stop:Salzburg." },
+        day: { type: "integer", description: "The day's number, 1 is the first. For question=day it may be left out for the day shown or just talked about." },
+        date: { type: "string", description: "For question=day: the day's date, YYYY-MM-DD, instead of its number." },
+        stop: { type: "string", description: "The stop's name or number, or an id like stop:Salzburg. For question=day: the town, with nth (\"the second day in Lucerne\")." },
+        nth: { type: "integer", description: "For question=day with stop: which of its days, 1 is the first there." },
       },
       required: ["question"],
     },
@@ -468,10 +473,9 @@ export function liveTools(h: Helpers): Tool[] {
         return { text: `${town(s.city)}: ${Number(s.nights) ? `${nightsSaid(Number(s.nights))}${s.start ? ` from ${dayName(s.start)}` : ""}` : i === 0 ? "where the trip starts" : "where the trip ends"}${s.hotel ? `, staying at ${s.hotel}` : ""}${s.travel ? `, arriving by ${s.travel}` : ""}.${s.dayTrips?.length ? ` Day trips: ${s.dayTrips.map((x) => town(x.place)).join(", ")}.` : ""} ${planned.length ? `Planned there: ${planned.join("; ")}.` : mine.length ? "Nothing is planned on its days yet." : ""}`.trim() };
       }
       if (q === "day") {
-        const n = Math.round(Number(bare(args.day))) || 1, { date, d } = dayAt(n);
-        if (!d) throw new Error(`"${name}" has no day ${n}${days.length ? ` (it has ${days.length})` : " planned yet"}.`);
-        const items = (Array.isArray(d.items) ? d.items : []).slice(0, 10).map((x: any) => `${x.time ? `${x.time} ` : ""}${x.place}`);
-        return { text: `Day ${n}, ${dayName(d.date || date)}, in ${town(d.city)}${d.title ? `: ${d.title}` : ""}. ${items.length ? `${items.join("; ")}${d.items.length > 10 ? ` and ${d.items.length - 10} more` : ""}.` : "Nothing is planned on it yet."}` };
+        const i = whichDay(t, { day: args.day, date: text(args.date, 10), stop: bare(args.stop), nth: args.nth }, ctx.view, text(ctx.chat, 80)), d = days[i];
+        remember(text(ctx.chat, 80), { day: i + 1 });
+        return { text: `Day ${i + 1}, ${dayName(d.date)}, in ${town(d.city)}${d.title ? `: ${d.title}` : ""}. ${dayText(d)}${d.notes ? ` Notes: ${String(d.notes).slice(0, 300)}` : ""}${Number(d.estimatedCost) ? ` Estimated cost for the day: ${Math.round(Number(d.estimatedCost))} ${text(t.currency, 3)}.` : ""} Answer from this in a sentence or two (times as said).` };
       }
       if (q === "cost") {
         const m = await summary(name, t), cur = m.currency;
@@ -479,6 +483,275 @@ export function liveTools(h: Helpers): Tool[] {
       }
       const drives = await drivesText(t, 10000);
       return { text: `${tripLine(t)}.${plannedDays(t) ? ` ${plural(plannedDays(t), "day")} planned.` : ""} ${drives.text}`.trim() };
+    },
+  };
+
+  // ---- The days: planned from a description, the empty ones planned, a day changed, small edits ----
+  /** Which day: the parameters every day tool takes. */
+  const DAY_ARGS = {
+    trip: { type: "string", description: "Which trip, by name. Leave out for the trip in front." },
+    day: { type: "integer", description: "The day's number in the trip, 1 is the first. Leave out (with date and stop) for the day shown in the planner or the one just talked about." },
+    date: { type: "string", description: "Or the day's date, YYYY-MM-DD." },
+    stop: { type: "string", description: "Or the town, for \"the second day in Lucerne\" (with nth)." },
+    nth: { type: "integer", description: "With stop: which of its days, 1 is the first there, -1 the last." },
+  };
+  const dayArgs = (a: Record<string, unknown>) => ({ day: a.day, date: text(a.date, 10), stop: bare(a.stop), nth: a.nth });
+  /** Says what's being planned in the portal (its island), and clears it after. */
+  const busy = (label: string, detail: string) => activity({ label, detail });
+
+  const planDayTool: Tool = {
+    name: "plan_day", label: "Planning the day", saying: "Planning that day.", slow: true,
+    description: "Plans one day of the trip in front exactly as the user described it, with the Trip planner's own day planner (times, how long each stop takes, the ways between them, meals, costs, details), and writes it into that day in the planner, where it appears at once (trip_undo takes it back). Use it whenever the user describes a day (\"on the second day in Lucerne: breakfast at the port, ferry to Vitznau, cog railway up to Rigi Kulm, lunch up there, same way back, dinner in Lucerne\"). Their stops, order, meals and ways of getting around are kept; nothing they named is dropped and no other sights are added. Give every stop they named in stops, in order, including the ways there and back (\"ferry back to Lucerne\") and meals, with the names as you heard them: misheard names are matched to real places near the stay, and the answer says what they were matched to. A day that already has a plan is asked about first.",
+    parameters: {
+      type: "object",
+      properties: {
+        ...DAY_ARGS,
+        description: { type: "string", description: "The user's description of the day, in their words." },
+        stops: {
+          type: "array", description: "Every stop they named, in their order.",
+          items: { type: "object", properties: { place: { type: "string", description: "The place, as heard (\"Witsenau\", \"Rigikulm\", \"the port\")." }, kind: { type: "string", enum: ["sight", "activity", "meal", "transfer", "other"] }, time: { type: "string", description: "A time they said for it, HH:MM." }, note: { type: "string", description: "What they said about it (\"light breakfast\", \"cog railway up\")." } }, required: ["place"] },
+        },
+        confirm: { type: "string", description: "Only the code this tool gave, after the user said yes to replacing the day's plan." },
+      },
+      required: ["description"],
+    },
+    async run(args, run) {
+      const { ctx } = run, chat = text(ctx.chat, 80), description = text(args.description, 2000);
+      if (!description) throw new Error("Give the user's description of the day (description).");
+      const t = await pickTrip(bare(args.trip), chat);
+      if (!daysOf(t).length) settle(t);
+      const i = whichDay(t, dayArgs(args), ctx.view, chat), days = daysOf(t), d = days[i], label = dayLabel(days, i);
+      if (isPlanned(d)) {
+        const q = confirmFirst(ctx, `day:${t.saveName}:${d.date}`, args.confirm, `${label.replace(/^d/, "D")} already has a plan (${d.items.slice(0, 4).map((x) => x.place).join(", ")}${d.items.length > 4 ? "…" : ""}). Replace it with the day you described?`);
+        if (q) return { text: q };
+      }
+      const said = (Array.isArray(args.stops) ? args.stops : []).slice(0, 20).map((s: any) => ({ place: text(s?.place, 120), kind: text(s?.kind, 20), time: parseTime(s?.time), note: text(s?.note, 200) })).filter((s) => s.place);
+      run.status("Finding the places…");
+      const matched = await matchPlaces(t, d, said.map((s) => s.place));
+      const agreed = said.map((s, k) => ({ day: i + 1, date: d.date, time: s.time != null ? clock(s.time) : "", place: matched[k]?.name || s.place, ...(planKind(s.kind) ? { kind: planKind(s.kind) } : {}), ...(s.note ? { note: s.note } : {}) }));
+      const renamed = matched.filter((m) => m.name !== m.heard);
+      const request = [
+        `Plan this day as the travelers described it (they said it aloud): "${description}"`,
+        renamed.length ? `Names heard aloud, matched to the real places: ${renamed.map((m) => `"${m.heard}" is ${m.name}`).join("; ")}.` : "",
+        "What they said is binding: keep every stop they named, in their order, with the meals and the ways of getting around they said; drop none and add no other sights or activities. Fill in what they didn't say: the times (from a sensible start for their pace), how long each stop takes, how they get from one stop to the next (the real ferry, train, cable car or bus where they said one), the costs and the useful details.",
+        isPlanned(d) ? "The plan that was on this day goes: this description replaces it." : "",
+      ].filter(Boolean).join("\n");
+      const before = structuredClone(t);
+      busy("Planning the day", label);
+      try {
+        const done = await planDays(t, [i], request, agreed, (s) => run.status(s), run.signal);
+        if (!done.length) throw new Error("The planner came back without that day, so nothing was changed. Try again, or describe it a little differently.");
+      } finally { activity({ state: "clear" }); }
+      await commit(t, `Planned ${label} as described`, chat, undefined, before);
+      remember(chat, { day: i + 1, place: agreed.at(-1)?.place });
+      const now = daysOf(t)[i];
+      return {
+        open: target(t, { view: "day", day: i + 1 }),
+        text: [`Planned and written into ${label} in the planner (the user sees it now; trip_undo takes it back)${now.title ? `: "${now.title}"` : ""}.`, `The day: ${dayText(now)}`, matchedText(matched), "Say in a sentence or two what the day now holds (start time, the main stops), using the matched names."].filter(Boolean).join("\n"),
+      };
+    },
+  };
+
+  const planDaysTool: Tool = {
+    name: "plan_days", label: "Planning the days", saying: "Planning the days that are still empty.", slow: true,
+    description: "Plans the days of the trip in front that have no plan yet (\"plan the remaining days\", \"plan the days in Salzburg\"), with the Trip planner's own day planner, and writes each into the planner as it's done, where the user sees them appear (trip_undo takes them all back). Days that already have a plan, planned by hand, described by the user or planned before, are left exactly as they are. Can take a few minutes.",
+    parameters: { type: "object", properties: { trip: DAY_ARGS.trip, stop: { type: "string", description: "Only the empty days in this town. Leave out for all of them." }, wishes: { type: "string", description: "Anything the user asked for these days in general (\"take it easy\", \"lots of hiking\")." } } },
+    async run(args, run) {
+      const { ctx } = run, chat = text(ctx.chat, 80), t = await pickTrip(bare(args.trip), chat);
+      if (!daysOf(t).length) settle(t);
+      const days = daysOf(t), only = norm(bare(args.stop));
+      if (!days.length) throw new Error(`"${t.saveName}" has no days yet: its route needs dates first (trip_plan_route).`);
+      const empty = days.map((d, i) => ({ d, i })).filter(({ d }) => !isPlanned(d) && (!only || norm(d.city).startsWith(only) || only.startsWith(norm(d.city))));
+      if (!empty.length) return { text: `${only ? `Every day in ${bare(args.stop)}` : `Every day of "${t.saveName}"`} already has a plan: nothing to plan. (To plan one again, describe it with trip_plan_day, or change it with trip_change_day.)` };
+      // A few days of one town at a time: each lands in the page as it's done.
+      const chunks: number[][] = [];
+      for (const { d, i } of empty) {
+        const last = chunks.at(-1);
+        if (last && last.length < 4 && last.at(-1) === i - 1 && norm(days[last[0]].city) === norm(d.city)) last.push(i); else chunks.push([i]);
+      }
+      const before = structuredClone(t), kept = days.length - days.filter((d) => !isPlanned(d)).length, planned: number[] = [];
+      const wishes = text(args.wishes, 600);
+      const request = `These days have nothing planned yet: plan each of them fully, as a whole new plan would (the trip's pace and wishes, meals, sights and food near where they are, the day trips and travel days of the route). The days already planned are the travelers' own: don't change them, and don't repeat their places.${wishes ? ` For these days they asked: ${wishes}` : ""}`;
+      let failed = "";
+      try {
+        for (const [k, c] of chunks.entries()) {
+          const what = `${town(days[c[0]].city)}, ${c.length > 1 ? `${dayName(days[c[0]].date)} – ${dayName(days[c.at(-1)!].date)}` : dayName(days[c[0]].date)}`;
+          run.status(`Planning ${what} (${k + 1} of ${chunks.length})…`);
+          busy("Planning the days", `${what} (${k + 1} of ${chunks.length})`);
+          try { planned.push(...await planDays(t, c, request, [], (s) => run.status(`${what}: ${s}`), run.signal)); }
+          catch (e) { if (run.signal.aborted) throw e; failed = `${what}: ${(e as Error).message.split("\n")[0].slice(0, 200)}`; break; }
+          draft(t);
+        }
+      } catch (e) { if (!planned.length) { draft(before); throw e; } failed = "stopped"; }
+      finally { activity({ state: "clear" }); }
+      if (!planned.length) { draft(before); throw new Error(`Nothing was planned. ${failed}`); }
+      planned.sort((a, b) => a - b);
+      await commit(t, `Planned ${plural(planned.length, "day")}`, chat, undefined, before);
+      const missed = empty.map((e) => e.i).filter((i) => !planned.includes(i));
+      return {
+        open: target(t, { view: "itinerary" }),
+        text: [
+          `Planned ${plural(planned.length, "day")} and wrote them into the planner (the user sees them now; trip_undo takes them all back). ${kept ? `The ${plural(kept, "day")} that already had a plan ${kept === 1 ? "was" : "were"} left as ${kept === 1 ? "it was" : "they were"}.` : ""}`,
+          ...planned.map((i) => `Day ${i + 1} (${dayName(days[i].date)}, ${town(days[i].city)})${days[i].title ? `: ${days[i].title}` : ""}: ${days[i].items.slice(0, 5).map((x) => x.place).join(", ")}${days[i].items.length > 5 ? "…" : ""}`),
+          missed.length ? `Not planned: ${missed.map((i) => `day ${i + 1}`).join(", ")}${failed ? ` (${failed})` : ""}; trip_plan_days again plans what's still empty.` : "",
+          "Say in a sentence or two what was planned; don't read out every day.",
+        ].filter(Boolean).join("\n"),
+      };
+    },
+  };
+
+  const changeDayTool: Tool = {
+    name: "change_day", label: "Changing the day", saying: "Changing that day.", slow: true,
+    description: "Changes a planned day of the trip in front by an instruction in words that needs judgement (\"make it a slower day\", \"swap the museum for something outdoors\", \"add a good lunch spot near the lake\"), with the Trip planner's own day planner; everything the instruction doesn't touch stays as it is. Written into the planner at once (trip_undo takes it back). Small exact changes (a stop at a time, taking one out, moving it, a later start, another place for a meal, another way to get there) go through trip_edit_day instead, which is instant.",
+    parameters: { type: "object", properties: { ...DAY_ARGS, request: { type: "string", description: "What the user wants changed, in their words." } }, required: ["request"] },
+    async run(args, run) {
+      const { ctx } = run, chat = text(ctx.chat, 80), request = text(args.request, 1200);
+      if (!request) throw new Error("Say what to change (request).");
+      const t = await pickTrip(bare(args.trip), chat), i = whichDay(t, dayArgs(args), ctx.view, chat), days = daysOf(t), label = dayLabel(days, i);
+      if (!isPlanned(days[i])) return { text: `${label.replace(/^d/, "D")} has nothing planned yet. Ask the user to describe it (then trip_plan_day), or plan the empty days (trip_plan_days).` };
+      const before = structuredClone(t);
+      busy("Changing the day", label);
+      try {
+        const done = await planDays(t, [i], request, [], (s) => run.status(s), run.signal);
+        if (!done.length) throw new Error("The planner came back without that day (or with most of it gone), so nothing was changed.");
+      } finally { activity({ state: "clear" }); }
+      await commit(t, `Changed ${label}: ${request}`, chat, undefined, before);
+      remember(chat, { day: i + 1 });
+      return { open: target(t, { view: "day", day: i + 1 }), text: [`Changed ${label} in the planner (trip_undo takes it back). Before: ${dayText(before.itinerary.days[i])}`, `Now: ${dayText(daysOf(t)[i])}`, "Say in a sentence what changed."].join("\n") };
+    },
+  };
+
+  const editDayTool: Tool = {
+    name: "edit_day", label: "Changing the day", saying: "Changing that.", slow: true,
+    description: "Small changes to a planned day of the trip in front, made at once in the planner (trip_undo takes them back): add a stop (at a time they said, after or before another stop, or with no time said where the planner judges it fits best), take one out, move one to another time or another day, swap two, make one longer or shorter, another place for a meal or stop, another way to get to a stop, start the day (or from a stop on) later or earlier, a stop's cost. \"That stop\" and \"this day\" may be left out: the day shown in the planner and the place talked about last are used. Put everything the user asked for in one message into one call. Times as HH:MM (\"at three\" in the afternoon is 15:00).",
+    parameters: {
+      type: "object",
+      properties: {
+        ...DAY_ARGS,
+        changes: {
+          type: "array", description: "The changes, in the order the user said them.",
+          items: {
+            type: "object",
+            properties: {
+              do: { type: "string", enum: ["add", "remove", "move", "swap", "length", "replace", "transport", "shift", "cost"], description: "add: a new stop (place; time, or after/before a stop, or none for where it fits best). remove: take stop out. move: stop to time and/or to_day. swap: stop with with. length: how long stop takes (minutes). replace: another place for stop (place). transport: how they get to stop (how). shift: move the day's times by minutes (from stop on, or the whole day). cost: stop's cost (cost)." },
+              stop: { type: "string", description: "The stop it's about: its name, \"lunch\", its time, its number in the day, or an id like item:4:2. Leave out for the one talked about last." },
+              place: { type: "string", description: "For add and replace: the place, as heard (it's matched to a real place nearby)." },
+              time: { type: "string", description: "For add and move: HH:MM." },
+              after: { type: "string", description: "For add: the stop it comes after." },
+              before: { type: "string", description: "For add: the stop it comes before." },
+              to_day: { type: "integer", description: "For move: the number of the day it moves to." },
+              with: { type: "string", description: "For swap: the other stop." },
+              minutes: { type: "integer", description: "For length: how long it takes. For shift: how much later (negative: earlier)." },
+              how: { type: "string", description: "For transport, and optionally add: how they get there, e.g. \"ferry, 35 min\"." },
+              kind: { type: "string", enum: ["sight", "activity", "meal", "transfer", "other"], description: "For add." },
+              note: { type: "string", description: "For add: what they said about it." },
+              cost: { type: "number", description: "For cost, and optionally add: what it costs per person." },
+            },
+            required: ["do"],
+          },
+        },
+      },
+      required: ["changes"],
+    },
+    async run(args, run) {
+      const { ctx } = run, chat = text(ctx.chat, 80);
+      const list = Array.isArray(args.changes) ? args.changes.slice(0, 12) as Record<string, unknown>[] : [];
+      if (!list.length) throw new Error("Give the changes as a list (changes), e.g. [{\"do\":\"remove\",\"stop\":\"museum\"}].");
+      const t = await pickTrip(bare(args.trip), chat), before = structuredClone(t), days = daysOf(t), i = whichDay(t, dayArgs(args), ctx.view, chat), d = days[i];
+      const people = Math.max(1, Number(t.travelers) || 1), done: string[] = [], last = recalled(chat)?.place || "";
+      const stopOf = (v: unknown) => findItem(d, bare(v) || last);
+      let fits: { place: string; kind: string; note: string; how: string } | null = null, focus = "";
+      const label = dayLabel(days, i);
+      if (!isPlanned(d) && list.some((c) => text(c.do) !== "add")) throw new Error(`${label.replace(/^d/, "D")} has nothing planned yet: describe it (trip_plan_day) or plan the empty days (trip_plan_days).`);
+      for (const c of list) {
+        const what = text(c.do, 20);
+        if (what === "add" || what === "replace") {
+          const heard = text(c.place, 120) || last;
+          if (!heard) throw new Error("Say which place (place). Nothing was changed.");
+          const [m] = await matchPlaces(t, d, [heard]), name = m?.name || heard, said = m && m.name !== m.heard ? ` ("${m.heard}" is ${m.name})` : "";
+          if (what === "replace") {
+            const k = stopOf(c.stop), x = d.items[k], was = x.place;
+            Object.assign(x, { place: name, description: "", ...(m?.lat != null ? { lat: m.lat, lng: m.lng, fixed: true } : {}) });
+            if (m?.lat == null) { delete x.lat; delete x.lng; delete x.fixed; }
+            delete x.website; delete x.pinned; delete x.where; freshLeg(x); freshLeg(d.items[k + 1], was);
+            done.push(`${was} at ${x.time || "its time"} is now ${name}${said}`); focus = name;
+            continue;
+          }
+          const kind = text(c.kind, 20), item = newItem(name, kind, text(c.note, 300), text(c.how, 200), m);
+          if (Number(c.cost) >= 0 && c.cost != null) { item.cost = Number(c.cost); item.costPer = "person"; d.estimatedCost = (Number(d.estimatedCost) || 0) + costOf(item, people); }
+          const length = Number(c.minutes) > 0 ? Number(c.minutes) : lengthFor(kind);
+          let at = parseTime(c.time);
+          if (at == null && bare(c.after)) { const k = findItem(d, bare(c.after)); at = (minutes(d.items[k].time) ?? 9 * 60) + lengthOf(d.items, k); }
+          if (at == null && bare(c.before)) { const k = findItem(d, bare(c.before)), b = minutes(d.items[k].time) ?? 9 * 60; at = b; }
+          if (at == null) { fits = { place: name, kind, note: text(c.note, 300), how: text(c.how, 200) }; focus = name; continue; }
+          const r = insertAt(d, item, at, length);
+          done.push(`added ${name}${said} at ${clock(at)}${r.pushed ? ` (what follows moves ${r.pushed} min later)` : ""}`); focus = name;
+        } else if (what === "remove") {
+          const k = stopOf(c.stop), [x] = d.items.splice(k, 1);
+          d.estimatedCost = Math.max(0, (Number(d.estimatedCost) || 0) - costOf(x, people));
+          freshLeg(d.items[k], x.place);
+          done.push(`took ${x.place}${x.time ? ` (${x.time})` : ""} out`); focus = d.items[k]?.place || "";
+        } else if (what === "move") {
+          const k = stopOf(c.stop), x = d.items[k], at = parseTime(c.time), toDay = Math.round(Number(c.to_day)) || 0;
+          if (at == null && !toDay) throw new Error("Say where to move it: a time (time) or another day (to_day). Nothing was changed.");
+          const length = lengthOf(d.items, k);
+          d.items.splice(k, 1); freshLeg(d.items[k], x.place);
+          const there = toDay ? days[toDay - 1] : d;
+          if (!there) throw new Error(`There is no day ${toDay}. Nothing was changed.`);
+          if (toDay && there !== d) { d.estimatedCost = Math.max(0, (Number(d.estimatedCost) || 0) - costOf(x, people)); there.estimatedCost = (Number(there.estimatedCost) || 0) + costOf(x, people); there.items ||= []; }
+          const when = at ?? minutes(x.time) ?? 12 * 60, r = insertAt(there, x, when, length);
+          done.push(`moved ${x.place} to ${toDay && there !== d ? `day ${toDay} (${dayName(there.date)}) ` : ""}${clock(when)}${r.pushed ? ` (what follows moves ${r.pushed} min later)` : ""}`); focus = x.place;
+        } else if (what === "swap") {
+          const a = stopOf(c.stop), b = findItem(d, bare(c.with));
+          if (a === b) throw new Error("Those are the same stop. Nothing was changed.");
+          const [x, y] = [d.items[a], d.items[b]], [tx, ty] = [x.time, y.time];
+          x.time = ty; y.time = tx; d.items[a] = y; d.items[b] = x;
+          for (const k of [a, b, a + 1, b + 1]) freshLeg(d.items[k]);
+          done.push(`swapped ${x.place} (now ${x.time}) and ${y.place} (now ${y.time})`); focus = x.place;
+        } else if (what === "length") {
+          const k = stopOf(c.stop), n = Math.round(Number(c.minutes));
+          if (!(n >= 5 && n <= 16 * 60)) throw new Error("Give how long it takes in minutes (minutes). Nothing was changed.");
+          const was = lengthOf(d.items, k), start = minutes(d.items[k].time), next = minutes(d.items[k + 1]?.time);
+          d.items[k].durationMinutes = n;
+          const over = start != null && next != null ? start + n - next : 0;
+          if (over > 0) shiftFrom(d, k + 1, over);
+          done.push(`${d.items[k].place} now takes ${hoursText(n / 60)} (was ${hoursText(was / 60)})${over > 0 ? `; what follows moves ${over} min later` : ""}`); focus = d.items[k].place;
+        } else if (what === "transport") {
+          const k = stopOf(c.stop), how = text(c.how, 200);
+          if (!how) throw new Error("Say how they get there (how). Nothing was changed.");
+          d.items[k].transport = how; delete d.items[k].leg; delete d.items[k].transportWas;
+          done.push(`to ${d.items[k].place}${k ? ` from ${d.items[k - 1].place}` : ""}: ${how}`); focus = d.items[k].place;
+        } else if (what === "shift") {
+          const by = Math.round(Number(c.minutes));
+          if (!by || Math.abs(by) > 12 * 60) throw new Error("Say by how many minutes (minutes; negative for earlier). Nothing was changed.");
+          const k = bare(c.stop) ? stopOf(c.stop) : 0;
+          shiftFrom(d, k, by);
+          done.push(`${k ? `from ${d.items[k].place} on` : "the day"} starts ${hoursText(Math.abs(by) / 60)} ${by > 0 ? "later" : "earlier"} (now ${d.items[k]?.time || "?"})`);
+        } else if (what === "cost") {
+          const k = stopOf(c.stop), n = Number(c.cost);
+          if (!(n >= 0)) throw new Error("Give the cost per person (cost). Nothing was changed.");
+          const x = d.items[k], was = costOf(x, people);
+          x.cost = n; x.costPer = "person";
+          d.estimatedCost = Math.max(0, (Number(d.estimatedCost) || 0) - was + costOf(x, people));
+          done.push(`${x.place} costs ${n} ${text(t.currency, 3) || ""} each`.trim()); focus = x.place;
+        } else throw new Error(`"${what}" isn't a change this tool makes. Nothing was changed.`);
+      }
+      // A stop with no time said: the planner judges where it fits best (by where it is and when it's open).
+      if (fits) {
+        const f = fits as { place: string; kind: string; note: string; how: string };
+        busy("Fitting it into the day", label);
+        try {
+          const ok = await planDays(t, [i], `Add "${f.place}"${f.kind ? ` (${f.kind})` : ""}${f.note ? ` (${f.note})` : ""} to this day where it fits best: by where it is on the day's way and when it's open. Keep every other stop and its order; move the times after it as needed, and fix how they get to it and on from it${f.how ? ` (they get there: ${f.how})` : ""}.`, [], (s) => run.status(s), run.signal);
+          if (!ok.length) throw new Error("The planner came back without the day, so nothing was changed.");
+        } finally { activity({ state: "clear" }); }
+        const nd = daysOf(t)[i], hit = nd.items.find((x) => norm(x.place).includes(norm(f.place)) || norm(f.place).includes(norm(x.place)));
+        done.push(hit ? `added ${hit.place} at ${hit.time || "a time the planner chose"}` : `asked the planner to fit in ${f.place}`);
+      }
+      t.itinerary.totalEstimatedCost = daysOf(t).reduce((n: number, x: any) => n + (Number(x.estimatedCost) || 0), 0);
+      const said = done.join("; ").replace(/^\w/, (x) => x.toUpperCase());
+      await commit(t, `${label.replace(/^d/, "D")}: ${said}`, chat, undefined, before);
+      remember(chat, { day: i + 1, place: focus || undefined });
+      return { open: target(t, { view: "day", day: i + 1 }), text: [`Done, in the planner (trip_undo takes it back), on ${label}: ${said}.`, `The day now: ${dayText(daysOf(t)[i])}`, "Say what changed in one sentence: the stop, the day and the time it landed at."].join("\n") };
     },
   };
 
@@ -503,6 +776,6 @@ export function liveTools(h: Helpers): Tool[] {
     },
   };
 
-  return [show, newTrip, planRouteTool, editTool, replanTool, undoTool, aboutTool, deleteTool];
+  return [show, newTrip, planRouteTool, editTool, replanTool, planDayTool, planDaysTool, changeDayTool, editDayTool, undoTool, aboutTool, deleteTool];
 }
 

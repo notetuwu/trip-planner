@@ -26,7 +26,7 @@ import { readPrefs } from "../trip/prefs";
 import { type Req, type Res, readJson, sendJson } from "../util/http";
 import { addDays } from "../config";
 
-function validateTrip(t: Trip | null) {
+export function validateTrip(t: Trip | null) {
   if (!t || !Array.isArray(t.stays) || !t.stays.length) return "Add at least one stay.";
   for (const s of t.stays) {
     if (!s.city || !s.start || !(Number(s.nights) >= 0)) return "Every stay needs a city, arrival date and number of nights.";
@@ -194,70 +194,78 @@ export function gutDay({ itinerary, day, request }: NonNullable<Trip["redoDay"]>
   return items.length < was / 2 || !items.some((x) => x.kind !== "meal" && x.kind !== "transfer");
 }
 
+/** Plans what the request asks for (a whole plan, a day re-planned, some days changed or fixed) and returns the
+ *  result as the page gets it in its "done" line. The page's Plan button comes here through POST /api/itinerary; a
+ *  portal's chat plans days through it too (server/portal-days.ts), so both plan the same way. */
+export async function planItinerary(trip: Trip, send: (ev: StreamEvent) => void, signal: AbortSignal) {
+  let places = await tripPlaces(trip);
+  const scope = partialScope(trip);
+  console.log(`${trip.redoDay ? `Re-planning day ${trip.redoDay.day + 1} of` : trip.edit ? `Changing ${trip.edit.days.length} day(s) of` : trip.fix ? `Fixing ${trip.fix.problems.length} problem(s) in` : trip.revise ? "Revising" : "Generating"} itinerary: ${trip.stays.map((s) => `${s.city} (${s.nights}n)`).join(" -> ")}`);
+  places = await prepareTrip(trip, places, scope, send);
+  // A research model of its own looks things up first; the planning model then doesn't search itself. If it can't,
+  // the planning model researches as it would without one.
+  let researched: Awaited<ReturnType<typeof researchWith>> | null = null;
+  const researcher = tune().researchModel;
+  if (trip.research && researcher) {
+    try {
+      researched = await researchWith(researcher, trip, places, send, signal);
+      if (!researched.notes) throw new Error("it found nothing");
+      send({ type: "notes", text: `**Research findings**\n\n${researched.notes}` });
+      trip.researchNotes = researched.notes;
+      trip.research = false;
+    } catch (e) {
+      if (signal.aborted) throw e;
+      researched = null;
+      send({ type: "status", text: `The research model didn't work (${errMsg(e).slice(0, 160)}), so the planning model researches…` });
+    }
+  }
+  const checked = usesChecked(trip);
+  // The checked planner talks to Ollama itself (runLocal would otherwise start it if it stopped).
+  if (checked && String(trip.model || "").startsWith("local|ollama|") && !(await ensureOllama())) throw new Error("Ollama isn't running and couldn't be started. Start Ollama, then generate again.");
+  // The checked planner has the model's usual planner write the trip in one go, then checks it.
+  const usual = runnerFor(String(trip.model || ""));
+  // The page's fix round stays with the usual planner too; the days it sends back are found on the map again.
+  const run: Runner = checked ? (trip.fix ? (t, p, s, a) => fixWritten(usual, t, p, s, a) : (t, p, s, a) => planChecked(t, p, s, a, undefined, undefined, undefined, usual)) : usual;
+  let result = await run(trip, places, send, signal);
+  if (trip.redoDay) oneDay(trip.redoDay, result.itinerary);
+  // Bookings of other days don't come back on these days, whatever the model did.
+  if (scope) dropOtherDaysBookings(result.itinerary, trip.otherBookings);
+  // A re-planned day that came back gutted (a small model copies the old breakfast, closes the day and starts it
+  // again, mostly under Ollama's schema): once more as plain JSON, with what it found online already in the prompt;
+  // never handed to the page as the new day.
+  if (trip.redoDay && gutDay(trip.redoDay, result.itinerary)) {
+    send({ type: "status", text: `The new plan for the day came back with only ${result.itinerary.days?.[0]?.items?.length || 0} stop(s); planning it again…` });
+    const found = /\*\*Research findings\*\*\s*([\s\S]*)$/.exec(result.reasoning || "")?.[1];
+    result = await run({ ...trip, research: false, researchNotes: trip.researchNotes || found, plainJson: true }, places, send, signal);
+    oneDay(trip.redoDay, result.itinerary);
+    dropOtherDaysBookings(result.itinerary, trip.otherBookings);
+    if (gutDay(trip.redoDay, result.itinerary)) throw new Error(`The model came back with only ${result.itinerary.days?.[0]?.items?.length || 0} stop(s) for the day, twice, so the day is left as it was. Try the re-plan again, or another model.`);
+  }
+  if (researched) {
+    result.reasoning = [`${researched.model} researched online first.`, result.reasoning].filter(Boolean).join("\n\n");
+    result.searches = (result.searches || 0) + researched.searches;
+    const cited = [...researched.urls, ...(researched.notes.match(/https?:\/\/[^\s\])>]+/g) || [])];
+    if (!result.itinerary.sources?.length && cited.length) result.itinerary.sources = [...new Set(cited)];
+  }
+  dropBookedAgain(result.itinerary, trip.notes); // things they already booked aren't "book ahead"
+  ensureBookings(result.itinerary, trip.bookings); // and their bookings are on their days
+  await verifyWebsites(result.itinerary, (text) => send({ type: "status", text }));
+  console.log(`Done in ${(result.durationMs / 1000).toFixed(0)}s`);
+  return result;
+}
+
 export async function handleItinerary(req: Req, res: Res) {
   const trip: Trip | null = await readJson(req);
   if (!trip) return sendJson(res, 400, { error: "Invalid JSON" });
   const problem = validateTrip(trip);
   if (problem) return sendJson(res, 400, { error: problem });
-  let places = await tripPlaces(trip);
-  const scope = partialScope(trip);
-  console.log(`${trip.redoDay ? `Re-planning day ${trip.redoDay.day + 1} of` : trip.edit ? `Changing ${trip.edit.days.length} day(s) of` : trip.fix ? `Fixing ${trip.fix.problems.length} problem(s) in` : trip.revise ? "Revising" : "Generating"} itinerary: ${trip.stays.map((s) => `${s.city} (${s.nights}n)`).join(" -> ")}`);
 
   res.writeHead(200, { "Content-Type": "application/x-ndjson", "Cache-Control": "no-cache" });
   const send = (ev: StreamEvent) => { if (!res.destroyed && !res.writableEnded) res.write(JSON.stringify(ev) + "\n"); };
   const abort = new AbortController();
   res.on("close", () => { if (!res.writableFinished) abort.abort(); });
   try {
-    places = await prepareTrip(trip, places, scope, send);
-    // A research model of its own looks things up first; the planning model then doesn't search itself. If it can't,
-    // the planning model researches as it would without one.
-    let researched: Awaited<ReturnType<typeof researchWith>> | null = null;
-    const researcher = tune().researchModel;
-    if (trip.research && researcher) {
-      try {
-        researched = await researchWith(researcher, trip, places, send, abort.signal);
-        if (!researched.notes) throw new Error("it found nothing");
-        send({ type: "notes", text: `**Research findings**\n\n${researched.notes}` });
-        trip.researchNotes = researched.notes;
-        trip.research = false;
-      } catch (e) {
-        if (abort.signal.aborted) throw e;
-        researched = null;
-        send({ type: "status", text: `The research model didn't work (${errMsg(e).slice(0, 160)}), so the planning model researches…` });
-      }
-    }
-    const checked = usesChecked(trip);
-    // The checked planner talks to Ollama itself (runLocal would otherwise start it if it stopped).
-    if (checked && String(trip.model || "").startsWith("local|ollama|") && !(await ensureOllama())) throw new Error("Ollama isn't running and couldn't be started. Start Ollama, then generate again.");
-    // The checked planner has the model's usual planner write the trip in one go, then checks it.
-    const usual = runnerFor(String(trip.model || ""));
-    // The page's fix round stays with the usual planner too; the days it sends back are found on the map again.
-    const run: Runner = checked ? (trip.fix ? (t, p, s, a) => fixWritten(usual, t, p, s, a) : (t, p, s, a) => planChecked(t, p, s, a, undefined, undefined, undefined, usual)) : usual;
-    let result = await run(trip, places, send, abort.signal);
-    if (trip.redoDay) oneDay(trip.redoDay, result.itinerary);
-    // Bookings of other days don't come back on these days, whatever the model did.
-    if (scope) dropOtherDaysBookings(result.itinerary, trip.otherBookings);
-    // A re-planned day that came back gutted (a small model copies the old breakfast, closes the day and starts it
-    // again, mostly under Ollama's schema): once more as plain JSON, with what it found online already in the prompt;
-    // never handed to the page as the new day.
-    if (trip.redoDay && gutDay(trip.redoDay, result.itinerary)) {
-      send({ type: "status", text: `The new plan for the day came back with only ${result.itinerary.days?.[0]?.items?.length || 0} stop(s); planning it again…` });
-      const found = /\*\*Research findings\*\*\s*([\s\S]*)$/.exec(result.reasoning || "")?.[1];
-      result = await run({ ...trip, research: false, researchNotes: trip.researchNotes || found, plainJson: true }, places, send, abort.signal);
-      oneDay(trip.redoDay, result.itinerary);
-      dropOtherDaysBookings(result.itinerary, trip.otherBookings);
-      if (gutDay(trip.redoDay, result.itinerary)) throw new Error(`The model came back with only ${result.itinerary.days?.[0]?.items?.length || 0} stop(s) for the day, twice, so the day is left as it was. Try the re-plan again, or another model.`);
-    }
-    if (researched) {
-      result.reasoning = [`${researched.model} researched online first.`, result.reasoning].filter(Boolean).join("\n\n");
-      result.searches = (result.searches || 0) + researched.searches;
-      const cited = [...researched.urls, ...(researched.notes.match(/https?:\/\/[^\s\])>]+/g) || [])];
-      if (!result.itinerary.sources?.length && cited.length) result.itinerary.sources = [...new Set(cited)];
-    }
-    dropBookedAgain(result.itinerary, trip.notes); // things they already booked aren't "book ahead"
-    ensureBookings(result.itinerary, trip.bookings); // and their bookings are on their days
-    await verifyWebsites(result.itinerary, (text) => send({ type: "status", text }));
-    console.log(`Done in ${(result.durationMs / 1000).toFixed(0)}s`);
+    const result = await planItinerary(trip, send, abort.signal);
     send({ type: "done", ...result });
   } catch (e) {
     console.error(errMsg(e));
