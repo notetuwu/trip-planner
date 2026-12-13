@@ -29,6 +29,9 @@ Thumbs.db
 /release/
 
 current-trip.json
+# What a chat changed in a trip (for undo), and the trips opened last.
+/chat-changes.json
+/chat-recent.json
 
 # Words that must never be pushed (see scripts/check-private.mjs).
 /.private-terms
