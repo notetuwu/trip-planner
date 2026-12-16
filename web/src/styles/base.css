@@ -279,3 +279,18 @@ input[type="radio"] {
 input[type="radio"]::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); transform: scale(0); transition: transform .12s; }
 input[type="radio"]:checked { border-color: var(--accent); }
 input[type="radio"]:checked::before { transform: scale(1); }
+
+/* Glass: inside Archmarshal with a background picture, the surfaces are see-through (its --panel &c), and what floats
+   over the page blurs what's behind it, as Archmarshal's own windows and menus do (--glass from its theme; not set
+   when the planner runs on its own, so nothing changes there). A window that holds something pinned to the screen
+   inside it (the picture viewer, the pictures' tip, a dragged picture) keeps none: a blur would pin those to the
+   window instead of the screen. */
+dialog:not(:has(> .lightbox, .ph-tip, .pp-ghost)), [popover], .menu-pop, .cur-pop, .cx-pop, .pk-list, .bk-suggest,
+.thumb-why, .lp-panel, .ms-panel, .line-card, .rv-modal, .games, .collab-banner, .map-pick, .wz-dialog,
+.place-search, .ps-again, .ms-pill, .pp-layers, .pp-layers-btn, .leaflet-bar, .leaflet-popup-content-wrapper, .leaflet-tooltip {
+  backdrop-filter: var(--glass, none);
+}
+/* (The map's search spread over the whole map, in a narrow window, has no surface of its own: its bar and its sheet
+   carry the glass, so the map between them stays sharp.) */
+.place-search.ps-tight.open { backdrop-filter: none; }
+.place-search.ps-tight.open .ps-top, .place-search.ps-tight.open .ps-sheet { backdrop-filter: var(--glass, none); }
