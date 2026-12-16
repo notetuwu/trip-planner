@@ -18,5 +18,8 @@ describe("classifyLink", () => {
     expect(classifyLink("https://www.dropbox.com/scl/fo/xyz/abc?rlkey=1")).toEqual({ kind: "dropbox", url: "https://www.dropbox.com/scl/fo/xyz/abc?rlkey=1" });
     expect(classifyLink("https://www.dropbox.com/s/abc/file.jpg")).toEqual({ kind: "cloud", name: "Dropbox" });
     expect(classifyLink("hello")).toEqual({ kind: "unknown" });
+    // An Archmarshal folder's app link: only on Tailscale's addresses (or this computer), with its token after "#".
+    expect(classifyLink("https://pc.tail1a2b.ts.net:8443/app#abcdefghijklmnopqrstuvwxyz_0123")).toEqual({ kind: "archmarshal", url: "https://pc.tail1a2b.ts.net:8443/app#abcdefghijklmnopqrstuvwxyz_0123" });
+    expect(classifyLink("https://example.com/app#abcdefghijklmnopqrstuvwxyz_0123")).toEqual({ kind: "unknown" });
   });
 });

@@ -70,7 +70,7 @@ The app runs locally but calls these public services, free or with your own free
 - [OpenStreetMap](https://www.openstreetmap.org) and [OpenFreeMap](https://openfreemap.org) tiles; Esri World Imagery for the satellite map (in 3D over Mapterhorn's terrain tiles), Esri World Street Map in the phone file.
 - [Nager.Date](https://date.nager.at): public holidays. [Open-Meteo](https://open-meteo.com): weather. [Wikipedia, Wikivoyage and Wikidata](https://www.wikimedia.org): research when no web search is set up.
 - [Frankfurter](https://frankfurter.dev): exchange rates. [fuel-prices.eu](https://www.fuel-prices.eu), [Natural Resources Canada](https://natural-resources.canada.ca), the [Australian Institute of Petroleum](https://aip.com.au) and the [US EIA](https://www.eia.gov): fuel prices.
-- Optional: [Geoapify](https://www.geoapify.com) (faster place search), Google Drive and Dropbox (sync and photo folders), [Wikimedia Commons](https://commons.wikimedia.org) (pictures in the preview).
+- Optional: [Geoapify](https://www.geoapify.com) (faster place search), Google Drive and Dropbox (sync and photo folders), an Archmarshal Drive (photo folders, by its link), [Wikimedia Commons](https://commons.wikimedia.org) (pictures in the preview).
 
 Map data © OpenStreetMap contributors. The Google Maps list import uses the same unofficial endpoint as a list's share page and can break when Google changes it; lists imported by link come with exact locations, while a [Takeout](https://takeout.google.com) CSV always works but needs every place looked up.
 

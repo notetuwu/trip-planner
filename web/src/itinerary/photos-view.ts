@@ -10,7 +10,7 @@ import { session, state } from "../core/state";
 import { showPane } from "../core/layout";
 import { map } from "../map/map";
 import {
-  type Placed, addDropboxFolder, addLocalFolder, addPhotosFolder, allPhotos, deletePhoto, duration, folderOf, folders, isLocalFolder, isPhotosGuess, isPhotosOn, loadMissing, onPhotosChange,
+  type Placed, addArchmarshalFolder, addDropboxFolder, addLocalFolder, uploadPhotos, addPhotosFolder, allPhotos, deletePhoto, duration, folderOf, folders, isLocalFolder, isPhotosGuess, isPhotosOn, loadMissing, onPhotosChange,
   photosState, removePhotosFolder, setPhotosFolderShown, setPhotosGuess, setPhotosOn, thumbTag, viewItem,
 } from "../map/photos";
 import { showGallery } from "../core/lightbox";
@@ -186,8 +186,26 @@ const rowNote = (r: Row) =>
   r.off ? "Hidden" : r.loading ? "Loading…" : r.error ? r.error
     : !r.total ? "No photos in it"
       : `${r.shown + r.guessed} on the map${r.guessed ? ` (${r.guessed} by time)` : ""}${r.noSpot ? `, ${r.noSpot} not placed` : ""}${r.truncated ? ` (the first ${r.shown + r.guessed + r.noSpot} of ${r.total})` : ""}`
-        + `${r.pending ? ` · reading ${r.pending} ${r.dropbox ? "file" : "video"}${r.pending === 1 ? "" : "s"} for place and time…` : ""}${r.skipped ? ` · ${r.skipped} HEIC skipped` : ""}`;
-const shortName = (l: string) => /^dropbox:/i.test(l) ? "Dropbox folder" : l.replace(/^local:/i, "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || l;
+        + `${r.pending ? ` · reading ${r.pending} ${r.dropbox || r.archmarshal ? "file" : "video"}${r.pending === 1 ? "" : "s"} for place and time…` : ""}${r.skipped ? ` · ${r.skipped} HEIC skipped` : ""}`;
+const shortName = (l: string) => /^dropbox:/i.test(l) ? "Dropbox folder" : /^https?:\/\/[^/]+\/app\/?#/i.test(l) ? "Archmarshal folder" : l.replace(/^local:/i, "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || l;
+
+/** Asks for photos and videos and uploads them into an Archmarshal folder, its button counting meanwhile. */
+function pickUploads(link: string, btn: HTMLButtonElement) {
+  const input = document.createElement("input");
+  input.type = "file"; input.multiple = true; input.accept = "image/*,video/*,.heic,.heif";
+  input.onchange = async () => {
+    const files = [...(input.files || [])];
+    if (!files.length) return;
+    btn.disabled = true;
+    const note = dlg?.querySelector<HTMLElement>("[data-ph-err]");
+    const say = (text: string) => { if (note) { note.textContent = text; note.hidden = !text; } };
+    const failed = await uploadPhotos(link, files, (n) => say(n < files.length ? `Uploading ${n + 1} of ${files.length}…` : ""));
+    btn.disabled = false;
+    say("");
+    if (failed.length) await tell({ title: failed.length === files.length ? "Nothing was uploaded" : `${files.length - failed.length} of ${files.length} uploaded`, text: failed.slice(0, 8).join("\n") + (failed.length > 8 ? `\n…and ${failed.length - 8} more` : "") });
+  };
+  input.click();
+}
 
 /** The left panel's changing parts: the sources and the switches. The two fields for adding stay as they are (what's typed in them is kept). */
 function renderSide() {
@@ -196,17 +214,20 @@ function renderSide() {
   list.innerHTML = s.rows.length ? s.rows.map((r, i) => `<li class="${r.off ? "off" : ""}${r.error ? " bad" : ""}">
       <input type="checkbox" data-src-show="${i}" ${r.off ? "" : "checked"} title="Show this source's photos">
       <span class="ph-src"><b title="${esc(r.link.replace(/^local:/i, ""))}">${esc(r.name || shortName(r.link))}</b>
-        <span class="ph-kind">${r.local ? "This computer" : r.dropbox ? "Dropbox" : "Google Drive"}</span><span class="hint" data-src-note="${i}">${esc(rowNote(r))}</span></span>
+        <span class="ph-kind">${r.local ? "This computer" : r.dropbox ? "Dropbox" : r.archmarshal ? "Archmarshal" : "Google Drive"}</span><span class="hint" data-src-note="${i}">${esc(rowNote(r))}</span></span>
+      ${r.upload ? `<button type="button" class="icon-btn" data-src-up="${i}" title="Upload photos and videos into this folder">${icon("upload")}</button>` : ""}
       <button type="button" class="icon-btn" data-src-del="${i}" title="Take this folder off the trip">${icon("x")}</button></li>`).join("")
     : `<li class="empty">No folders yet. Add one below.</li>`;
   const rows = s.rows;
   list.querySelectorAll<HTMLInputElement>("[data-src-show]").forEach((c) => { c.onchange = () => setPhotosFolderShown(rows[+c.dataset.srcShow!].link, c.checked); });
   list.querySelectorAll<HTMLButtonElement>("[data-src-del]").forEach((b) => { b.onclick = () => removePhotosFolder(rows[+b.dataset.srcDel!].link); });
+  list.querySelectorAll<HTMLButtonElement>("[data-src-up]").forEach((b) => { b.onclick = () => pickUploads(rows[+b.dataset.srcUp!].link, b); });
   const on = dlg.querySelector<HTMLInputElement>("[data-ph-on]")!, guess = dlg.querySelector<HTMLInputElement>("[data-ph-guess]")!;
   on.checked = isPhotosOn(); guess.checked = isPhotosGuess();
   // With no folders yet it's open: it's where one is added.
   dlg.querySelector<HTMLDetailsElement>("[data-ph-folders]")!.open = !rows.length || !view.foldersShut;
   dlg.querySelector<HTMLElement>("[data-ph-dropbox]")!.hidden = !rows.some((r) => r.dropbox && !r.off);
+  dlg.querySelector<HTMLElement>("[data-ph-arch]")!.hidden = !rows.some((r) => r.archmarshal && !r.off);
   dlg.querySelector<HTMLElement>("[data-ph-heic]")!.hidden = !rows.some((r) => r.skipped && !r.off);
 }
 
@@ -280,14 +301,15 @@ const SIDE = () => `<aside class="ph-side">
   <section>
     <details data-ph-folders open>
     <summary><h4>${icon("folder")} Photo folders ${icon("chevronDown")}</h4></summary>
-    <p class="hint">The photos and videos of this trip. Each can be a Google Drive folder, a Dropbox folder or a folder on this computer.</p>
+    <p class="hint">The photos and videos of this trip. Each can be an Archmarshal folder, a Google Drive folder, a Dropbox folder or a folder on this computer.</p>
     <ul class="ph-sources" data-ph-sources></ul>
     <div class="drive-add">
-      <button type="button" class="drive-tile" data-ph-add><span class="dt-ic">${icon("plus")}</span><span class="dt-text"><b>Add a folder</b><span>From this computer, Google Drive or Dropbox</span></span></button>
+      <button type="button" class="drive-tile" data-ph-add><span class="dt-ic">${icon("plus")}</span><span class="dt-text"><b>Add a folder</b><span>From this computer, Google Drive or Dropbox (for Archmarshal, paste its link)</span></span></button>
       <button type="button" class="link-btn drive-paste-btn" data-ph-paste>${icon("link")} Or paste a link or path</button>
     </div>
     <p class="hint" data-ph-how>Photos and videos in it and its folders. From this computer they're read from the disk; nothing is uploaded.</p>
     <p class="hint ph-err" data-ph-err hidden></p>
+    <p class="hint" data-ph-arch hidden><b>Archmarshal folders:</b> paste the link from Archmarshal's Copy link for apps. It works while that computer is on and sharing; anyone with this trip can see the folder through it, so make the link there as “Only look” (or “Can view”), and share the trip only with people the folder is for. The planner reads where and when each photo was taken from the file itself, bit by bit the first time.</p>
     <p class="hint" data-ph-dropbox hidden><b>Dropbox photos:</b> Dropbox doesn't say where or when a photo was taken, so the planner reads that from the start of each file. The first time, a big folder's photos find their place on the map bit by bit.</p>
     <p class="hint" data-ph-heic hidden>iPhone HEIC pictures can't be shown by browsers, so they're skipped. Export them as JPEG to include them.</p>
     </details>
@@ -308,6 +330,7 @@ function wireSide(d: HTMLDialogElement) {
   /** Adds what was chosen or pasted: a folder on this computer, a Google Drive folder (its link) or a Dropbox one. */
   const add = async (link: string) => {
     if (/^dropbox:|^https?:\/\/(www\.)?dropbox\.com\//i.test(link)) return say("[data-ph-err]", await addDropboxFolder(link));
+    if (classifyLink(link).kind === "archmarshal") return say("[data-ph-err]", addArchmarshalFolder(link));
     const local = link.replace(/^local:/i, "");
     say("[data-ph-err]", /^local:/i.test(link) || /^([a-z]:[\\/]|\\\\|\/|~)/i.test(local) ? addLocalFolder(local) : addPhotosFolder(link));
   };
@@ -316,12 +339,12 @@ function wireSide(d: HTMLDialogElement) {
     if (f) add(f.link);
   };
   q<HTMLButtonElement>("[data-ph-paste]").onclick = async () => {
-    const text = await askText({ title: "Paste a link or path", text: "A Google Drive or Dropbox folder's link (Share → Copy link), or a folder's path on this computer or a network drive.", placeholder: "https://drive.google.com/drive/folders/…  or  D:\\Photos\\Japan", ok: "Add", required: true });
+    const text = await askText({ title: "Paste a link or path", text: "An Archmarshal folder's link (Copy link for apps), a Google Drive or Dropbox folder's link (Share → Copy link), or a folder's path on this computer or a network drive.", placeholder: "https://drive.google.com/drive/folders/…  or  D:\\Photos\\Japan", ok: "Add", required: true });
     if (!text) return;
     const c = classifyLink(text);
     if (c.kind === "cloud") return void tell({ title: `${c.name} links can't be opened here yet`, text: `If the ${c.name} app keeps the folder on this computer, add it from there: Add a folder → This computer.` });
-    if (c.kind === "unknown") return say("[data-ph-err]", "That isn't a Google Drive link or a folder's path.");
-    add(c.kind === "local" ? `local:${c.path}` : c.kind === "dropbox" ? c.url : text);
+    if (c.kind === "unknown") return say("[data-ph-err]", "That isn't an Archmarshal, Google Drive or Dropbox link, or a folder's path.");
+    add(c.kind === "local" ? `local:${c.path}` : c.kind === "dropbox" || c.kind === "archmarshal" ? c.url : text);
   };
   // Signed in with Google (Settings → Sync): Drive folders work without sharing them publicly.
   loadSyncStatus().then((s) => { if (s?.signedIn) q("[data-ph-how]").textContent = "Photos and videos in it and its folders. You're signed in with Google, so your own Drive folders work without sharing them. From this computer they're read from the disk; nothing is uploaded."; });

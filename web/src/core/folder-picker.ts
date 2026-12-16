@@ -19,7 +19,7 @@ type Provider = "local" | "drive" | "dropbox";
 interface Entry { id: string; name: string; folder: boolean; canWrite: boolean; noAccess?: boolean; owner?: string; modified?: string; size?: number; kind?: "image" | "video" | "trip" | "file"; place?: string }
 /** A folder chosen: where it is, its id (a Drive id, or the path), and what the app stores for it ("local:<path>", or
  *  the Drive link). */
-export interface PickedFolder { provider: Provider; id: string; name: string; canWrite: boolean; link: string }
+export interface PickedFolder { provider: Provider | "archmarshal"; id: string; name: string; canWrite: boolean; link: string }
 interface Crumb { id: string; name: string; canWrite: boolean }
 /** Where we are: in which place, and the folders down to here ("" for a place's own list: the drives, Shared with me…). */
 interface Spot { provider: Provider; top: string; trail: Crumb[] }
@@ -59,7 +59,7 @@ function crumbsOf(p: string): Crumb[] {
 }
 
 /** Opens the folder browser; resolves with the folder chosen, or null when closed. */
-export function pickFolder(o: { title: string; note?: string; start?: Provider; /** Where folders may come from (all by default). */ providers?: Provider[] }): Promise<PickedFolder | null> {
+export function pickFolder(o: { title: string; note?: string; start?: Provider; /** Where folders may come from (all by default). */ providers?: Provider[]; }): Promise<PickedFolder | null> {
   const allowed = o.providers || ["local", "drive", "dropbox"];
   return new Promise((resolve) => {
     const d = document.createElement("dialog");
@@ -218,7 +218,7 @@ export function pickFolder(o: { title: string; note?: string; start?: Provider; 
     };
     // A pasted link or path: the browser goes there (or, for a Drive link without the sign-in, it's taken as it is).
     d.querySelector<HTMLButtonElement>("[data-paste]")!.onclick = async () => {
-      const text = await askText({ title: "Paste a link or path", text: "A Google Drive folder's link (Share → Copy link), or a folder's path on this computer or a network drive (like D:\\Photos\\Japan or \\\\nas\\photos).", placeholder: "https://drive.google.com/drive/folders/…  or  C:\\…", ok: "Go", required: true });
+      const text = await askText({ title: "Paste a link or path", text: "An Archmarshal folder's link (Copy link for apps), a Google Drive folder's link (Share → Copy link), or a folder's path on this computer or a network drive (like D:\\Photos\\Japan or \\\\nas\\photos).", placeholder: "https://drive.google.com/drive/folders/…  or  C:\\…", ok: "Go", required: true });
       if (!text) return;
       const c = classifyLink(text);
       if (c.kind === "local") {
@@ -232,6 +232,8 @@ export function pickFolder(o: { title: string; note?: string; start?: Provider; 
       } else if (c.kind === "dropbox") {
         if (!allowed.includes("dropbox")) await tell({ title: "Dropbox folders can't be used here yet", text: "If the Dropbox app keeps the folder on this computer, choose it under This computer." });
         else finish({ provider: "dropbox", id: c.url, name: "Dropbox folder", canWrite: true, link: c.url });
+      } else if (c.kind === "archmarshal") {
+        finish({ provider: "archmarshal", id: c.url, name: "Archmarshal folder", canWrite: false, link: c.url });
       } else if (c.kind === "cloud") {
         await tell({ title: `${c.name} links can't be opened here yet`, text: `If the ${c.name} app keeps the folder on this computer, choose it under This computer (${c.name} is listed there when it's set up). Otherwise copy the folder to Google Drive or this computer.` });
       } else toast("That isn't a Google Drive link or a folder's path.");

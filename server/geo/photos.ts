@@ -9,6 +9,7 @@ import { USER_AGENT, errMsg } from "../config";
 import { readSettings } from "../settings";
 import { diskCache } from "../util/disk-cache";
 import { type Res, sendJson } from "../util/http";
+import { archmarshalFile, archmarshalThumb, isArchmarshalFolder, listArchmarshal } from "./archmarshal-photos";
 import { dropboxFile, dropboxThumb, isDropboxFolder, listDropbox } from "./dropbox-photos";
 import { isLocal, listLocal, localDelete, localFile } from "./local-photos";
 import { bearer } from "../sync/google";
@@ -58,6 +59,8 @@ export interface PhotoList {
   skipped?: number;
   /** Read as the signed-in account (its thumbnails come through the planner). */
   auth?: boolean;
+  /** Photos may be uploaded into it (an Archmarshal folder whose link allows that). */
+  upload?: boolean;
 }
 
 const cache = diskCache<PhotoList>("photos-v7.json");
@@ -165,6 +168,7 @@ export async function folderPhotos(link: string, refresh = false): Promise<Photo
   // A folder on this computer: read from the disk (no key, no Google).
   if (isLocal(link)) return listLocal(link);
   if (isDropboxFolder(link)) return listDropbox(link, refresh);
+  if (isArchmarshalFolder(link)) return listArchmarshal(link, refresh);
   const id = folderId(link);
   if (!id) throw new Error("That doesn't look like a Google Drive folder link. Open the folder in Drive, press Share and copy the link.");
   const a = await access();
@@ -198,6 +202,7 @@ function videoType(id: string, list: PhotoList, upstream: string | null) {
 export async function photoFile(link: string, photoId: string, res: Res, range = ""): Promise<void> {
   if (isLocal(link)) return localFile(link, photoId, res, range);
   if (isDropboxFolder(link)) return dropboxFile(link, photoId, res, range);
+  if (isArchmarshalFolder(link)) return archmarshalFile(link, photoId, res, range);
   const folder = folderId(link), hit = cache.data[folder];
   if (!hit || !hit.photos.some((p) => p.id === photoId)) return sendJson(res, 404, { error: "That photo isn't in the folder." });
   const a = await access();
@@ -227,6 +232,7 @@ export async function photoFile(link: string, photoId: string, res: Res, range =
 export async function deletePhoto(link: string, photoId: string, how: RemoveKind): Promise<void> {
   if (isLocal(link)) return localDelete(link, photoId, how === "permanent");
   if (isDropboxFolder(link)) throw new Error("The planner doesn't delete anything in Dropbox.");
+  if (isArchmarshalFolder(link)) throw new Error("The planner doesn't delete anything in Archmarshal.");
   const hit = cache.data[folderId(link)];
   if (!hit?.photos.some((p) => p.id === photoId)) throw new Error("That photo isn't in the folder.");
   const token = await bearer();
@@ -258,6 +264,7 @@ export async function deletePhoto(link: string, photoId: string, how: RemoveKind
  *  folder listed before). */
 export async function driveThumb(link: string, photoId: string, px: number, res: Res): Promise<void> {
   if (isDropboxFolder(link)) return dropboxThumb(link, photoId, px, res);
+  if (isArchmarshalFolder(link)) return archmarshalThumb(link, photoId, px, res);
   const folder = folderId(link), hit = cache.data[folder], src = thumbLinks.data[photoId];
   if (!hit || !src || !hit.photos.some((p) => p.id === photoId)) return sendJson(res, 404, { error: "That photo isn't in the folder." });
   const token = await bearer();

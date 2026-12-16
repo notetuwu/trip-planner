@@ -36,6 +36,7 @@ import { folderAccess, setLimited } from "./google-access";
 import { knownPictures, pictureOf, refreshPeople, remember } from "./people";
 import * as store from "./store";
 import * as box from "./dropbox";
+import * as am from "./archmarshal";
 import { fsCheck } from "../util/fs-browse";
 import { KIND_LABEL, folderKind } from "../util/folder-kind";
 
@@ -287,7 +288,7 @@ async function refreshFolder(f: SyncFolder): Promise<RemoteFile[] | null> {
       catch { /* unreadable: listed, but it can't be opened */ }
       out.push({ id: d.id, name: d.name, md5, at: d.modifiedTime || "", by: d.lastModifyingUser?.displayName || d.lastModifyingUser?.emailAddress || "", byEmail: d.lastModifyingUser?.emailAddress || "", canEdit: d.capabilities?.canEdit !== false, tripId, ...(d.subId ? { sub: d.sub || "", subId: d.subId } : {}) });
     }
-    if (p !== "local") await refreshPeople(f.id, p);
+    if (p === "drive" || p === "dropbox") await refreshPeople(f.id, p);
     f.error = undefined;
     state().remote[f.id] = { at: Date.now(), files: out };
     return out;
@@ -303,8 +304,9 @@ export async function addFolder(link: string, label: string): Promise<SyncFolder
   // Dropbox: a folder from the browser (one shared with you is added to your Dropbox), or its shared link.
   const dropboxLink = /dropbox\.com\/(scl\/fo|sh)\//i.test(text);
   if ((text.startsWith(box.PREFIX) || dropboxLink) && !box.ready()) throw new Error("Sign in to Dropbox first (Settings → Accounts) to use a Dropbox folder.");
-  const id = text.startsWith(box.PREFIX) ? await box.resolveFolder(text) : dropboxLink ? await box.folderFromLink(text) : folderIdOf(text);
-  if (!id) throw new Error("That isn't a Google Drive or Dropbox folder link, or a folder on this computer.");
+  // An Archmarshal folder: its app link (Copy link for apps in Archmarshal).
+  const id = am.isArchmarshalLink(text) ? am.folderFromLink(text) : am.isArchId(text) ? text : text.startsWith(box.PREFIX) ? await box.resolveFolder(text) : dropboxLink ? await box.folderFromLink(text) : folderIdOf(text);
+  if (!id) throw new Error("That isn't an Archmarshal, Google Drive or Dropbox folder link, or a folder on this computer.");
   const p = store.providerOf(id);
   if (!store.ready(p)) throw new Error(p === "drive" ? "Sign in with Google first (Settings → Accounts) to use a Google Drive folder." : store.notReady(p));
   return putFolder(await store.folderInfo(id), label);

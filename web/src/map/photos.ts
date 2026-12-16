@@ -14,7 +14,7 @@ import { isTransfer } from "./travel-day";
 import { editLine } from "../saves/collab";
 
 interface Photo { id: string; name: string; lat?: number; lng?: number; t: string; up?: string; dir?: string; thumb: string; w?: number; h?: number; video?: true; dur?: number; rot?: number; /** Who uploaded it to Drive. */ by?: string; /** Their profile picture. */ byPic?: string; /** Who the file says took it. */ author?: string; /** Bytes. */ size?: number; /** May be deleted (or only removed from its folder), and how. */ del?: "trash" | "permanent" | "remove" }
-interface PhotoList { folder: string; name: string; at: number; photos: Photo[]; total: number; truncated: boolean; pending?: number; skipped?: number }
+interface PhotoList { folder: string; name: string; at: number; photos: Photo[]; total: number; truncated: boolean; pending?: number; skipped?: number; /** Photos may be uploaded into it. */ upload?: boolean }
 /** What's known of one folder: its photos once loaded, or why not. */
 interface Loaded { list: PhotoList | null; loading: boolean; error: string }
 
@@ -124,7 +124,7 @@ export function photosState() {
     const l = loaded.get(f.link), photos = l?.list?.photos || [];
     let shown = 0, guessed = 0, noSpot = 0;
     for (const p of placedByHand(f.link)) { if (p.lat != null) shown++; else if (!p.skipped && p.t && spot(p.t)) guessed++; else noSpot++; }
-    return { link: f.link, local: isLocalFolder(f.link), dropbox: isDropboxFolder(f.link), skipped: l?.list?.skipped || 0, off: hidden.has(f.link), pending: l?.list?.pending || 0, videos: photos.filter((p) => p.video).length, name: l?.list?.name || "", loading: !!l?.loading, error: l?.error || "", total: l?.list?.total || 0, shown, guessed, noSpot, truncated: !!l?.list?.truncated };
+    return { link: f.link, local: isLocalFolder(f.link), dropbox: isDropboxFolder(f.link), archmarshal: isArchmarshalFolder(f.link), upload: !!l?.list?.upload, skipped: l?.list?.skipped || 0, off: hidden.has(f.link), pending: l?.list?.pending || 0, videos: photos.filter((p) => p.video).length, name: l?.list?.name || "", loading: !!l?.loading, error: l?.error || "", total: l?.list?.total || 0, shown, guessed, noSpot, truncated: !!l?.list?.truncated };
   });
   const live = rows.filter((r) => !r.off), sum = (k: "shown" | "guessed" | "noSpot") => live.reduce((n, r) => n + r[k], 0);
   return { on, guess, rows, shown: sum("shown"), guessed: sum("guessed"), noSpot: sum("noSpot"), loading: rows.some((r) => r.loading) };
@@ -143,6 +143,38 @@ const samePath = (a: string, b: string) => a.replace(/^local:/i, "").replace(/[\
 
 /** A Dropbox folder is kept as "dropbox:<id>". */
 export const isDropboxFolder = (link: string) => /^dropbox:/i.test(link);
+
+/** An Archmarshal Drive folder is kept as its app link ("https://<computer>.ts.net:8443/app#<token>"). */
+export const isArchmarshalFolder = (link: string) => /^https?:\/\/[^/\s#]+\/app\/?#[\w-]{20,}$/i.test(link.trim());
+/** Neither Google Drive's nor read from a file's own path: its photos have no page in Drive to open. */
+const notDrive = (link: string) => isLocalFolder(link) || isDropboxFolder(link) || isArchmarshalFolder(link);
+
+/** Adds an Archmarshal folder (its app link) to the trip; the reason when it can't be ("" when added). */
+export function addArchmarshalFolder(link: string): string {
+  link = link.trim();
+  if (!isArchmarshalFolder(link)) return "That isn't an Archmarshal link. In Archmarshal, open the folder and press Copy link for apps.";
+  if (folders().some((f) => f.link === link)) return "That folder is already in the list.";
+  state.photoFolders = [...folders(), { link }];
+  save();
+  loadMissing(); changed();
+  return "";
+}
+
+/** Uploads files into an Archmarshal folder whose link allows it, one after another (`step` hears how far it got), then
+ *  lists the folder again. Answers what couldn't be uploaded, with why. */
+export async function uploadPhotos(link: string, files: File[], step: (done: number) => void): Promise<string[]> {
+  const failed: string[] = [];
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    try {
+      const r = await fetch(apiUrl(`/api/photos/upload?folder=${encodeURIComponent(link)}&name=${encodeURIComponent(f.name)}`), { method: "POST", body: f, headers: { "Content-Type": "application/octet-stream" } });
+      if (!r.ok) failed.push(`${f.name}: ${((await r.json().catch(() => ({}))) as { error?: string }).error || `error ${r.status}`}`);
+    } catch (e) { failed.push(`${f.name}: ${(e as Error).message}`); }
+    step(i + 1);
+  }
+  await loadFolder(link, true);
+  return failed;
+}
 
 /** A pasted link, as the folder's id (so the same folder pasted twice, in different forms, is one). */
 const idOf = (link: string) => link.match(/\/folders\/([\w-]{10,})/)?.[1] || link.match(/[?&]id=([\w-]{10,})/)?.[1] || link.trim().match(/^([\w-]{10,})$/)?.[1] || "";
@@ -270,7 +302,7 @@ export type Placed = Photo & {
 };
 
 /** The folder a photo is from (with the folder inside it, if any). */
-export const folderOf = (p: Placed) => [p.folderName || (isDropboxFolder(p.folder) ? "Dropbox folder" : "") || p.folder.replace(/^local:/i, "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "", p.dir].filter(Boolean).join(" / ");
+export const folderOf = (p: Placed) => [p.folderName || (isDropboxFolder(p.folder) ? "Dropbox folder" : isArchmarshalFolder(p.folder) ? "Archmarshal folder" : "") || p.folder.replace(/^local:/i, "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "", p.dir].filter(Boolean).join(" / ");
 /** Where a photo came from: its folder, and who uploaded it when Drive says. */
 export const sourceOf = (p: Placed) => [folderOf(p), p.by ? `uploaded by ${p.by}` : ""].filter(Boolean).join(" · ");
 
@@ -281,7 +313,7 @@ export const viewItem = (p: Placed): ViewItem => ({
   ...(p.video
     ? {
       video: apiUrl(`/api/photos/image?folder=${encodeURIComponent(p.folder)}&id=${encodeURIComponent(p.id)}`),
-      ...(isLocalFolder(p.folder) || isDropboxFolder(p.folder) ? {} : { open: `https://drive.google.com/file/d/${encodeURIComponent(p.id)}/view`, embed: `https://drive.google.com/file/d/${encodeURIComponent(p.id)}/preview` }),
+      ...(notDrive(p.folder) ? {} : { open: `https://drive.google.com/file/d/${encodeURIComponent(p.id)}/view`, embed: `https://drive.google.com/file/d/${encodeURIComponent(p.id)}/preview` }),
     }
     // From this computer the big picture already is the file: nothing to swap in.
     : isLocalFolder(p.folder) ? {} : { full: apiUrl(`/api/photos/image?folder=${encodeURIComponent(p.folder)}&id=${encodeURIComponent(p.id)}`) }),

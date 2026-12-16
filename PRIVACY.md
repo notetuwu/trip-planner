@@ -63,6 +63,23 @@ Dropbox is off unless you set it up with your own Dropbox app key and sign in to
   are sent only to Dropbox.
 - **Removing it:** sign out in Settings → Accounts, or remove the app at <https://www.dropbox.com/account/connected_apps>.
 
+### Archmarshal Drive folders
+
+A photo folder can be a folder in someone's Archmarshal Drive, added with the link Archmarshal gives for it (Copy link
+for apps). The link holds a key to that one folder: whoever has it can see the folder through it (and add to it, when the
+link allows that). Since the trip keeps it, everyone you share the trip with gets it too. The person who made the link
+can revoke it in Archmarshal, and it stops working at once when the folder is no longer shared with them.
+
+- **What's read:** the folder's file list, thumbnails, the photos and videos you view, and the start of each JPEG and
+  video to learn where and when it was taken, only from the computer the link names (a Tailscale address). The key is
+  sent only there; what was read is kept in the app's data folder.
+- **Uploads:** only the files you choose with the upload button, into that folder, when the link allows it. Nothing
+  is changed or deleted there.
+- **Trips:** an Archmarshal folder can also be a sync folder (Settings → Sync, paste the link). Then the trips you sync
+  to it are written there, and only over the version this computer last read: if someone saved in between, theirs is
+  kept and you see the clash. Archmarshal keeps each replaced version in that drive's trash. The link stays in this
+  computer's sync settings; it isn't put into the trips.
+
 ## Folders on your computer (optional)
 
 A sync folder can also be a folder on your computer or a network drive. Trip files are written there and read from there;

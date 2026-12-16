@@ -56,13 +56,13 @@ export function syncHtml(s: SyncStatus | null) {
 }
 
 function folderRow(f: SyncFolder) {
-  const local = f.id.startsWith("local:"), dbx = f.id.startsWith("dropbox:");
-  const where = local ? `${f.kind ? `${f.kind} · ` : ""}${f.id.slice(6)}` : `“${f.name}” in ${dbx ? "Dropbox" : "Google Drive"}`;
-  return `<div class="set-row sync-folder-row" data-id="${esc(f.id)}"><div><b>${icon(local ? "monitor" : dbx ? "box" : "drive")} ${esc(f.label)}</b>
+  const local = f.id.startsWith("local:"), dbx = f.id.startsWith("dropbox:"), arch = f.id.startsWith("am:");
+  const where = local ? `${f.kind ? `${f.kind} · ` : ""}${f.id.slice(6)}` : `“${f.name}” in ${dbx ? "Dropbox" : arch ? "Archmarshal" : "Google Drive"}`;
+  return `<div class="set-row sync-folder-row" data-id="${esc(f.id)}"><div><b>${icon(local ? "monitor" : dbx ? "box" : arch ? "link" : "drive")} ${esc(f.label)}</b>
       <div class="hint" title="${esc(where)}">${esc(where)} · ${f.canWrite ? "you can add trips" : f.discover ? "each trip's folder decides what you can change" : "you can only open its trips, not add or change them"}</div>
       <label class="sync-discover" title="For a folder that holds one folder per trip. Only one level down is looked at."><input type="checkbox" data-discover${f.discover ? " checked" : ""}> Also find trips in the folders inside it</label>
       ${f.error ? `<div class="error-text">${icon("warn")} ${esc(f.error)}</div>` : ""}</div>
-    <span class="set-inline">${local || dbx ? "" : `<a class="icon-btn" href="https://drive.google.com/drive/folders/${encodeURIComponent(f.id)}" target="_blank" rel="noopener" title="Open in Drive">${icon("external")}</a>`}
+    <span class="set-inline">${local || dbx || arch ? "" : `<a class="icon-btn" href="https://drive.google.com/drive/folders/${encodeURIComponent(f.id)}" target="_blank" rel="noopener" title="Open in Drive">${icon("external")}</a>`}
       <button type="button" class="icon-btn" data-rename title="Rename">${icon("pencil")}</button><button type="button" class="icon-btn" data-remove title="Stop syncing with this folder">${icon("trash")}</button></span></div>`;
 }
 
@@ -89,12 +89,12 @@ function wire(main: HTMLElement, again: () => void) {
     if (f) add(f.link, f.name);
   });
   main.querySelector<HTMLButtonElement>("#syncPaste")?.addEventListener("click", async () => {
-    const text = await askText({ title: "Paste a link or path", text: "A Google Drive or Dropbox folder's link (Share → Copy link), or a folder's path on this computer or a network drive.", placeholder: "https://drive.google.com/drive/folders/…  or  C:\\…", ok: "Add", required: true });
+    const text = await askText({ title: "Paste a link or path", text: "An Archmarshal folder's link (Copy link for apps), a Google Drive or Dropbox folder's link (Share → Copy link), or a folder's path on this computer or a network drive.", placeholder: "https://drive.google.com/drive/folders/…  or  C:\\…", ok: "Add", required: true });
     if (!text) return;
     const c = classifyLink(text);
     if (c.kind === "cloud") return void tell({ title: `${c.name} links can't be opened here yet`, text: `If the ${c.name} app keeps the folder on this computer, add it from there: Add a folder → This computer.` });
-    if (c.kind === "unknown") return void toast("That isn't a Google Drive link or a folder's path.");
-    add(text);
+    if (c.kind === "unknown") return void toast("That isn't an Archmarshal, Google Drive or Dropbox link, or a folder's path.");
+    add(c.kind === "archmarshal" ? c.url : text);
   });
   for (const row of $$<HTMLElement>(".sync-folder-row", main)) {
     const id = row.dataset.id!, f = syncStatus?.folders.find((x) => x.id === id);

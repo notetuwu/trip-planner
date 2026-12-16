@@ -11,6 +11,7 @@ import { routeBatch } from "./geo/routing";
 import { cellStatus, clearLines, linesFor, linesLocation, linesOnDisk, linesProgress, prefetchLines, cancelLines, localLine, routeStops, routesStops, setLinesDir } from "./geo/transit-lines";
 import { localThumb } from "./geo/local-photos";
 import { dropboxPhotoFolder } from "./geo/dropbox-photos";
+import { archmarshalUpload } from "./geo/archmarshal-photos";
 import { deletePhoto, driveThumb, folderPhotos, photoFile } from "./geo/photos";
 import { placePictures } from "./geo/wiki-photos";
 import { pickFolder } from "./util/pick-folder";
@@ -158,6 +159,12 @@ async function handle(req: Req, res: Res): Promise<boolean> {
       const body = await readJson(req);
       try { sendJson(res, 200, { link: await dropboxPhotoFolder(String(body?.link || "")) }); }
       catch (e) { sendJson(res, 400, { error: errMsg(e) }); }
+    }
+    // A photo or video put into an Archmarshal folder whose link allows uploads: "?folder=<link>&name=<file name>", the
+    // file as the body (with its Content-Length). Answers { name } as it was saved.
+    else if (method === "POST" && path === "/api/photos/upload") {
+      try { sendJson(res, 200, await archmarshalUpload(url.searchParams.get("folder") || "", url.searchParams.get("name") || "", req)); }
+      catch (e) { if (!res.headersSent) sendJson(res, (e as { status?: number }).status || 400, { error: errMsg(e) }); else res.destroy(); }
     }
     // Deletes a photo's file, or removes it from its folder: { folder, id, how } (how: what was agreed to).
     else if (method === "POST" && path === "/api/photos/delete") {
