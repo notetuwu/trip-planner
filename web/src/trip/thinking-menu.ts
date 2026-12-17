@@ -5,6 +5,7 @@
 // set how much those think.
 import { api } from "../core/dom";
 import { icon } from "../core/icons";
+import { portal } from "../core/portal";
 import { lastModels } from "../generate/models";
 
 export type Thinking = "off" | "low" | "medium" | "high";
@@ -20,7 +21,8 @@ const ON = { label: "On", short: "On", tip: "Thinks before it answers. More care
 
 /** What a model can be told about thinking: "levels" (one served by Strata), "onoff" (one from Ollama), or nothing. */
 function thinkingKind(id: string): "levels" | "onoff" | null {
-  if (!id.startsWith("local|")) return null;
+  // (Inside a portal that is the portal's setting.)
+  if (!id.startsWith("local|") || portal?.models) return null;
   if (id.startsWith("local|ollama|")) return "onoff";
   return lastModels?.local.find((m) => m.id === id)?.server === "Strata" ? "levels" : null;
 }

@@ -13,6 +13,7 @@ import { maplibreGL } from "@maplibre/maplibre-gl-leaflet";
 import * as L from "leaflet";
 import type { Map as GlMap } from "maplibre-gl";
 import { type IconName, icon } from "../core/icons";
+import { glyphsUrl, onMapDataChange, placesSource } from "./map-data";
 
 export interface MapPoi {
   name: string; lat: number; lng: number; kind: string;
@@ -134,8 +135,9 @@ const townColour = (dark: boolean) => (dark ? "#ffffff" : "#1f2328");
 
 function style(dark: boolean) {
   return {
-    version: 8, glyphs: "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf",
-    sources: { places: { type: "vector", url: "https://tiles.openfreemap.org/planet" } },
+    // (The places from the downloaded street map when that's used, else OpenFreeMap's: map-data.ts.)
+    version: 8, glyphs: glyphsUrl(),
+    sources: { places: placesSource() },
     layers: [...TIERS.map(({ id, from, minzoom, maxzoom, filter }) => (from === "place" ? {
       id: `places-${id}`, type: "symbol", source: "places", "source-layer": from, minzoom, ...(maxzoom ? { maxzoom } : {}), filter,
       layout: {
@@ -232,6 +234,20 @@ export function addPoiLayer(map: L.Map, satellite: boolean, english = false) {
   map.on("zoomstart movestart mouseout", () => { pointer = null; map.getContainer().classList.remove("on-place"); grow(null); });
   // The theme changed: the names' outlines with it.
   new MutationObserver(restyle).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  // The places' data now comes from elsewhere (Settings → Map data): drawn anew from there.
+  onMapDataChange(() => {
+    const gl = layer?.getMaplibreMap();
+    if (!gl) return;
+    // (Whose data it is, said under the map: the layer tells Leaflet only when it's first drawn, so it's swapped here.)
+    const credit = (layer as unknown as { getAttribution(): string }).getAttribution() || "";
+    gl.once("style.load", () => { addMarkers(gl); poiPaint(gl, darkUnder()); });
+    gl.once("idle", () => {
+      const now = (layer as unknown as { getAttribution(): string } | null)?.getAttribution() || "";
+      host?.attributionControl?.removeAttribution(credit);
+      if (now) host?.attributionControl?.addAttribution(now);
+    });
+    gl.setStyle(style(darkUnder()) as never, { diff: false });
+  });
 }
 
 /** The names' outlines and the towns' names, for a dark or a light map under them, on a map that draws the markers. */

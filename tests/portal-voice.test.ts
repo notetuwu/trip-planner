@@ -195,7 +195,7 @@ describe("models by voice", () => {
     await call("settings", { model: "gemini 2.5 flash" });
     expect(front()!.model).toBe("api|gemini|gemini-2.5-flash");
     const r = await call("settings", { model: "qwen3:8b" });
-    expect(front()!.model).toBe("local|ollama|http://127.0.0.1:11434|qwen3:8b");
+    expect(front()!.model).toBe("local|ollama|http://127.0.0.1:9|qwen3:8b");
     expect(r.text).toMatch(/qwen3:8b is a local model that isn't running: planning with it starts Ollama/);
   });
 });

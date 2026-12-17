@@ -32,6 +32,7 @@ import { SEARXNG_LOCAL } from "./searxng-local";
 import { renderSync } from "./sync-tab";
 import { renderAccounts } from "./accounts-tab";
 import { renderPhotos, photosHtml } from "./photos-tab";
+import { leaveMaps, renderMaps } from "./maps-tab";
 import { loadSyncStatus } from "../saves/sync-client";
 import { askConfirm } from "../core/ask";
 import { tasteCardHtml, wireTasteCard } from "./taste-card";
@@ -40,7 +41,7 @@ import { markNewSince, setRollback, updateLog } from "./update-log";
 
 interface Tune { language: string; detail: string; places: string; lookups: number; fixRounds: number; thinking: string; temperature: number; keepAlive: string; pages: string; search: string; localPlan: string; planner: string; researchModel: string }
 export type ServiceKey = "brave" | "geoapify" | "google";
-interface Settings { window: "app" | "browser"; numCtx: number; checkUpdates: boolean; serviceKeys?: Record<ServiceKey, KeyStatus>; braveKeySet: boolean; geoapifyKeySet: boolean; googleKeySet: boolean; searxngUrl: string; /** Open inside a portal that has SearXNG set up: research searches through that one. */ portalSearxng?: { name: string; url: string } | null; lan: boolean; /** Which local model programs start by themselves, and the model Strata ran last ("family/size"). */ autoStart: { ollama: boolean; strata: boolean }; strataModel: string; packaged: boolean; appWindow: boolean; dataDir: string; version: string; tune: Tune; app?: AppPrefs }
+interface Settings { window: "app" | "browser"; numCtx: number; checkUpdates: boolean; serviceKeys?: Record<ServiceKey, KeyStatus>; braveKeySet: boolean; geoapifyKeySet: boolean; googleKeySet: boolean; searxngUrl: string; /** Open inside a portal that has SearXNG set up: research searches through that one. */ portalSearxng?: { name: string; url: string } | null; lan: boolean; /** Which local model programs start by themselves, and the model Strata ran last ("family/size"). */ autoStart: { ollama: boolean; strata: boolean }; strataModel: string; strataCtx: number; packaged: boolean; appWindow: boolean; dataDir: string; version: string; tune: Tune; app?: AppPrefs }
 interface Pull { name: string; status: string; total: number; completed: number; error?: string; done: boolean; started: number }
 interface OllamaModel { name: string; size: number; params: string; quant: string; loaded: boolean }
 interface OllamaInfo { installed: boolean; running: boolean; version: string; gpu: GpuInfo | null; models: OllamaModel[]; pulls: Pull[] }
@@ -49,6 +50,8 @@ interface StrataModel { family: string; familyTitle: string; model: string; id: 
 interface StrataJob { family: string; model: string; phase: "running" | "paused" | "done" | "error"; line: string; pct: number | null; /** The file downloading now, its bytes here and in all, and bytes a second. */ file: string; done: number; total: number; rate: number; /** Which of the model's files this is, the bytes of all of them here, and the whole download (0: not known). */ nth?: number; allDone?: number; allTotal?: number; log: string[]; error: string }
 interface StrataInfo {
   installed: boolean; version: string; running: boolean; serving: string[]; url: string; managed: boolean; gpu: GpuInfo | null; last: string;
+  /** The context the running model was started with (0: none running), and the one the settings ask for. */
+  context: number; wanted: number;
   models: { id: string; problem: string; family: string; model: string }[];
   /** Strata's catalog, sized up for this computer; catalogWhole false: it couldn't be read, only Qwen4's builds are here. */
   catalog: StrataModel[]; catalogWhole: boolean;
@@ -62,10 +65,10 @@ interface Rec { model: string; tag: string; sizeGb: number; context: string; cap
 
 interface UpdateState { info: (UpdateInfo & { checkedAt: number }) | null; error: string; waitUntil: number; auto: boolean; available: boolean; mode?: UpdateInfo["mode"] }
 
-type Tab = "general" | "map" | "phone" | "planning" | "ai" | "models" | "search" | "sync" | "photos" | "accounts" | "updates" | "credits";
+type Tab = "general" | "map" | "mapdata" | "phone" | "planning" | "ai" | "models" | "search" | "sync" | "photos" | "accounts" | "updates" | "credits";
 /** The tabs in groups; each group's name shows above its tabs in the side bar. */
 const GROUPS: [string, [Tab, Parameters<typeof icon>[0], string][]][] = [
-  ["App", [["general", "settings", "General"], ["map", "map", "Map"], ["phone", "phone", "Phone"]]],
+  ["App", [["general", "settings", "General"], ["map", "map", "Map"], ["mapdata", "drive", "Map data"], ["phone", "phone", "Phone"]]],
   ["Planning", [["planning", "sliders", "Plan style"], ["ai", "sparkles", "AI models"], ["models", "cpu", "Local models"], ["search", "search", "Search & places"]]],
   ["Your files", [["sync", "cloud", "Sync"], ["photos", "images", "Photos"], ["accounts", "key", "Accounts"]]],
   ["About", [["updates", "refresh", "Updates"], ["credits", "heart", "Credits"]]],
@@ -74,7 +77,7 @@ const TABS = GROUPS.flatMap(([, tabs]) => tabs);
 const tabName = (t: Tab) => TABS.find((x) => x[0] === t)![2];
 /** Inside a portal (core/portal.ts) the models and API keys are the portal's: AI models isn't offered here, and what
  *  would open it opens the portal's settings instead. */
-const offered = (t: Tab) => !(portal?.models && t === "ai");
+const offered = (t: Tab) => !(portal?.models && (t === "ai" || t === "models"));
 /** Tabs with keys on them: the search finds them for "key", "api" and "token". */
 const KEY_TABS: Tab[] = ["ai", "search", "photos"];
 /** AI models: the provider whose page is open ("" = the list of them). */
@@ -290,6 +293,7 @@ function render() {
   else if (loadError && tab === "updates") $("#setMain").replaceChildren(updateLog());
   else if (loadError) $("#setMain").innerHTML = `<p class="hint">${esc(loadError)}</p>`;
   else if (tab === "map") renderMap();
+  else if (tab === "mapdata") { const main = mainOf("mapdata"); if (main) renderMaps(main); }
   else if (tab === "planning") renderPlanning();
   else if (tab === "ai") renderAi();
   else if (tab === "search") renderSearch();
@@ -335,6 +339,7 @@ function loadAccountTab() {
 
 function showTab(t: Tab) {
   if (!offered(t)) { dialog().close(); openPortalSettings(); return; }
+  if (t !== "mapdata") leaveMaps();
   tab = t; find = ""; aiOpen = ""; localOpen = "";
   render();
   $("#setMain").scrollTop = 0;
@@ -372,6 +377,8 @@ const LIVE_HITS: Hit[] = [
   { tab: "updates", title: "Update log", hint: "What changed in every version: the release notes, changelog and version history." },
   { tab: "updates", title: "Check now", hint: "Look for a new version of Trip Planner." },
   { tab: "updates", title: "Check automatically", hint: "Look for updates every hour while the app runs." },
+  { tab: "mapdata", title: "Map data", hint: "The map of the whole planet on a drive of this computer: street map, height map and search, used instead of the public servers." },
+  { tab: "mapdata", title: "Search on this computer", hint: "Photon, set up in one click: Java, then Photon, run on this computer only." },
   { tab: "credits", title: "Credits", hint: "The maps, data and open-source software the planner uses." },
 ];
 
@@ -961,6 +968,8 @@ function strataHtml() {
   // The one running: the model last started from here, or the one whose name the server gives.
   const named = (id: string) => st.serving.some((n) => n.toLowerCase() === id.toLowerCase());
   const isOn = (m: { id: string; family: string; model: string }) => st.running && (named(m.id) || (!st.models.some((x) => named(x.id)) && st.last.toLowerCase() === `${m.family}/${m.model}`.toLowerCase()));
+  /** The installed model that is running now (for restarting it with another context). */
+  const running = st.models.find(isOn);
   const stopBtn = `<button type="button" class="icon-btn" data-strata-stop title="Stop it (frees the graphics memory)" ${st.managed ? "" : "disabled"}>${icon("stop")}</button>`;
   const status = st.running ? `<span class="dot ok"></span> Strata is running ${esc(st.serving[0] || "a model")}`
     : working ? `<span class="dot warn"></span> Strata is starting ${esc(job!.model)}`
@@ -1026,7 +1035,11 @@ function strataHtml() {
         ${!st.installed && i.canRun && i.phase !== "running" ? `<button type="button" class="btn solid" id="strataInstall">${icon("download")} Install Strata</button>` : ""}</div>
       ${installRows}
       ${st.installed ? `<div class="set-row"><div><label class="inline-check"><input type="checkbox" id="autoStrata" ${settings?.autoStart.strata ? "checked" : ""}> <b>Start its last model with the planner</b></label>
-        <div class="hint">${settings?.strataModel ? `When the planner starts and Strata runs nothing, it starts ${esc(settings.strataModel.split("/")[1])}. ` : "Once you've run a model here, the planner starts it again when it starts. "}Off: a model only runs when you press Run.</div></div></div>` : ""}
+        <div class="hint">${settings?.strataModel ? `When the planner starts and Strata runs nothing, it starts ${esc(settings.strataModel.split("/")[1])}. ` : "Once you've run a model here, the planner starts it again when it starts. "}Off: a model only runs when you press Run.</div></div></div>
+      <div class="set-row"><div><b>Context size</b><div class="hint">How much the model can read and write at once: the trip, your wishes, what it looked up and its answer together. Bigger takes more memory, and a long plan is slower to read in. Used when a model is next started.</div></div>
+        <div class="segs">${[32768, 65536, 131072, 262144].map((n) => `<button type="button" class="seg${(settings?.strataCtx || 131072) === n ? " on" : ""}" data-strata-ctx="${n}">${n / 1024}k</button>`).join("")}</div></div>
+      ${st.running && st.managed && st.context > 0 && st.context !== st.wanted && !working && running ? `<div class="set-row"><div class="hint">The running model still has a context of ${st.context / 1024}k; the setting is ${st.wanted / 1024}k.</div>
+        <button type="button" class="btn" data-strata-run="${esc(`${running.family}/${running.model}`)}" title="Stops the model and starts it again with the context that's set (about 20 seconds)">${icon("refresh")} Restart it with ${st.wanted / 1024}k</button></div>` : ""}` : ""}
       ${job?.phase === "error" && job.error !== "Cancelled" ? `<div class="set-row"><div class="pull err">${icon("warn")} ${esc(job.model)} didn't start: ${esc(job.error)}</div></div>` : ""}
       ${strataNote ? `<div class="set-row"><div class="pull err">${icon("warn")} ${esc(strataNote)}</div></div>` : ""}
       ${st.installed ? mine : ""}
@@ -1068,6 +1081,7 @@ function wireStrata() {
   };
   auto("#autoOllama", "ollama");
   auto("#autoStrata", "strata");
+  $$<HTMLButtonElement>("#setMain [data-strata-ctx]").forEach((b) => { b.onclick = async () => { settings = await api<Settings>("/api/settings", { method: "POST", body: JSON.stringify({ strataCtx: Number(b.dataset.strataCtx) }) }); toast("Saved: used when a model is next started"); await loadStrata(); }; });
   $$<HTMLButtonElement>("#setMain [data-strata-family]").forEach((b) => { b.onclick = () => { const f = b.dataset.strataFamily!; if (strataOpen.has(f)) strataOpen.delete(f); else strataOpen.add(f); renderModels(); }; });
   const filter = document.querySelector<HTMLInputElement>("#strataFilter");
   if (filter) {

@@ -14,14 +14,19 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { STRATA_URL } from "../ai/local-models";
+import { loadedLocal } from "../ai/local-ready";
 import { gpuInfo } from "../ai/ollama-start";
 import { errMsg } from "../config";
 import { readSettings, writeSettings } from "../settings";
 import { type Req, type Res, readJson, sendJson } from "../util/http";
 
 const strataUrl = () => STRATA_URL;
-/** The context a model is started with, in tokens: the one set under Settings → Local models, 32k when that is Automatic. */
-const strataContext = () => readSettings().numCtx || 32768;
+/** The context a model is started with, in tokens: the one chosen in the settings (128k unless changed). Measured on
+ *  an RTX 4090 with Qwen4 Balanced and one request at a time: 128k costs about 90 of the model's 10,240 parts their
+ *  place on the card (they go to RAM) and about 3 GB more RAM than 32k, with no loss of speed on a short answer. */
+const strataContext = () => readSettings().strataCtx;
+/** The context the model being served was started with (0: nothing is served, or the server doesn't say). */
+const servedContext = () => fetch(`${strataUrl()}/health`, { signal: AbortSignal.timeout(800) }).then((r) => r.json()).then((d: any) => Number(d?.max_context) || 0, () => 0);
 /** Only a Strata at a local address is started or stopped from here: another address may be another machine. */
 const localPort = () => { const m = strataUrl().match(/^http:\/\/(?:127\.0\.0\.1|localhost):(\d+)$/); return m ? Number(m[1]) : 0; };
 
@@ -209,10 +214,10 @@ function downloadNow(dir: string): { file: string; done: number; total: number; 
   return { file: now.file, done: now.done, total: now.total, before, nth };
 }
 const WORD = /^[\w.\-]{1,60}$/;
-/** A model is started with a context of the size the app uses and one request at a time. Left to itself Strata
- *  takes its biggest context (131k tokens for Qwen4) and two requests at once, and the memory that needs no longer
- *  fits a 24 GB card beside the model: measured on an RTX 4090 with Qwen4 Balanced, 4 GB then spilled into shared
- *  system memory and answers came at 0.1 tokens a second; with 32k and one request, at 97. */
+/** A model is started with a set context and one request at a time. Left to itself Strata takes two requests at once,
+ *  and the memory two conversations of 131k tokens need no longer fits a 24 GB card beside the model: measured on an
+ *  RTX 4090 with Qwen4 Balanced, 4 GB then spilled into shared system memory and answers came at 0.1 tokens a second.
+ *  With one request it fits: 97 tokens a second at 32k and at 131k alike. */
 const launchArgs = (family: string, model: string) => ["launch", ...(family ? ["--family", family] : []), "--model", model,
   "--context", String(strataContext()), "--parallel", "1", ...(localPort() && localPort() !== 8080 ? ["--port", String(localPort())] : [])];
 
@@ -298,10 +303,18 @@ function launch(family: string, model: string, restart: boolean) {
   });
 }
 
+/** Stops the model Strata serves, and waits until it's out of memory. */
+export async function stopStrata(): Promise<void> {
+  if (!localPort() || !strataBin()) throw new Error("Strata has a model loaded and can't be stopped from here. Stop it first: two models at once don't fit the graphics card.");
+  const r = await strata(["launch", "--stop"], 200_000);
+  if (r.code !== 0 || await up()) throw new Error((r.err || r.out).trim().slice(-300) || "Strata couldn't stop its model, so no other was loaded.");
+}
+
 /** Starts the model last run here, if Strata is installed and serves nothing. For the start of the planner. */
 export async function ensureStrata() {
   const [family, model] = readSettings().strataModel.split("/");
   if (!model || !localPort() || !strataBin() || live.job?.phase === "running" || await up()) return;
+  if ((await loadedLocal()).length) return; // Ollama has a model loaded: never a second one beside it
   console.log(`Strata is installed but serves nothing; starting ${model}.`);
   launch(family, model, false);
 }
@@ -343,10 +356,12 @@ export async function handleStrata(req: Req, res: Res, p: string) {
   const send = (status: number, b: unknown) => sendJson(res, status, b);
   if (method === "GET" && p === "/api/strata") {
     const installed = !!strataBin(), isUp = await up();
-    const [ver, models, names, gpu, cat] = await Promise.all([installed ? strataVersion() : "", installedModels(), isUp ? serving() : [], gpuInfo(), installed ? catalog() : { models: [] as CatalogModel[], whole: false }]);
+    const [ver, models, names, gpu, cat, context] = await Promise.all([installed ? strataVersion() : "", installedModels(), isUp ? serving() : [], gpuInfo(), installed ? catalog() : { models: [] as CatalogModel[], whole: false }, isUp ? servedContext() : 0]);
     const have = new Set(models.map((m) => m.id.toLowerCase())), job = live.job;
     return send(200, {
       installed, version: ver, running: isUp, serving: names, url: strataUrl(), managed: !!localPort(), gpu,
+      // The context the running model has, and the one a model is started with (they differ after the setting changed).
+      context, wanted: strataContext(),
       models: await Promise.all(models.map(async (m) => ({ ...m, ...(await specOf(m.id)) }))),
       // Strata's catalog for this computer; `whole` false: it couldn't be read, and only the Qwen4 builds are listed.
       catalog: cat.models.map((m) => ({ ...m, installed: m.installed || have.has(m.id.toLowerCase()) })), catalogWhole: cat.whole,

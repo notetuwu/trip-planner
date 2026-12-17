@@ -332,6 +332,8 @@ export interface KeyStatus {
 /** GET /api/models */
 export interface ModelsResponse {
   claude: boolean;
+  /** Inside a portal: Claude's models as the portal lists them, [id, name]. */
+  claudeModels?: [string, string][];
   local: LocalModel[];
   cloud: CloudModel[];
   keys: Record<CloudProvider, KeyStatus>;

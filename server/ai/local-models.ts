@@ -1,7 +1,7 @@
 // Local model servers (Ollama, LM Studio, llama.cpp, Jan, vLLM…), detected by probing their default ports.
 // More can be added with LOCAL_LLM_URLS (comma-separated base URLs).
 import type { LocalModel } from "../../shared/types";
-import { portal } from "../portal";
+import { portal, portalModels } from "../portal";
 import { getJson } from "../util/http";
 
 export const OLLAMA_URL = process.env.OLLAMA_URL || "http://127.0.0.1:11434";
@@ -31,6 +31,10 @@ export function parseModelId(id: string) {
 }
 
 export async function detectLocalModels(): Promise<LocalModel[]> {
+  // A portal that lists its models itself: the ones it has on this computer and the network, also those it starts when
+  // they're asked.
+  const theirs = await portalModels();
+  if (theirs) return theirs.models.filter((m) => m.url && m.kind).map((m) => ({ id: `local|${m.kind === "ollama" ? "ollama" : "openai"}|${m.url}|${m.name}`, name: m.name, server: m.provider }));
   const found: LocalModel[] = [];
   // Inside a portal: the servers it found or was given, instead of the planner's own list (see portal.ts).
   const shared = portal()?.models ? portal() : null, ollama = shared?.ollamaUrl || OLLAMA_URL, servers = shared ? shared.localServers : OPENAI_COMPAT;

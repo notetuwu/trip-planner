@@ -7,8 +7,10 @@ import "maplibre-gl/dist/maplibre-gl.css";
 import { maplibreGL } from "@maplibre/maplibre-gl-leaflet";
 import type * as L from "leaflet";
 import type { Map as GlMap } from "maplibre-gl";
+import { placesSource } from "./map-data";
 
-export const BORDER_SOURCE = { type: "vector", url: "https://tiles.openfreemap.org/planet" };
+/** Where the borders come from: the downloaded street map when that's used, else OpenFreeMap (map-data.ts). */
+export const borderSource = () => placesSource();
 export const BORDER_LAYERS = ["borders-edge", "borders", "borders-disputed"];
 
 const country = ["<=", ["get", "admin_level"], 2], onLand = ["!=", ["get", "maritime"], 1], disputed = ["==", ["get", "disputed"], 1];
@@ -38,7 +40,7 @@ export function bordersLayer(map: L.Map, credit: (by: string) => void): L.Layer 
   if (!map.getPane("borders")) { const pane = map.createPane("borders"); pane.style.zIndex = "250"; pane.style.pointerEvents = "none"; }
   // (Its credit is put on the map by the satellite map, for as long as the borders are wanted: not by this layer.)
   const layer = maplibreGL({
-    style: { version: 8, sources: { borders: BORDER_SOURCE }, layers: borderLayers("borders") },
+    style: { version: 8, sources: { borders: borderSource() }, layers: borderLayers("borders") },
     pane: "borders", interactive: false, fadeDuration: 0, attributionControl: false,
   } as never) as unknown as L.Layer & { getMaplibreMap(): GlMap };
   layer.on("add", () => {

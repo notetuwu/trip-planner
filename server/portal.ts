@@ -14,6 +14,8 @@ export interface PortalAi {
   /** Ollama's address, and the other local servers the portal found or was given: [name, base URL without /v1]. */
   ollamaUrl: string;
   localServers: [string, string][];
+  /** How much its local models think ("": it didn't say). */
+  thinking: "" | "off" | "low" | "high";
   /** The Gmail accounts connected in the portal: the trip chat's booking emails come from these, read with a token the
    *  portal hands out for a while (`gmailToken`), never with a sign-in kept here. */
   gmail: { email: string; expired?: boolean }[];
@@ -62,6 +64,7 @@ async function load(url: string, token: string): Promise<PortalAi | null> {
       cloud: d?.grants?.cloud === true && /^[^\s@]+@[^\s@]+$/.test(text(d?.cloud?.email)) ? { email: text(d.cloud.email) } : null,
       searxngUrl: LOCAL.test(text(d?.searxng?.url)) ? text(d.searxng.url) : "",
       ollamaUrl: LOCAL.test(text(d?.ollamaUrl)) || /^https?:\/\/[^\s]+$/.test(text(d?.ollamaUrl)) ? text(d.ollamaUrl).replace(/\/+$/, "") : "",
+      thinking: ({ off: "off", low: "low", high: "high", most: "high" } as const)[text(d?.strataThinking) as "off" | "low" | "high" | "most"] || "",
       localServers: (Array.isArray(d?.localServers) ? d.localServers : [])
         .filter((s: any) => Array.isArray(s) && /^https?:\/\/[^\s]+$/.test(text(s[1]))).slice(0, 30)
         .map((s: any): [string, string] => [text(s[0], 40) || new URL(text(s[1])).host, text(s[1]).replace(/\/+$/, "")]),
@@ -75,6 +78,26 @@ async function load(url: string, token: string): Promise<PortalAi | null> {
     return ai;
   } catch { return null; }
 }
+
+/** A model as the portal lists it for its apps: `kind` and `url` when its server can be asked directly. */
+export interface PortalModel { id: string; name: string; provider: string; providerId: string; loaded?: boolean; kind?: string; url?: string }
+const modelCache = new Map<string, { at: number; it: Promise<{ models: PortalModel[]; current: string } | null> }>();
+/** Every model the portal offers, when the request came through one that shares its models; null otherwise, and for a
+ *  portal too old to list them (its servers are looked at then, see ai/local-models.ts). */
+export function portalModels() {
+  const p = portal();
+  if (!p?.models) return Promise.resolve(null);
+  const key = `${p.url}|${p.token}`, hit = modelCache.get(key);
+  if (hit && Date.now() - hit.at < 5000) return hit.it;
+  const it = fetch(`${p.url}/api/share/models`, { headers: { Authorization: `Bearer ${p.token}` }, signal: AbortSignal.timeout(15000) })
+    .then(async (r) => { const d: any = r.ok ? await r.json() : null; return d && Array.isArray(d.models) ? { models: d.models as PortalModel[], current: text(d.current) } : null; })
+    .catch(() => null);
+  if (modelCache.size > 20) modelCache.clear();
+  modelCache.set(key, { at: Date.now(), it });
+  return it;
+}
+/** Claude's models through Claude Code as the portal lists them, [id, name]; null outside one. */
+export const portalClaude = async () => (await portalModels())?.models.filter((m) => m.providerId === "claude-code").map((m): [string, string] => [m.id.slice("claude-code::".length), m.name]) || null;
 
 let seen = false, lastLender: PortalAi | null = null, lastCloud: PortalAi | null = null;
 /** A portal has asked this planner for something since it started. Its Google sign-ins are usually made with the same

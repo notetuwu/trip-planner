@@ -12,7 +12,7 @@ import { cloudModels } from "./ai/cloud-models";
 import { findClaude } from "./ai/claude-bin";
 import { OLLAMA_URL, detectLocalModels } from "./ai/local-models";
 import { locateTown } from "./geo/geocode";
-import { portal } from "./portal";
+import { portal, portalClaude } from "./portal";
 import type { Run, Tool } from "./portal-app";
 import { dayLabel, daysOf, matchPlaces, recalled, remember, whichDay } from "./portal-days";
 import { waitForRoute } from "./geo/routing";
@@ -87,7 +87,7 @@ function ollamaOnDisk(): string[] {
  *  or Strata: a local server is only asked for its list when it already answers. */
 export async function modelList(): Promise<{ models: ModelChoice[]; notes: string[] }> {
   const models: ModelChoice[] = [], notes: string[] = [];
-  if (findClaude()) for (const [id, name] of CLAUDE) models.push({ id, name, group: "Claude through Claude Code", local: false, running: true });
+  if (findClaude()) for (const [id, name] of (await portalClaude()) || CLAUDE) models.push({ id, name, group: "Claude through Claude Code", local: false, running: true });
   const cloud = await cloudModels().catch(() => ({ models: [], errors: {} }));
   for (const m of cloud.models) models.push({ id: m.id, name: m.name, group: { gemini: "Google Gemini", anthropic: "Anthropic API", openai: "OpenAI API", openrouter: "OpenRouter" }[m.provider] || m.provider, local: false, running: true });
   const running = await detectLocalModels().catch(() => []);

@@ -28,6 +28,9 @@ export function localOutput(onEvent: OnEvent) {
   };
 
   const tick = () => meter(++out.tokens);
+  /** The count so far, when it's known as a number and not piece by piece (a server that holds its answer back and
+   *  says how far it is: Strata, local-strata.ts). Only ever counts up. */
+  const seen = (tokens: number) => { if (tokens > out.tokens) meter(out.tokens = tokens); };
   /** Exact totals from the server (Ollama reports them at the end). */
   const setExact = (tokens: number, perSec?: number) => { out.tokens = tokens; out.perSec = perSec; meter(tokens, { force: true, perSec }); };
 
@@ -35,7 +38,7 @@ export function localOutput(onEvent: OnEvent) {
    *  written and kept (asked only for the rest), so the progress counts on from there instead of from day 1. */
   const restart = (keep = 0) => { out.content = ""; raw = ""; inlineThought = 0; days = 0; kept = keep; lastNotes = ""; onEvent({ type: "progress", days: keep }); };
 
-  return { out, onThinking, onContent, tick, setExact, restart };
+  return { out, onThinking, onContent, tick, seen, setExact, restart };
 }
 
 export type LocalOutput = ReturnType<typeof localOutput>;

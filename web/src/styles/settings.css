@@ -1618,3 +1618,15 @@ button.edit-chip:hover { color: var(--text); }
 .taste-warn b { display: block; font-size: 15px; color: #d64545; margin-bottom: 4px; }
 .taste-warn span { font-size: 13px; line-height: 1.5; }
 .taste-card #tasteModel { max-width: 260px; }
+/* Settings → Map data (settings/maps-tab.ts): buttons side by side at a row's end, a warning line, a download's bar as
+   wide as a model's, and the box that finds an area to save. */
+.maps-acts { display: inline-flex; align-items: center; gap: 6px; flex: none; flex-wrap: wrap; justify-content: flex-end; }
+.maps-warn, .maps-error { color: var(--warn); display: flex; gap: 6px; align-items: baseline; }
+.maps-pull { flex: 0 1 300px; min-width: 220px; }
+.maps-piece > div:first-child, .maps-photon > div:first-child { flex: 1; }
+.maps-photon { padding-left: 14px; border-left: 2px solid var(--line); }
+.maps-area { padding: 8px 0 4px; border-bottom: 1px solid var(--line); }
+.maps-find { display: flex; gap: 8px; align-items: center; }
+.maps-find input { flex: 1; min-width: 0; }
+.maps-managed b .i { color: var(--muted); }
+.set-row .hint code.set-path { display: inline; font-size: 11.5px; word-break: break-all; }

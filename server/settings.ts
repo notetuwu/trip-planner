@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { ROOT } from "./config";
+import { portal } from "./portal";
 
 export type WindowMode = "app" | "browser";
 export interface GoogleUse { sync: boolean; photos: boolean; quotas: boolean; project: string }
@@ -48,6 +49,8 @@ export interface Settings {
   autoStart: { ollama: boolean; strata: boolean };
   /** The model Strata ran last, as "family/size" ("" = none yet). */
   strataModel: string;
+  /** The context a Strata model is started with, in tokens (Settings → Local models → Strata). */
+  strataCtx: number;
   tune: Tune;
   app: AppPrefs;
 }
@@ -193,6 +196,8 @@ function cleanTune(t: Partial<Tune> = {}, base: Tune = TUNE_DEFAULTS): Tune {
 
 const FILE = path.join(ROOT, "settings.json");
 const CTX = [0, 16384, 32768, 65536, 131072, 196608, 262144];
+/** The contexts a Strata model can be started with; 256k is the most Qwen4 was trained on. 128k unless chosen. */
+const STRATA_CTX = [32768, 65536, 131072, 262144], STRATA_CTX_DEFAULT = 131072;
 const isStrataModel = (v: unknown): v is string => typeof v === "string" && /^[\w.\-]{0,60}\/[\w.\-]{1,60}$/.test(v);
 const isVersion = (v: unknown): v is string => typeof v === "string" && /^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(v);
 export const newToken = () => crypto.randomBytes(18).toString("base64url");
@@ -217,13 +222,18 @@ export function readSettings(): Settings {
     // (Ollama was always started when it wasn't running, so that stays on until it's switched off.)
     autoStart: { ollama: saved.autoStart?.ollama !== false, strata: saved.autoStart?.strata === true },
     strataModel: isStrataModel(saved.strataModel) ? saved.strataModel : "",
+    strataCtx: STRATA_CTX.includes(Number(saved.strataCtx)) ? Number(saved.strataCtx) : STRATA_CTX_DEFAULT,
     tune: cleanTune(saved.tune),
     app: cleanApp(saved.app),
   };
 }
 
 /** The planning options in effect. */
-export const tune = () => readSettings().tune;
+export function tune(): Tune {
+  const t = readSettings().tune, p = portal();
+  // (Inside a portal, how much a local model thinks is the portal's setting.)
+  return p?.models && p.thinking ? { ...t, thinking: p.thinking } : t;
+}
 
 export function writeSettings(next: Partial<Omit<Settings, "tune" | "app" | "autoStart">> & { autoStart?: Partial<Settings["autoStart"]>; tune?: Partial<Tune>; app?: Partial<AppPrefs> }) {
   const now = readSettings();
@@ -244,6 +254,7 @@ export function writeSettings(next: Partial<Omit<Settings, "tune" | "app" | "aut
     linesDir: typeof next.linesDir === "string" ? next.linesDir : now.linesDir,
     autoStart: { ollama: typeof next.autoStart?.ollama === "boolean" ? next.autoStart.ollama : now.autoStart.ollama, strata: typeof next.autoStart?.strata === "boolean" ? next.autoStart.strata : now.autoStart.strata },
     strataModel: isStrataModel(next.strataModel) ? next.strataModel : now.strataModel,
+    strataCtx: STRATA_CTX.includes(Number(next.strataCtx)) ? Number(next.strataCtx) : now.strataCtx,
     tune: next.tune ? cleanTune(next.tune, now.tune) : now.tune,
     app: next.app ? cleanApp({ ...now.app, ...next.app, newTrip: { ...now.app.newTrip, ...(next.app.newTrip || {}) } }, now.app) : now.app,
   };

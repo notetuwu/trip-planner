@@ -15,6 +15,8 @@ import { initLinesGrid } from "./lines-grid";
 import { initPhotos } from "./photos";
 import { openPhotosView } from "../itinerary/photos-view";
 import { closeMapSearch } from "./search";
+import { loadMapData, localStreets, onMapDataChange } from "./map-data";
+import { initMapDataCard } from "./map-data-card";
 
 export let map: L.Map | null = null;
 export const layers = {
@@ -69,24 +71,29 @@ function chooseKind(kind: MapKind) {
 async function setBase(kind: MapKind = wanted) {
   if (!map) return;
   wanted = kind;
-  const blank = blankOn(), english = englishOn();
+  // (Whether the downloaded street map is used: asked once, before the first map is drawn.)
+  await loadMapData();
+  const blank = blankOn(), english = englishOn(), local = localStreets();
   // (The satellite pictures take their names off and put them on themselves: not loaded anew for that.)
-  const want = kind === "satellite" ? `satellite/${prefs.app.satPhotos}` : `flat/${blank}/${english}`;
+  const want = kind === "satellite" ? `satellite/${prefs.app.satPhotos}` : `flat/${blank}/${english}/${local}`;
   // (Shown already, or on its way.)
   if (want === shown || want === asked) { pois?.showPois(kind === "satellite", english); return; }
   asked = want;
-  const still = () => wanted === kind && blankOn() === blank && englishOn() === english;
+  const still = () => wanted === kind && blankOn() === blank && englishOn() === english && localStreets() === local;
   /** The map drawn here can't be shown: without what needed it (Blank first, then the English names). */
   const without = (why: string) => {
     // (Blank is how the map starts: not chosen, so nothing to explain.)
     if (blank && !blankChosen()) return setBlankOn(false);
     toast(why);
+    // (The downloaded street map gave up: drawn again from the public one, with the same switches.)
+    if (local && !localStreets()) return;
     if (blank) setBlankOn(false); else if (english) setEnglishOn(false);
   };
   let next: L.Layer;
   try {
     next = kind === "satellite" ? (await import("./satellite")).satelliteLayer(map)
-    : english || blank ? (await import("./english-map")).englishLayer((why) => { if (still()) without(why); }, blank, english)
+    // (The downloaded street map: drawn here too, as OpenStreetMap's own map looks, in place of its pictures.)
+    : english || blank || (local && !(await import("./english-map")).englishUnavailable()) ? await (await import("./english-map")).englishLayer((why) => { if (still() || (local && !localStreets())) without(why); }, blank, english)
     // As deep as the map drawn here: OSM's tiles end at 19, further in they're enlarged.
     : L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
       maxNativeZoom: 19, maxZoom: 22, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
@@ -134,6 +141,10 @@ export function initMap() {
   setBase(localStorage.getItem(KIND_KEY) === "satellite" ? "satellite" : "flat");
   onBlankChange(() => setBase());
   onEnglishChange(() => setBase());
+  // Settings → Map data switched the street map on or off, or it can't be read: drawn anew from what's used now.
+  onMapDataChange(() => setBase());
+  // Map data downloading (an area of the height map, the street map…): a card on the map with its progress.
+  initMapDataCard();
   let setting = prefs.app.mapNames;
   onAppPrefs(() => { if (prefs.app.mapNames !== setting) setEnglishOn((setting = prefs.app.mapNames) === "english"); });
   // Which satellite pictures to show close up (Settings → Map): drawn anew when that changes.

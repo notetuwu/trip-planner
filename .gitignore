@@ -13,6 +13,8 @@
 /sync/
 # The settings (with a secret key) of the SearXNG the app sets up.
 /searxng/
+# Settings → Map data: where the map data is and what's downloaded (the data itself is in a folder of your choice).
+/maps.json
 *.csv
 
 # Old versions and local clutter

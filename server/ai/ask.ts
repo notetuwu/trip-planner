@@ -3,7 +3,7 @@
 // tokens written so far, for a live count while it works (where the model streams); onText gets the reply so far and
 // any thinking the model shows, so the page can show its reasoning. `signal` cancels the request.
 import { spawn } from "node:child_process";
-import { strataThinking } from "./local-strata";
+import { strataThinking, watchStrata } from "./local-strata";
 import os from "node:os";
 import Anthropic from "@anthropic-ai/sdk";
 import { getKey, PROVIDERS } from "../keys";
@@ -11,6 +11,7 @@ import { lines } from "../util/http";
 import { findClaude } from "./claude-bin";
 import { parseCloudId } from "./cloud-models";
 import { parseModelId } from "./local-models";
+import { localReady } from "./local-ready";
 import { keepAlive, readSettings, tune } from "../settings";
 import { loopGuard } from "./loop-guard";
 import { BASE } from "./responses";
@@ -103,10 +104,13 @@ async function askOnce(modelId: string, prompt: string, onProgress: OnProgress, 
   const limit = opts.timeoutMs || TIMEOUT;
   const signal = opts.signal ? AbortSignal.any([AbortSignal.timeout(limit), opts.signal]) : AbortSignal.timeout(limit);
   const schema = opts.text ? undefined : opts.schema;
-  let tokens = 0, reply = "", thinking = "";
+  let tokens = 0, counted = 0, reply = "", thinking = "";
+  /** A count from the server itself (Strata, which holds its answer back until it's whole): shown when it's ahead of
+   *  the pieces counted here. */
+  const seen = (n: number) => { if (n > tokens) onProgress(tokens = n); };
   const tick = (piece = "", thought = "") => {
     reply += piece; thinking += thought;
-    onProgress(++tokens);
+    onProgress(tokens = Math.max(tokens, ++counted));
     opts.onText?.(reply, thinking);
     onPiece(piece || thought);
   };
@@ -116,6 +120,7 @@ async function askOnce(modelId: string, prompt: string, onProgress: OnProgress, 
 
   if (modelId.startsWith("local|")) {
     const { kind, base, model } = parseModelId(modelId);
+    await localReady(base, model, signal);
     if (kind === "ollama") {
       const images = opts.images?.length ? { images: opts.images.map((i) => i.data) } : {};
       const numCtx = await askCtx(base, model, prompt, opts.images?.length || 0, !!opts.text && tune().thinking !== "off");
@@ -148,7 +153,9 @@ async function askOnce(modelId: string, prompt: string, onProgress: OnProgress, 
       }
       return text;
     }
-    return openAiChat(`${base}/v1/chat/completions`, {}, model, prompt, signal, tick, retry, opts.images, schema, opts.onFormat);
+    const stop = await watchStrata(base, seen);
+    try { return await openAiChat(`${base}/v1/chat/completions`, {}, model, prompt, signal, tick, retry, opts.images, schema, opts.onFormat); }
+    finally { stop(); }
   }
 
   if (modelId.startsWith("api|")) {

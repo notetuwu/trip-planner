@@ -3,7 +3,7 @@
 import type { CloudModel, CloudProvider, LocalModel, ModelsResponse } from "../../../shared/types";
 import { claudeLines } from "./claude-limits";
 import { $, api, esc } from "../core/dom";
-import { portal } from "../core/portal";
+import { openPortalSettings, portal } from "../core/portal";
 import { save, state } from "../core/state";
 import { openKeys } from "./keys";
 import { openSettings } from "../settings/settings";
@@ -64,6 +64,9 @@ export function copyModelMenu(pick: HTMLSelectElement, chosen?: string) {
   pick.value = chosen && opts.some((o) => o.value === chosen) ? chosen : "";
 }
 
+/** Claude's models: the portal's list inside one, else the planner's. */
+const claudeNames = (): [string, string][] => lastModels?.claudeModels || [["default", "Claude · CLI default"], ["opus", "Claude Opus"], ["sonnet", "Claude Sonnet"], ["haiku", "Claude Haiku (fast)"]];
+
 export async function refreshModels() {
   const sel = $<HTMLSelectElement>("#model");
   try { lastModels = await api<ModelsResponse>("/api/models"); } catch { lastModels = null; }
@@ -71,7 +74,7 @@ export async function refreshModels() {
   // Claude only when Claude Code is on this computer (if the server can't be asked, as before: it's offered).
   const claude = lastModels ? lastModels.claude : true;
   let html = claude ? `<optgroup label="Claude (via Claude Code, uses your plan)">
-      ${option("default", "Claude · CLI default")}${option("opus", "Claude Opus")}${option("sonnet", "Claude Sonnet")}${option("haiku", "Claude Haiku (fast)")}</optgroup>` : "";
+      ${claudeNames().map(([id, name]) => option(id, name)).join("")}</optgroup>` : "";
   for (const p of Object.keys(PROVIDER_NAME) as CloudProvider[]) {
     const ms = cloudModels.filter((m) => m.provider === p);
     if (ms.length) html += `<optgroup label="${esc(PROVIDER_NAME[p])} (your key, ${p === "gemini" ? "free tier or pay per use" : "pay per use"})">${ms.map((m) => option(m.id, m.name)).join("")}</optgroup>`;
@@ -109,7 +112,7 @@ export async function refreshModels() {
   guide.className = "link-btn"; guide.type = "button";
   // Settings → Local models installs Ollama and models (with what fits this graphics card).
   guide.textContent = localModels.length ? "Manage local models" : "Set one up";
-  guide.onclick = () => openSettings("models");
+  guide.onclick = () => (portal?.models ? openPortalSettings() : openSettings("models"));
   hint.append(guide);
   return lastModels;
 }

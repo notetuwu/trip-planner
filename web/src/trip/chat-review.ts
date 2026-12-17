@@ -10,6 +10,7 @@ import { sameName, stayLoc } from "../geo/locate";
 import { byTitleMap } from "../geo/item-loc";
 import { type Leg, dayLegs, legRoute, requestRoutes } from "../map/routes";
 import type { LatLng } from "../../../shared/types";
+import { addStreetLayer } from "../map/street-layer";
 
 export type Snapshot = Pick<AppState, "itinerary" | "stays" | "marks" | "how" | "kept" | "customPlaces" | "travelers" | "dailyBudget" | "currency" | "pace" | "fitness" | "getAround" | "placeMix" | "dayStart" | "breakfast" | "interests" | "wishes" | "notes" | "ideas" | "bookings" | "booked" | "packed" | "packingExtra" | "car" | "meta">;
 export const SNAP_KEYS: (keyof Snapshot)[] = ["itinerary", "stays", "marks", "how", "kept", "customPlaces", "travelers", "dailyBudget", "currency", "pace", "fitness", "getAround", "placeMix", "dayStart", "breakfast", "interests", "wishes", "notes", "ideas", "bookings", "booked", "packed", "packingExtra", "car", "meta"];
@@ -128,7 +129,7 @@ function drawMaps(a: Snapshot, b: Snapshot, tries = 0): boolean {
   if (!all.length) return false;
   const make = (id: string, p: ReturnType<typeof mapLines>, other: Set<string>, side: "before" | "after") => {
     const m = L.map(id, { zoomControl: false, attributionControl: true });
-    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" }).addTo(m);
+    addStreetLayer(m, { credit: "© OpenStreetMap" });
     const color = side === "before" ? "#8a8a8a" : "#2f6fed";
     for (const g of p.segs) L.polyline(g.pts as L.LatLngTuple[], { color, weight: g.stay ? 4 : 3, opacity: g.stay ? .55 : .9, ...(g.routed ? {} : { dashArray: "6 6" }) }).addTo(m);
     p.stays.forEach((at, i) => L.circleMarker(at as L.LatLngTuple, { radius: 7, color: "#fff", weight: 2, fillColor: color, fillOpacity: 1 }).bindTooltip(`Stay ${i + 1}`).addTo(m));

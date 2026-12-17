@@ -21,6 +21,7 @@ import { type PhotoSpot, burstsOf } from "../map/photo-spot";
 import { placeSearch } from "../map/place-search";
 import { isReadOnly } from "../saves/read-only";
 import { ago, avatar, canSyncNow, editLine, editOf, historyRows, isMine, shared, syncNow } from "../saves/collab";
+import { streetLayer } from "../map/street-layer";
 
 export interface PlaceTool {
   /** The tool came on screen: the map takes its size, and starts where the photos are. */
@@ -456,8 +457,8 @@ export function placeTool(box: HTMLElement): PlaceTool {
     let next: L.Layer;
     try {
       next = wanted
-        ? (await import("../map/english-map")).englishLayer((why) => { say(why, false); english.checked = false; setBase(); })
-        : L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxNativeZoom: 19, maxZoom: 22, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' });
+        ? await (await import("../map/english-map")).englishLayer((why) => { say(why, false); english.checked = false; setBase(); })
+        : await streetLayer({ maxZoom: 22 });
     } catch (e) {
       // (Back to the local names, and the reason why.)
       say((e as Error).message, false);

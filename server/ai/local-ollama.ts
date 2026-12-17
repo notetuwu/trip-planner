@@ -6,6 +6,7 @@ import { addDays } from "../config";
 import { jsonLoopGuard, loopGuard } from "./loop-guard";
 import { partialDays } from "./output";
 import { localSchema } from "./schema";
+import { localReady } from "./local-ready";
 import type { OnEvent, Trip } from "./types";
 
 interface OllamaPlan { base: string; model: string; prompt: string; trip: Trip; abort: AbortSignal; onEvent: OnEvent; output: LocalOutput }
@@ -13,6 +14,7 @@ interface OllamaPlan { base: string; model: string; prompt: string; trip: Trip; 
 const roundUp = (n: number) => Math.ceil(n / 4096) * 4096;
 
 export async function planWithOllama({ base, model, prompt, trip, abort, onEvent, output }: OllamaPlan) {
+  await localReady(base, model, abort);
   let canThink = false, modelMax = 0;
   try {
     const info: any = await (await fetch(`${base}/api/show`, { method: "POST", body: JSON.stringify({ model }) })).json();

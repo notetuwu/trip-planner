@@ -1,4 +1,5 @@
 // One turn of the research conversation with a local model, with web_search / fetch_page offered as tools.
+import { localReady } from "../ai/local-ready";
 import { keepAlive, tune } from "../settings";
 import { loopGuard } from "../ai/loop-guard";
 import { strataThinking } from "../ai/local-strata";
@@ -32,6 +33,7 @@ export interface RoundContext {
  *  Throws "LOOP" if the model gets stuck repeating itself (noThink: ask without thinking, e.g. for the final summary). */
 export async function chatRound(ctx: RoundContext, allowTools: boolean, noThink = false): Promise<{ content: string; calls: ToolCall[] }> {
   const { kind, base, model, messages, abort } = ctx;
+  if (!ctx.endpoint) await localReady(base, model, abort);
   let content = "", calls: ToolCall[] = [];
   if (kind === "ollama") {
     const stop = new AbortController(), looping = loopGuard();

@@ -4,6 +4,7 @@
 import * as L from "leaflet";
 import type { TripCard } from "../../../shared/types";
 import { hueOf } from "./trip-cards";
+import { addStreetLayer } from "../map/street-layer";
 
 let maps: L.Map[] = [];
 let watch: IntersectionObserver | null = null;
@@ -22,7 +23,9 @@ function makeMap(el: HTMLElement, c: TripCard) {
     zoomControl: false, attributionControl: false, dragging: false, scrollWheelZoom: false, doubleClickZoom: false,
     boxZoom: false, keyboard: false, touchZoom: false, zoomSnap: 0.25,
   });
-  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19 }).addTo(map);
+  // (Drawn from the downloaded street map for the first few only: each such picture takes one of the browser's few
+  // graphics contexts. The rest are OpenStreetMap's pictures.)
+  addStreetLayer(map, { credit: "", drawn: maps.length < 4 });
   const pts = [...c.route, ...c.dots];
   const bounds = L.latLngBounds(pts.map(([a, b]) => L.latLng(a, b)));
   // A one-town trip isn't shown at street level.

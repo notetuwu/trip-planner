@@ -5,6 +5,7 @@ import * as L from "leaflet";
 import { esc } from "../core/dom";
 import { geo, geoKey, geocode, onGeocoded } from "../geo/geocode";
 import type { GeoHit } from "../../../shared/types";
+import { addStreetLayer } from "../map/street-layer";
 
 interface Planned {
   start: string; end: string;
@@ -62,7 +63,7 @@ export function showRouteMap(el: HTMLElement, plan: Planned) {
   if (!map || map.getContainer() !== el) {
     map?.remove();
     map = L.map(el, { zoomControl: false, attributionControl: true, scrollWheelZoom: false }).setView([48, 10], 4);
-    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }).addTo(map);
+    addStreetLayer(map);
     layer = L.layerGroup().addTo(map);
     el.addEventListener("click", () => map?.scrollWheelZoom.enable(), { once: true });
   }

@@ -43,6 +43,7 @@ import { mailView } from "./sync/gmail";
 import { handleSync } from "./routes/sync";
 import { startSyncTimer } from "./sync/sync";
 import { handleUpdate } from "./routes/update";
+import { handleMaps, startMaps } from "./maps";
 import { checkHours } from "./trip/hours";
 import { lookupHours } from "./trip/hours-online";
 import { eurRates, fuelPrices } from "./trip/fuel";
@@ -55,7 +56,7 @@ import { forgetTaste, rate, readTaste, setProfile, writeProfile } from "./taste"
 import { streamProgress } from "./util/progress-stream";
 import { busyWhile, goodbye, openWindows, ping, touch } from "./util/activity";
 import { refuse } from "./util/guard";
-import { portal, withPortal } from "./portal";
+import { portal, portalClaude, withPortal } from "./portal";
 import { handlePortalApp } from "./portal-app";
 import { type Req, type Res, readJson, sendJson } from "./util/http";
 
@@ -70,6 +71,8 @@ export function startup() {
   setTimeout(() => { if (readSettings().autoStart.strata) void ensureStrata(); }, 2500);
   // Research goes to SearXNG on this computer: have Docker and it running by the time it's needed.
   setTimeout(startSearxngIfChosen, 4000);
+  // Settings → Map data: downloads under way go on, and search (Photon) runs again if it ran.
+  setTimeout(startMaps, 5000);
   // Trips synced with Drive folders (only when signed in): a look a little after start, then every few minutes.
   startSyncTimer();
 }
@@ -108,9 +111,15 @@ async function handle(req: Req, res: Res): Promise<boolean> {
     if (path.startsWith("/api/portal/")) { await handlePortalApp(req, res, path, url.searchParams); return true; }
     if (path === "/api/settings") { await handleSettings(req, res); return true; }
     if (path === "/api/lan" || path.startsWith("/api/lan/")) { await handleLan(req, res, path); return true; }
+    // Inside a portal its models are used, and started, stopped and installed there: nothing of it is done from here.
+    if (method !== "GET" && portal()?.models && /^\/api\/(ollama|strata)(\/|$)/.test(path)) { sendJson(res, 409, { error: `Local models are set up in ${portal()!.name} while the planner is open inside it.` }); return true; }
     if (path === "/api/ollama" || path.startsWith("/api/ollama/")) { await handleOllama(req, res, path); return true; }
     if (path === "/api/strata" || path.startsWith("/api/strata/")) { await handleStrata(req, res, path); return true; }
     if (path === "/api/searxng" || path.startsWith("/api/searxng/")) { await handleSearxng(req, res, path); return true; }
+    if (path === "/api/maps" || path.startsWith("/api/maps/")) {
+      if (await handleMaps(req, res, path, url.searchParams, async () => (await readJson(req)) || {}, (status, body) => sendJson(res, status, body))) return true;
+      sendJson(res, 404, { error: "There's no such map data route." }); return true;
+    }
     // An email attached in the chat (or kept with the trip), made ready to show: { data } (base64 of the .eml).
     if (method === "POST" && path === "/api/mail/view") {
       const data = String((await readJson(req))?.data || "");
@@ -268,8 +277,8 @@ async function handle(req: Req, res: Res): Promise<boolean> {
     }
     else if (method === "GET" && path === "/api/models") {
       const ollamaUp = await ensureOllama(true); // starts an installed Ollama that isn't running (unless Settings says not to)
-      const [local, cloud] = await Promise.all([detectLocalModels(), cloudModels()]);
-      sendJson(res, 200, { claude: !!findClaude(), local, cloud: cloud.models, errors: cloud.errors, keys: keyStatus(),
+      const [local, cloud, claudeModels] = await Promise.all([detectLocalModels(), cloudModels(), portalClaude()]);
+      sendJson(res, 200, { claude: !!findClaude(), ...(claudeModels?.length ? { claudeModels } : {}), local, cloud: cloud.models, errors: cloud.errors, keys: keyStatus(),
         ollama: { installed: ollamaInstalled(), running: ollamaUp } });
     }
     // The quick-start guide: what's there to plan with (Claude Code, API keys, Ollama and its models) and to research

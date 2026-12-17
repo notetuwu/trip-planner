@@ -9,6 +9,7 @@ import "maplibre-gl/dist/maplibre-gl.css";
 import { maplibreGL } from "@maplibre/maplibre-gl-leaflet";
 import type * as L from "leaflet";
 import type { Map as GlMap } from "maplibre-gl";
+import { STREETS_CREDIT, brightStyle, localStreets, streetsBroken } from "./map-data";
 
 const STYLE = "https://tiles.openfreemap.org/styles/bright";
 /** (The same drawing is the flat map in 3D: satellite-3d.ts.) */
@@ -42,17 +43,21 @@ const WIDTH: Record<string, number[]> = {
 /** Both edges of a road together, at the same zooms. */
 const EDGE = [0.3, 0.5, 0.8, 1.5, 2, 2, 2.5, 3];
 /** A width by zoom from OSM's widths at its zooms 12 to 19 (`at(i, times)`). Past its deepest pictures (19) OSM's map
- *  is enlarged: twice as wide each zoom further in, as here. */
-const byZoom = (at: (i: number, times?: number) => unknown) =>
-  ["interpolate", ["exponential", 1.3], ["zoom"], ...EDGE.flatMap((_, i) => [11 + i, at(i)]), 21, at(7, 8)];
+ *  is enlarged: twice as wide each zoom further in, as here.
+ *  `in3d`: for the map in 3D (satellite-3d.ts), where the roads are painted onto the land's tiles, which are a few zooms
+ *  coarser than the view's own zoom (looking out over the land, that's very close): a width growing with the view's
+ *  zoom lands on those coarser tiles several times too wide. There the widths stop at the zoom the land's tiles end
+ *  at (its 16, OSM's 17), from where a road keeps its width on the ground. */
+const byZoom = (at: (i: number, times?: number) => unknown, in3d = false) =>
+  ["interpolate", ["exponential", 1.3], ["zoom"], ...EDGE.slice(0, in3d ? 6 : EDGE.length).flatMap((_, i) => [11 + i, at(i)]), ...(in3d ? [] : [21, at(7, 8)])];
 /** A road layer's width as OSM's map draws it. `edge`: the casing under the road (the road and its edges); `link`:
  *  slip roads, the same for every class. `only`: one kind of road whatever the class (pedestrian streets: "minor"). */
-function roadWidth(edge: boolean, link: boolean, only?: string): unknown {
+function roadWidth(edge: boolean, link: boolean, only?: string, in3d = false): unknown {
   return byZoom((i, times = 1) => {
     const w = (kind: string) => (WIDTH[kind][i] + (edge && WIDTH[kind][i] ? EDGE[i] : 0)) * times;
     if (link || only) return w(only || "link");
     return ["match", ["get", "class"], ...["motorway", "trunk", "primary", "secondary", "tertiary", "service", "track"].flatMap((k) => [k, w(k)]), w("minor")];
-  });
+  }, in3d);
 }
 /** Footpaths, steps and cycleways: OSM's thin dotted lines (salmon; cycleways blue, bridleways green). */
 const PATH = { colour: ["match", ["get", "subclass"], "cycleway", "#0000ff", "bridleway", "#008000", "#fa8072"], width: ["interpolate", ["linear"], ["zoom"], 14, 1, 16, 1.6, 18, 2.4, 20, 3.5] };
@@ -92,15 +97,15 @@ function paint(gl: GlMap, id: string, prop: string, value: unknown) {
 
 /** What OSM's map draws that Bright doesn't: farmland, and pedestrian streets as streets (grey-lilac, a grey edge,
  *  as wide as a small street) rather than as footpaths. Added once to each style loaded. */
-function addOsmLayers(gl: GlMap) {
+function addOsmLayers(gl: GlMap, in3d = false) {
   if (gl.getLayer("osm-pedestrian") || !gl.getLayer("highway-path")) return;
   const source = (gl.getLayer("highway-path") as unknown as { source: string }).source;
   if (gl.getLayer("landcover-wood"))
     gl.addLayer({ id: "osm-farmland", type: "fill", source, "source-layer": "landcover", filter: ["==", ["get", "class"], "farmland"], paint: { "fill-color": "#eef0d5" } }, "landcover-wood");
   const pedestrian = ["all", ["==", ["get", "class"], "path"], ["==", ["get", "subclass"], "pedestrian"], ["match", ["geometry-type"], ["LineString", "MultiLineString"], true, false], ["!=", ["get", "brunnel"], "tunnel"]];
   const line = { type: "line", source, "source-layer": "transportation", filter: pedestrian, layout: { "line-cap": "round", "line-join": "round" } };
-  gl.addLayer({ ...line, id: "osm-pedestrian-casing", paint: { "line-color": "#999999", "line-width": roadWidth(true, false, "minor") } } as never, "highway-path");
-  gl.addLayer({ ...line, id: "osm-pedestrian", paint: { "line-color": "#dddde8", "line-width": roadWidth(false, false, "minor") } } as never, "highway-path");
+  gl.addLayer({ ...line, id: "osm-pedestrian-casing", paint: { "line-color": "#999999", "line-width": roadWidth(true, false, "minor", in3d) } } as never, "highway-path");
+  gl.addLayer({ ...line, id: "osm-pedestrian", paint: { "line-color": "#dddde8", "line-width": roadWidth(false, false, "minor", in3d) } } as never, "highway-path");
   for (const id of ["highway-path", "bridge-path", "tunnel-path"])
     if (gl.getLayer(id)) gl.setFilter(id, ["all", gl.getFilter(id), ["!=", ["get", "subclass"], "pedestrian"]] as never);
 }
@@ -119,7 +124,7 @@ const BEFORE = new WeakMap<GlMap, { texts: Map<string, unknown>; shown: Set<stri
 export function restyle(gl: GlMap, blank = false, english = true, in3d = false) {
   let before = BEFORE.get(gl);
   if (!before) BEFORE.set(gl, before = { texts: new Map(), shown: new Set() });
-  addOsmLayers(gl);
+  addOsmLayers(gl, in3d);
   for (const layer of gl.getStyle().layers) {
     const id = layer.id;
     if (layer.type === "fill-extrusion") { if (!in3d) gl.setLayoutProperty(id, "visibility", "none"); continue; }
@@ -131,7 +136,7 @@ export function restyle(gl: GlMap, blank = false, english = true, in3d = false) 
       const edge = /casing/.test(id), road = ROAD.find(([re]) => re.test(id));
       if (/secondary-tertiary/.test(id)) paint(gl, id, "line-color", edge ? SECONDARY_TERTIARY.edge : SECONDARY_TERTIARY.fill);
       else if (road) paint(gl, id, "line-color", edge ? road[2] : road[1]);
-      if (/motorway|trunk|primary|secondary|link|minor|service/.test(id)) paint(gl, id, "line-width", roadWidth(edge, /link/.test(id)));
+      if (/motorway|trunk|primary|secondary|link|minor|service/.test(id)) paint(gl, id, "line-width", roadWidth(edge, /link/.test(id), undefined, in3d));
     }
     if (layer.type === "line" && /^(highway|bridge|tunnel)-path$/.test(id)) {
       paint(gl, id, "line-color", PATH.colour); paint(gl, id, "line-dasharray", [1, 1]); paint(gl, id, "line-width", PATH.width);
@@ -166,24 +171,39 @@ export function englishUnavailable(): string {
   return "The English map needs WebGL, which this browser has switched off. Turn on “Use graphics acceleration when available” in the browser's settings (System) and restart it.";
 }
 
+const LOCAL_BROKEN = "The downloaded street map can't be read just now, so the map is OpenStreetMap's again (Settings → Map data says why).";
 const UNREACHABLE = "The English map's server (tiles.openfreemap.org) can't be reached from this browser. A blocker or the browser's tracking protection may be stopping it; allow that site, or switch off Blank and English names in the map's Layers.";
 
 /** The map drawn here. `failed` is told (once) when its map server can't be reached, so the caller can go back.
- *  `blank`: the blank map, the same drawing without the names and icons of places. `english`: names in English. */
-export function englishLayer(failed?: (why: string) => void, blank = false, english = true): L.Layer {
+ *  `blank`: the blank map, the same drawing without the names and icons of places. `english`: names in English. From
+ *  the downloaded street map when that's used (map-data.ts): then also the plain map with local names (neither), in
+ *  place of OpenStreetMap's pictures. */
+export async function englishLayer(failed?: (why: string) => void, blank = false, english = true): Promise<L.Layer> {
   const why = englishUnavailable();
   if (why) throw new Error(why);
+  const local = localStreets();
   const layer = maplibreGL({
-    style: STYLE,
-    attribution: '<a href="https://openfreemap.org" target="_blank">OpenFreeMap</a> &copy; <a href="https://www.openmaptiles.org/" target="_blank">OpenMapTiles</a>, data &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a>',
+    style: await brightStyle(STYLE),
+    attribution: local ? STREETS_CREDIT : '<a href="https://openfreemap.org" target="_blank">OpenFreeMap</a> &copy; <a href="https://www.openmaptiles.org/" target="_blank">OpenMapTiles</a>, data &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a>',
   } as never) as unknown as L.Layer & { getMaplibreMap(): GlMap };
   let told = false;
+  // (Whose map data it is, as the layer put it under the map once drawn: taken off again with the layer. Asked only
+  // then, the layer can't say any more, and the line would stay when the map is switched to another one.)
+  let credit = "", host: L.Map | null = null;
+  layer.on("remove", () => { if (credit) host?.attributionControl?.removeAttribution(credit); credit = ""; });
   layer.on("add", () => {
     const gl = layer.getMaplibreMap();
+    host = (layer as unknown as { _map: L.Map })._map;
+    gl.once("load", () => { credit = (layer as unknown as { getAttribution(): string }).getAttribution() || ""; });
     if (gl.isStyleLoaded()) restyle(gl, blank, english); else gl.once("load", () => restyle(gl, blank, english));
     // The style or its tiles' description not coming at all (not one tile missing): nothing could be drawn.
     gl.on("error", (e: { error?: { message?: string; url?: string } }) => {
       const msg = String(e.error?.message || ""), url = String(e.error?.url || msg);
+      // The downloaded street map can't be read (its drive gone, Archmarshal closed): the public map again, everywhere.
+      if (local && /\/api\/maps\/streets\//.test(url) && /\b(50\d|404)\b|Failed to fetch|NetworkError/i.test(`${msg} ${(e.error as { status?: number })?.status ?? ""}`)) {
+        if (streetsBroken() && !told && failed) { told = true; failed(LOCAL_BROKEN); }
+        return;
+      }
       if (told || !failed || !/AJAXError|NetworkError|Failed to fetch/i.test(msg) || !/\/styles\/|\/planet(\b|$)/.test(url)) return;
       told = true;
       failed(UNREACHABLE);

@@ -2,5 +2,7 @@
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({
-  test: { include: ["tests/**/*.test.ts"], environment: "node" },
+  test: { include: ["tests/**/*.test.ts"], environment: "node",
+    // (Nothing listens there: what this computer's own model servers have loaded is no business of the tests.)
+    env: { OLLAMA_URL: "http://127.0.0.1:9", STRATA_URL: "http://127.0.0.1:10" } },
 });

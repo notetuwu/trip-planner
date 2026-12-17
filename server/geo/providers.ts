@@ -1,8 +1,10 @@
 // OpenStreetMap geocoders: Nominatim (search and reverse) and Photon (better at fuzzy shop and sight names).
 // Both are free public services, each paced on its own: Nominatim allows one request a second (we use 1.1 s), Photon
-// asks for fair use (we use 0.4 s). Separate paces let the two work side by side.
+// asks for fair use (we use 0.4 s). Separate paces let the two work side by side. Photon on this computer (Settings →
+// Map data) is asked instead of the public one when it runs, without a pace.
 import type { GeoHit } from "../../shared/types";
 import { USER_AGENT } from "../config";
+import { searchBase } from "../maps";
 
 /** One request at a time per service, at least `gap` ms apart. */
 function pacer(gap: number) {
@@ -41,7 +43,21 @@ export async function nominatim(endpoint: "search" | "reverse" | "lookup", param
   return res.json();
 }
 
+/** Photon on this computer (Settings → Map data → search, or Archmarshal's inside it): asked without pacing, as fast as
+ *  it answers. null: there's none, or it didn't answer, and the public one is asked. */
+async function localPhoton(route: "api" | "reverse", params: URLSearchParams, timeoutMs: number): Promise<any[] | null> {
+  const base = await searchBase().catch(() => null);
+  if (!base) return null;
+  try {
+    const res = await fetch(`${base}/${route}?${params}`, { signal: AbortSignal.timeout(timeoutMs) });
+    if (!res.ok) return null;
+    return ((await res.json()) as any).features || [];
+  } catch { return null; }
+}
+
 export async function photon(params: URLSearchParams): Promise<any[]> {
+  const here = await localPhoton("api", params, 8_000);
+  if (here) return here;
   await photonSlot();
   const res = await fetch(`https://photon.komoot.io/api/?${params}`, { headers: { "User-Agent": USER_AGENT }, signal: AbortSignal.timeout(8_000) });
   if (!res.ok) throw new Error(`Photon HTTP ${res.status}`);
@@ -50,6 +66,8 @@ export async function photon(params: URLSearchParams): Promise<any[]> {
 
 /** Photon's places around a point, nearest first (asked by kind of place: osm_tag). */
 export async function photonNear(params: URLSearchParams, timeoutMs = 8_000): Promise<any[]> {
+  const here = await localPhoton("reverse", params, timeoutMs);
+  if (here) return here;
   await photonSlot();
   const res = await fetch(`https://photon.komoot.io/reverse?${params}`, { headers: { "User-Agent": USER_AGENT }, signal: AbortSignal.timeout(timeoutMs) });
   if (!res.ok) throw new Error(`Photon HTTP ${res.status}`);

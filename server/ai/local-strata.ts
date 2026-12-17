@@ -26,6 +26,28 @@ export async function isStrata(base: string): Promise<boolean> {
   return strata;
 }
 
+/** How far Strata is with the answer it's writing. Strata sends nothing of an answer asked for in a fixed format until
+ *  the whole of it is there (only keep-alive lines; seen with Qwen4 on 0.2.29), so the token count on the page stood
+ *  still for minutes while it wrote at full speed. Its /status says how many tokens it has written: asked every
+ *  second while a request is under way, and passed to `onCount`. Call it before the request is sent: Strata serves
+ *  one request at a time, and one that's busy already is writing somebody else's answer, whose count is left out
+ *  until that answer is done (its count starts over, or it stops being busy). Returns what ends the asking; nothing
+ *  is asked of a server that isn't Strata. */
+export async function watchStrata(base: string, onCount: (tokens: number) => void): Promise<() => void> {
+  if (!(await isStrata(base))) return () => {};
+  const status = () => getJson(`${base}/status`, 900).then((s) => ({ busy: s?.busy === true, generated: Number(s?.generated) || 0 }), () => null);
+  const first = await status();
+  let others = !!first?.busy, last = first?.generated || 0;
+  const timer = setInterval(async () => {
+    const s = await status();
+    if (!s) return;
+    if (others && (!s.busy || s.generated < last)) others = false;
+    last = s.generated;
+    if (!others && s.busy && s.generated > 0) onCount(s.generated);
+  }, 1000);
+  return () => clearInterval(timer);
+}
+
 /** The fields to add to a chat request for the server at `base`: Strata's thinking level and cap, nothing for others. */
 export async function strataThinking(base: string): Promise<Record<string, unknown>> {
   if (!(await isStrata(base))) return {};

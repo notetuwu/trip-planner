@@ -290,6 +290,9 @@ dialog:not(:has(> .lightbox, .ph-tip, .pp-ghost)), [popover], .menu-pop, .cur-po
 .place-search, .ps-again, .ms-pill, .pp-layers, .pp-layers-btn, .leaflet-bar, .leaflet-popup-content-wrapper, .leaflet-tooltip {
   backdrop-filter: var(--glass, none);
 }
+/* The Photos window holds the pictures' tip (pinned to the screen), so it can't carry the blur itself. A layer of its own
+   behind its content does: a blur on a child doesn't make the window the place a pinned child is pinned to. */
+.photos-dialog::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none; backdrop-filter: var(--glass, none); }
 /* (The map's search spread over the whole map, in a narrow window, has no surface of its own: its bar and its sheet
    carry the glass, so the map between them stays sharp.) */
 .place-search.ps-tight.open { backdrop-filter: none; }

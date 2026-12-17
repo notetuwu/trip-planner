@@ -14,7 +14,8 @@ import { Map as GlMap, LngLat, MercatorCoordinate, Popup, addProtocol } from "ma
 import { session } from "../core/state";
 import { FAR, FAR_CREDIT, SAT_CLOSE, closeTile, esriNames, esriTile, evenOut } from "./satellite";
 import { FLAT_STYLE, restyle } from "./english-map";
-import { BORDER_LAYERS, BORDER_SOURCE, borderLayers } from "./borders";
+import { BORDER_LAYERS, borderLayers, borderSource } from "./borders";
+import { STREETS_CREDIT, brightStyle, brightStyleNow, heightsTiles, localStreets, onMapDataChange } from "./map-data";
 import { blankOn, elevationOn, englishOn, onBlankChange, onElevationChange, onEnglishChange, onPoisChange, poisOn } from "./poi-setting";
 import type { MapPoi } from "./poi-layer";
 
@@ -22,13 +23,16 @@ const KEY = "trip-planner-sat-3d";
 /** Heights of the land: Mapterhorn's (free, no key). Countries' own laser surveys where they're open (all of Japan at
  *  1 to 10 m, Germany, Austria, Switzerland and much of Europe at 1 m or finer), else a world-wide 30 m one. Its
  *  512-pixel tiles go to level 16 where it has a survey, to level 12 elsewhere: past that, the map keeps using the
- *  last level there is (a tile it doesn't have is answered "not found"). */
-const HEIGHTS = "https://tiles.mapterhorn.com/{z}/{x}/{y}.webp";
+ *  last level there is (a tile it doesn't have is answered "not found"). From the map data on this computer when it's
+ *  used (Settings → Map data: kept as they're shown, map-data.ts), else from Mapterhorn's server. */
+const heights = () => [heightsTiles()];
 const HEIGHTS_CREDIT = 'heights: <a href="https://mapterhorn.com/attribution" target="_blank">Mapterhorn</a>';
-const PLACES_CREDIT = '<a href="https://openfreemap.org" target="_blank">OpenFreeMap</a> &copy; <a href="https://www.openmaptiles.org/" target="_blank">OpenMapTiles</a>, data &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a>';
+const OFM_CREDIT = '<a href="https://openfreemap.org" target="_blank">OpenFreeMap</a> &copy; <a href="https://www.openmaptiles.org/" target="_blank">OpenMapTiles</a>, data &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a>';
+/** Whose map data the drawing and the places are: the downloaded street map's (Protomaps), else OpenFreeMap's. */
+const placesCredit = () => (localStreets() ? STREETS_CREDIT : OFM_CREDIT);
 const CREDITS = {
-  satellite: `Imagery &copy; <a href="https://www.esri.com" target="_blank">Esri</a>, Maxar, Earthstar Geographics, ${FAR_CREDIT}, ${HEIGHTS_CREDIT}`,
-  flat: `${PLACES_CREDIT}, ${HEIGHTS_CREDIT}`,
+  get satellite() { return `Imagery &copy; <a href="https://www.esri.com" target="_blank">Esri</a>, Maxar, Earthstar Geographics, ${FAR_CREDIT}, ${HEIGHTS_CREDIT}`; },
+  get flat() { return `${placesCredit()}, ${HEIGHTS_CREDIT}`; },
 };
 /** The flat map's own layer of place markers, off while a 3D view shows (poi-layer.ts). */
 const pausePois = (on: boolean) => { import("./poi-layer").then((m) => m.pausePois(on)).catch(() => { /* no WebGL: there is none */ }); };
@@ -69,7 +73,7 @@ const OURS = {
     // (Its 512-pixel tiles taken as 256: one level finer. The map shapes the land from heights a level coarser than
     // the pictures it lays on it, and in squares twice as large: taken as they are, the land would be two levels
     // coarser than the view, its finer shapes coming and going with small moves of the camera.)
-    heights: { type: "raster-dem", tiles: [HEIGHTS], encoding: "terrarium", tileSize: 256, maxzoom: 16 },
+    heights: { type: "raster-dem", get tiles() { return heights(); }, encoding: "terrarium", tileSize: 256, maxzoom: 16 },
     fills: { type: "geojson", data: { type: "FeatureCollection", features: [] } },
     lines: { type: "geojson", data: { type: "FeatureCollection", features: [] } },
     dots: { type: "geojson", data: { type: "FeatureCollection", features: [] } },
@@ -93,7 +97,7 @@ const OWN = /^(relief|fills|bands|dots|lines-\d+|places-.*)$/;
  *  mountain from a plain), while Elevation is on. From the same heights, as a source of its own (the map asks for
  *  that). Shadow and light that read on the light map and on the dark one. */
 const RELIEF = {
-  source: { type: "raster-dem", tiles: [HEIGHTS], encoding: "terrarium", tileSize: 512, maxzoom: 16 },
+  source: { type: "raster-dem", get tiles() { return heights(); }, encoding: "terrarium", tileSize: 512, maxzoom: 16 },
   layer: (on: boolean) => ({
     id: "relief", type: "hillshade", source: "relief", layout: { visibility: on ? "visible" : "none" },
     paint: { "hillshade-exaggeration": 0.55, "hillshade-shadow-color": "rgba(20,24,32,.55)", "hillshade-highlight-color": "rgba(255,255,255,.3)", "hillshade-accent-color": "rgba(20,24,32,.25)" },
@@ -124,7 +128,7 @@ const STYLE = {
   sources: {
     sat: { type: "raster", tiles: ["sat3d://{z}/{x}/{y}"], tileSize: 256, maxzoom: 20 },
     names: { type: "raster", tiles: [esriNames(0, 0, 0).replace("/0/0/0", "/{z}/{y}/{x}")], tileSize: 256, maxzoom: 16 },
-    borders: BORDER_SOURCE,
+    get borders() { return borderSource(); },
     ...OURS.sources,
   },
   terrain: TERRAIN,
@@ -288,8 +292,8 @@ function open3d(lmap: L.Map, kind: Base3d, moved: () => void, turned: (bearing: 
   if (kind === "satellite") addPictures();
   // (The place markers' layer on the flat map credits the same map data already: only the heights then.)
   // (The map data's makers once: the flat map's own layers name them already, and their line stays while this shows.)
-  const named = /OpenFreeMap/.test(lmap.attributionControl?.getContainer()?.textContent || "");
-  const CREDIT = named ? (kind === "flat" ? HEIGHTS_CREDIT.replace("heights", "Heights") : CREDITS.satellite) : CREDITS[kind] + (kind === "satellite" && poisOn() ? `, places: ${PLACES_CREDIT}` : "");
+  const named = /OpenFreeMap|Protomaps/.test(lmap.attributionControl?.getContainer()?.textContent || "");
+  const CREDIT = named ? (kind === "flat" ? HEIGHTS_CREDIT.replace("heights", "Heights") : CREDITS.satellite) : CREDITS[kind] + (kind === "satellite" && poisOn() ? `, places: ${placesCredit()}` : "");
   const host = lmap.getContainer(), box = document.createElement("div");
   // (Not seen, and the pointer goes through it to the flat map, until it shows what that one shows: see `reveal`.)
   box.className = "sat3d-view opening";
@@ -319,7 +323,11 @@ function open3d(lmap: L.Map, kind: Base3d, moved: () => void, turned: (bearing: 
   });
   // (The flat map's drawing, asked for once. Blank, the place markers and the names switch its layers in place, see
   // `look`: asked for anew while the land's shape is on it, the map trips over itself and stops drawing.)
-  if (kind === "flat") gl.setStyle(FLAT_STYLE, { diff: false, transformStyle: withOurs as never });
+  // (At once, as the view opens: the drawing from the downloaded street map was made by the flat map already. Only when
+  // it wasn't, it's fetched first; a view closed meanwhile is left alone.)
+  const ready = kind === "flat" ? brightStyleNow(FLAT_STYLE) : null;
+  if (ready) gl.setStyle(ready as never, { diff: false, transformStyle: withOurs as never });
+  else if (kind === "flat") void brightStyle(FLAT_STYLE).catch(() => FLAT_STYLE).then((style) => { if (!gone) gl.setStyle(style as never, { diff: false, transformStyle: withOurs as never }); });
   // (A tile or a letter that doesn't come: nothing to say, the map without it.)
   gl.on("error", () => { /* quiet */ });
   // Each source's detail away from the camera (see DETAIL), once it's on the map: also those put on it later, and
@@ -341,6 +349,13 @@ function open3d(lmap: L.Map, kind: Base3d, moved: () => void, turned: (bearing: 
   Object.assign(box, { gl });
   lmap.attributionControl?.addAttribution(CREDIT);
   const offs: (() => void)[] = [];
+  // Settings → Map data switched the street map or the height map on or off (or the street map can't be read): the
+  // drawing asked for anew from what's used now, as the flat map is. (Asked once when it opened, it would go on with
+  // the old data until the view is closed and opened again.)
+  offs.push(onMapDataChange(() => {
+    if (kind !== "flat") return;
+    void brightStyle(FLAT_STYLE).then((style) => { if (!gone) gl.setStyle(style as never, { diff: false, transformStyle: withOurs as never }); }).catch(() => { /* the drawing it has */ });
+  }));
 
   // ---- The two maps in step: where this one looks, the flat one looks (its tiles' credits, searches "in view" and
   // the like follow), and a move asked of the flat one (a day picked, a search result) is made here. -----------------
